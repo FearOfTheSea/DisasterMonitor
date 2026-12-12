@@ -5,7 +5,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from disaster_monitor.application.weather_alerts import (
+from disaster_monitor.application.warnings.service import (
     WeatherAlertCoverageState,
     WeatherAlertsService,
 )
@@ -92,9 +92,11 @@ async def test_adapter_distinguishes_successful_empty_from_source_failure() -> N
         client=_client(lambda request: httpx.Response(503, json={"detail": "down"}))
     )
     try:
-        empty = await WeatherAlertsService(empty_adapter, clock=lambda: NOW).execute()
+        empty = await WeatherAlertsService(
+            empty_adapter, source=empty_adapter.source, clock=lambda: NOW
+        ).execute()
         failed = await WeatherAlertsService(
-            failure_adapter, clock=lambda: NOW
+            failure_adapter, source=failure_adapter.source, clock=lambda: NOW
         ).execute()
     finally:
         await empty_adapter.aclose()

@@ -1,4 +1,4 @@
-"""Persist one assistant turn around the existing request-scoped assistant flow."""
+"""Persist a completed answer against the transcript used for its context."""
 
 import logging
 from collections.abc import Callable
@@ -19,9 +19,9 @@ from disaster_monitor.application.ports.assistant_text import (
 from disaster_monitor.application.ports.conversation_store import ConversationStore
 from disaster_monitor.application.ports.memory_store import MemoryStore
 from disaster_monitor.domain.conversation import (
-    Conversation,
     ConversationMessage,
     ConversationRole,
+    ConversationTurn,
 )
 from disaster_monitor.domain.errors import ConversationNotFoundError
 from disaster_monitor.domain.models import MapView
@@ -58,21 +58,13 @@ class RunConversationTurn:
     ) -> AssistantAnswer:
         normalized_question = normalize_question(question)
         stored_conversation_id = self._conversation_id(conversation_id)
-        previous_messages: tuple[ConversationMessage, ...] = ()
-        if conversation_id is None:
-            now = self._clock()
-            await self._conversations.create(
-                Conversation(
-                    conversation_id=stored_conversation_id,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        else:
-            stored_conversation = await self._conversations.get(stored_conversation_id)
-            if stored_conversation is None:
-                raise ConversationNotFoundError(stored_conversation_id)
-            previous_messages = stored_conversation.messages
+        stored_conversation = (
+            await self._conversations.get(stored_conversation_id)
+            if conversation_id is not None
+            else None
+        )
+        if conversation_id is not None and stored_conversation is None:
+            raise ConversationNotFoundError(stored_conversation_id)
 
         user_message = ConversationMessage(
             message_id=str(uuid4()),
@@ -81,13 +73,14 @@ class RunConversationTurn:
             content=normalized_question,
             created_at=self._clock(),
         )
-        await self._conversations.append(user_message)
         result = await self._assistant.execute(
             question=normalized_question,
             conversation_id=stored_conversation_id,
             map_view=map_view,
             multimodal_inputs=multimodal_inputs,
-            conversation_history=previous_messages,
+            conversation_history=(
+                stored_conversation.messages if stored_conversation is not None else ()
+            ),
         )
         assistant_message = ConversationMessage(
             message_id=str(uuid4()),
@@ -97,7 +90,14 @@ class RunConversationTurn:
             created_at=self._clock(),
             assistant_payload=assistant_message_payload(result),
         )
-        await self._conversations.append(assistant_message)
+        await self._conversations.save_turn(
+            ConversationTurn(user_message, assistant_message),
+            expected_updated_at=(
+                stored_conversation.updated_at
+                if stored_conversation is not None
+                else None
+            ),
+        )
         await self._persist_memory(result, user_message, assistant_message)
         return result
 

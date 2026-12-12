@@ -6,16 +6,9 @@ from datetime import UTC, datetime, timedelta
 from disaster_monitor.application.agent.operator_actions import OPERATOR_ACTION_IDS
 from disaster_monitor.application.agent.tooling import (
     DisasterToolDependencies,
-    build_disaster_tool_registry,
 )
 from disaster_monitor.application.conversations.memory_recall import MemoryRecallService
 from disaster_monitor.application.earthquake_context import EarthquakeContextService
-from disaster_monitor.application.evidence.event_resolution import (
-    default_event_policy_registry,
-)
-from disaster_monitor.application.evidence.evidence_reconciliation import (
-    EvidenceReconciler,
-)
 from disaster_monitor.application.evidence.operational_evidence import (
     OperationalEvidenceRecorder,
 )
@@ -43,20 +36,11 @@ from disaster_monitor.application.incidents.imagery_context import (
     ActiveIncidentImageryContextReader,
     EarthquakeProductImageryContextReader,
 )
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
 from disaster_monitor.application.investigation.disaster_query_parser import (
     DisasterQueryParser,
 )
-from disaster_monitor.application.investigation.disaster_report_renderer import (
-    DisasterReportRenderer,
-)
 from disaster_monitor.application.investigation.specialist_executor import (
     SpecialistExecutor,
-)
-from disaster_monitor.application.investigation.workflow import (
-    DisasterInvestigationWorkflow,
 )
 from disaster_monitor.application.media_analysis.event_media import DisasterMediaService
 from disaster_monitor.application.ports.agent_model import AgentModel
@@ -79,7 +63,7 @@ from disaster_monitor.application.satellite_imagery import SatelliteImageryServi
 from disaster_monitor.application.sources.provider_registry import (
     ProviderRegistry,
 )
-from disaster_monitor.application.weather_alerts import WeatherAlertsService
+from disaster_monitor.application.warnings.service import WeatherAlertsService
 from disaster_monitor.infrastructure.app_dependencies import AppLifecycle
 from disaster_monitor.infrastructure.composition_models import (
     EventMediaServices,
@@ -566,14 +550,13 @@ def build_weather_alerts_service(
     snapshot_recorder: SourcePayloadRecorder | None = None,
 ) -> WeatherAlertsService:
     """Construct the separately registered authoritative warning provider."""
-    providers: list[WeatherAlertProvider] = [
-        NwsWeatherAlertsAdapter(
-            snapshot_recorder=snapshot_recorder,
-            timeout_seconds=settings.disaster_provider_timeout_seconds,
-            maximum_response_bytes=settings.weather_alert_max_response_bytes,
-            maximum_records=settings.weather_alert_max_records,
-        )
-    ]
+    nws = NwsWeatherAlertsAdapter(
+        snapshot_recorder=snapshot_recorder,
+        timeout_seconds=settings.disaster_provider_timeout_seconds,
+        maximum_response_bytes=settings.weather_alert_max_response_bytes,
+        maximum_records=settings.weather_alert_max_records,
+    )
+    providers: list[WeatherAlertProvider] = [nws]
     if settings.noaa_tsunami_warnings_enabled:
         providers.append(
             NoaaTsunamiWarningAdapter(
@@ -594,11 +577,9 @@ def build_weather_alerts_service(
             )
         )
     provider = (
-        providers[0]
-        if len(providers) == 1
-        else CompositeCapWarningProvider(tuple(providers))
+        nws if len(providers) == 1 else CompositeCapWarningProvider(tuple(providers))
     )
-    return WeatherAlertsService(provider)
+    return WeatherAlertsService(provider, source=provider.source)
 
 
 def build_earthquake_context_service(settings: Settings) -> EarthquakeContextService:
@@ -673,49 +654,11 @@ def build_investigation_resources(
         source_catalog=source_catalog,
         event_provider=event_provider,
         situation_provider=situation_provider,
-        event_policies=default_event_policy_registry(),
-        evidence_reconciler=EvidenceReconciler(),
-        renderer=DisasterReportRenderer(),
-        clock=lambda: datetime.now(UTC),
         operational_evidence=operational_evidence,
         specialist_executor=specialist_executor,
         memory_recall=memory_recall,
     )
     return InvestigationResources(
         dependencies,
-        DisasterInvestigationWorkflow(build_disaster_tool_registry(dependencies)),
         AppLifecycle(shutdown_hooks=(event_provider.aclose, situation_provider.aclose)),
-    )
-
-
-def build_current_disaster_report(
-    settings: Settings,
-    country_catalog: StaticCountryCatalog | None = None,
-    snapshot_recorder: SourcePayloadRecorder | None = None,
-    operational_evidence: OperationalEvidenceRecorder | None = None,
-    specialist_executor: SpecialistExecutor | None = None,
-    memory_recall: MemoryRecallService | None = None,
-) -> CurrentDisasterReportService:
-    """Compatibility builder for callers of the original report service."""
-    resources = build_investigation_resources(
-        settings,
-        country_catalog,
-        snapshot_recorder,
-        operational_evidence,
-        specialist_executor,
-        memory_recall,
-    )
-    deps = resources.dependencies
-    return CurrentDisasterReportService(
-        deps.event_provider,
-        deps.situation_provider,
-        provider_registry=deps.provider_registry,
-        event_policies=deps.event_policies,
-        evidence_reconciler=deps.evidence_reconciler,
-        renderer=deps.renderer,
-        source_catalog=deps.source_catalog,
-        clock=deps.clock,
-        operational_evidence=deps.operational_evidence,
-        specialist_executor=deps.specialist_executor,
-        memory_recall=deps.memory_recall,
     )

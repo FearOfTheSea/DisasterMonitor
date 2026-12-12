@@ -1,4 +1,7 @@
-"""In-memory non-evidence operator workspace repository."""
+"""State transitions and queries for non-evidence operator workspace storage."""
+
+import asyncio
+from dataclasses import dataclass, field, replace
 
 from disaster_monitor.domain.operator_workspace import (
     AnalystNote,
@@ -9,54 +12,90 @@ from disaster_monitor.domain.operator_workspace import (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class WorkspaceRecords:
+    notes: dict[str, AnalystNote] = field(default_factory=dict)
+    bookmarks: dict[str, OperatorBookmark] = field(default_factory=dict)
+    runbooks: dict[str, RunbookTemplate] = field(default_factory=dict)
+    notebooks: dict[str, CaseNotebook] = field(default_factory=dict)
+    notebook_entries: dict[str, NotebookEntry] = field(default_factory=dict)
+
+
 class InMemoryOperatorWorkspaceStore:
     def __init__(self) -> None:
-        self._notes: dict[str, AnalystNote] = {}
-        self._bookmarks: dict[str, OperatorBookmark] = {}
-        self._runbooks: dict[str, RunbookTemplate] = {}
-        self._notebooks: dict[str, CaseNotebook] = {}
-        self._notebook_entries: dict[str, NotebookEntry] = {}
+        self._state = WorkspaceRecords()
+        self._lock = asyncio.Lock()
 
     async def add_note(self, note: AnalystNote) -> None:
-        self._notes.setdefault(note.note_id, note)
+        async with self._lock:
+            notes = self._store_record(self._state.notes, note.note_id, note)
+            self._commit(replace(self._state, notes=notes))
 
     async def add_bookmark(self, bookmark: OperatorBookmark) -> None:
-        self._bookmarks.setdefault(bookmark.bookmark_id, bookmark)
+        async with self._lock:
+            bookmarks = self._store_record(
+                self._state.bookmarks, bookmark.bookmark_id, bookmark
+            )
+            self._commit(replace(self._state, bookmarks=bookmarks))
 
     async def add_runbook(self, runbook: RunbookTemplate) -> None:
-        self._runbooks.setdefault(runbook.template_id, runbook)
+        async with self._lock:
+            runbooks = self._store_record(
+                self._state.runbooks, runbook.template_id, runbook
+            )
+            self._commit(replace(self._state, runbooks=runbooks))
 
     async def add_notebook(self, notebook: CaseNotebook) -> None:
-        self._notebooks.setdefault(notebook.notebook_id, notebook)
+        async with self._lock:
+            notebooks = self._store_record(
+                self._state.notebooks, notebook.notebook_id, notebook
+            )
+            self._commit(replace(self._state, notebooks=notebooks))
 
     async def add_notebook_entry(self, entry: NotebookEntry) -> None:
-        if entry.notebook_id not in self._notebooks:
-            raise LookupError(entry.notebook_id)
-        self._notebook_entries.setdefault(entry.entry_id, entry)
+        async with self._lock:
+            if entry.notebook_id not in self._state.notebooks:
+                raise LookupError(entry.notebook_id)
+            entries = self._store_record(
+                self._state.notebook_entries, entry.entry_id, entry
+            )
+            self._commit(replace(self._state, notebook_entries=entries))
 
     async def notes(self, incident_id: str | None) -> tuple[AnalystNote, ...]:
         return tuple(
-            item for item in self._notes.values() if item.incident_id == incident_id
+            note
+            for note in self._state.notes.values()
+            if note.incident_id == incident_id
         )
 
     async def bookmarks(
         self, incident_id: str | None, *, all_scopes: bool = False
     ) -> tuple[OperatorBookmark, ...]:
         return tuple(
-            item
-            for item in self._bookmarks.values()
-            if all_scopes or item.incident_id == incident_id
+            bookmark
+            for bookmark in self._state.bookmarks.values()
+            if all_scopes or bookmark.incident_id == incident_id
         )
 
     async def runbooks(self) -> tuple[RunbookTemplate, ...]:
-        return tuple(self._runbooks.values())
+        return tuple(self._state.runbooks.values())
 
     async def notebooks(self) -> tuple[CaseNotebook, ...]:
-        return tuple(self._notebooks.values())
+        return tuple(self._state.notebooks.values())
 
     async def notebook_entries(self, notebook_id: str) -> tuple[NotebookEntry, ...]:
         return tuple(
-            item
-            for item in self._notebook_entries.values()
-            if item.notebook_id == notebook_id
+            entry
+            for entry in self._state.notebook_entries.values()
+            if entry.notebook_id == notebook_id
         )
+
+    def _store_record[Record](
+        self, records: dict[str, Record], key: str, record: Record
+    ) -> dict[str, Record]:
+        """In-memory additions are idempotent on record identity."""
+        records.setdefault(key, record)
+        return records
+
+    def _commit(self, state: WorkspaceRecords) -> None:
+        self._state = state

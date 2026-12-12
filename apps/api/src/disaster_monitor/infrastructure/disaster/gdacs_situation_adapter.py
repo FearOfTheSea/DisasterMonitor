@@ -6,8 +6,6 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
-import httpx
-
 from disaster_monitor.application.disaster import (
     DisasterQuery,
     ProviderBatch,
@@ -31,6 +29,7 @@ from disaster_monitor.infrastructure.disaster.errors import (
     DisasterProviderError,
     DisasterProviderResponseError,
 )
+from disaster_monitor.infrastructure.disaster.feed_adapter import FeedAdapter
 from disaster_monitor.infrastructure.disaster.gdacs_eruption_observations import (
     eruption_ash_report,
 )
@@ -40,9 +39,7 @@ from disaster_monitor.infrastructure.disaster.gdacs_situation_parsing import (
     parse_gdacs_report_page,
 )
 from disaster_monitor.infrastructure.disaster.http import (
-    SourcePayloadRecorder,
-    build_snapshot_capture,
-    get_json,
+    captured_snapshot_id,
     get_text,
 )
 
@@ -135,25 +132,12 @@ def _report_url(event_type: str, identifier: str, episode_id: str | None) -> str
     )
 
 
-class GdacsSituationAdapter:
+class GdacsSituationAdapter(FeedAdapter):
     """Admit Sendai observations, never modelled exposure or inferred totals."""
 
     provider_name = "GDACS situation reports"
     source_id = "gdacs-situation-reports"
     allowed_hosts = frozenset({"www.gdacs.org"})
-
-    def __init__(
-        self,
-        *,
-        client: httpx.AsyncClient | None = None,
-        snapshot_recorder: SourcePayloadRecorder | None = None,
-        timeout_seconds: float = 10.0,
-        max_response_bytes: int = 1_000_000,
-    ) -> None:
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._snapshot_recorder = snapshot_recorder
-        self._max_response_bytes = max_response_bytes
 
     @staticmethod
     def supports_event(event: DisasterEvent) -> bool:
@@ -175,21 +159,15 @@ class GdacsSituationAdapter:
             return ProviderBatch()
         event_type, identifier = key
         params = {"eventtype": event_type, "eventid": identifier}
-        capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        capture = self._capture(
             parameters=params,
             rights_id="gdacs-terms-of-use",
             retrieved_at=now,
         )
         try:
-            payload = await get_json(
-                self._client,
+            payload = await self._get_json(
                 _EVENT_URL,
-                allowed_hosts=self.allowed_hosts,
                 params=params,
-                max_bytes=self._max_response_bytes,
-                provider_name=self.provider_name,
                 capture=capture,
                 accepted_content_types=frozenset({""}),
             )
@@ -220,9 +198,7 @@ class GdacsSituationAdapter:
             query,
             event_identifier=identifier,
             source_id=self.source_id,
-            snapshot_id=(
-                capture.snapshot.snapshot_id if capture and capture.snapshot else None
-            ),
+            snapshot_id=(captured_snapshot_id(capture)),
             now=now,
         )
         ash_records = (ash_report,) if ash_report is not None else ()
@@ -248,9 +224,7 @@ class GdacsSituationAdapter:
             updated_at=normalize_timestamp(properties.get("datemodified")),
             retrieved_at=now,
             authority=SourceAuthority.SECONDARY,
-            snapshot_id=capture.snapshot.snapshot_id
-            if capture and capture.snapshot
-            else None,
+            snapshot_id=captured_snapshot_id(capture),
         )
         facts = tuple(
             fact
@@ -302,9 +276,7 @@ class GdacsSituationAdapter:
     ) -> ProviderBatch[SituationReport]:
         episode_id = _episode_id(event, event_type, identifier)
         params = _report_params(event_type, identifier, episode_id)
-        capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        capture = self._capture(
             parameters={"representation": "report_page", **params},
             rights_id="gdacs-terms-of-use",
             retrieved_at=now,
@@ -338,9 +310,7 @@ class GdacsSituationAdapter:
             updated_at=page.assessed_at,
             retrieved_at=now,
             authority=SourceAuthority.SECONDARY,
-            snapshot_id=capture.snapshot.snapshot_id
-            if capture and capture.snapshot
-            else None,
+            snapshot_id=captured_snapshot_id(capture),
         )
         observations = page.observations[:200]
         facts = tuple(
@@ -397,10 +367,6 @@ class GdacsSituationAdapter:
                 ),
             )
         )
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
 
 
 def _observation(

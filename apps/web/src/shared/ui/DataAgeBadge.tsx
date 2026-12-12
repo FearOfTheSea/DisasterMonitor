@@ -1,4 +1,5 @@
-export type DataAgeKind =
+import { formatTime } from '@/shared/model/localTime';
+type DataAgeKind =
   'source' | 'projection' | 'imagery_capture' | 'forecast_validity' | 'retrieved';
 
 type DataAgeBadgeProps = {
@@ -26,11 +27,6 @@ function formatAge(seconds: number): string {
   return `${Math.floor(hours / 24)}d old`;
 }
 
-function formatTimestamp(value: string): string {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
-}
-
 export function DataAgeBadge({
   kind,
   timestamp,
@@ -44,15 +40,13 @@ export function DataAgeBadge({
     ageSeconds !== null && ageSeconds !== undefined
       ? formatAge(Math.max(0, ageSeconds))
       : timestamp
-        ? formatTimestamp(timestamp)
+        ? formatTime(timestamp)
         : 'Not available';
   return (
     <span
       className={`data-age-badge${stale ? ' data-age-badge-stale' : ''}`}
       data-age-kind={kind}
-      title={
-        timestamp ? `${KIND_LABELS[kind]}: ${formatTimestamp(timestamp)}` : undefined
-      }
+      title={timestamp ? `${KIND_LABELS[kind]}: ${formatTime(timestamp)}` : undefined}
     >
       <strong>{label ?? KIND_LABELS[kind]}</strong>
       <time dateTime={timestamp ?? undefined}>{value}</time>

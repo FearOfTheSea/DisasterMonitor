@@ -2,19 +2,15 @@
 
 import asyncio
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
-from typing import Any, TypeVar
-
-from pydantic import TypeAdapter
 
 from disaster_monitor.application.ports.discovery import (
-    DISCOVERY_CAPACITY_NOTICE,
     DiscoveryCapacityError,
     DiscoveryStore,
 )
@@ -28,11 +24,9 @@ from disaster_monitor.domain.collection import (
     search_continuation_priority,
 )
 from disaster_monitor.domain.discovery import (
-    CollectionProgress,
     DiscoveryArticle,
     DiscoveryRun,
 )
-from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.operations.collection_run_payloads import (
     DiscoveryRunPayloads,
 )
@@ -42,7 +36,6 @@ from disaster_monitor.infrastructure.operations.sqlite_collection_capacity impor
     is_storage_full,
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_citations import (
-    initialize_citation_schedule,
     register_citation_page,
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_claims import (
@@ -50,101 +43,53 @@ from disaster_monitor.infrastructure.operations.sqlite_collection_claims import 
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_claims import (
     claim_collection_work,
-    initialize_metadata_attempts,
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_leads import (
-    enqueue_retrieval_lead,
-    initialize_retrieval_priorities,
+    index_retrieval_lead,
+    link_publisher_documents,
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_links import (
     attach_collection_descendants,
     link_collection_work,
 )
+from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
+    COLLECTION_PAGE,
+    DISCOVERY_ARTICLE,
+    SEARCH_PARTITION,
+)
+from disaster_monitor.infrastructure.operations.sqlite_collection_schema import (
+    initialize_collection_schema,
+)
 from disaster_monitor.infrastructure.operations.sqlite_collection_searches import (
     enqueue_search_partition,
-    initialize_search_priorities,
 )
-from disaster_monitor.infrastructure.operations.sqlite_reporting_captures import (
-    initialize_reporting_lookup,
+from disaster_monitor.infrastructure.operations.sqlite_collection_views import (
+    SQLiteCollectionViews,
 )
 from disaster_monitor.infrastructure.operations.sqlite_request_schedule import (
     CollectionRequestSchedule,
     request_scope,
     retained_publisher_refusals,
 )
-from disaster_monitor.infrastructure.operations.sqlite_retained_observations import (
-    initialize_retained_observation_lookup,
-)
-from disaster_monitor.infrastructure.operations.sqlite_retrieval_sources import (
-    initialize_retrieval_sources,
-    register_retrieval_source,
-)
 
-T = TypeVar("T")
-PARTITION = TypeAdapter(CollectionPartition)
-LEAD = TypeAdapter(NewsFeedItem)
-PAGE = TypeAdapter(CollectionPage)
-ARTICLE = TypeAdapter(DiscoveryArticle)
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS passes (
- id INTEGER PRIMARY KEY, active INTEGER NOT NULL, budget INTEGER NOT NULL,
- started REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS scans (
- id TEXT PRIMARY KEY, run BLOB NOT NULL, pass_id INTEGER
-);
-CREATE TABLE IF NOT EXISTS scan_capacity (
- scan TEXT PRIMARY KEY, stopped REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS work (
- id TEXT PRIMARY KEY, kind TEXT NOT NULL, provider TEXT NOT NULL,
- payload BLOB NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
- attempts INTEGER NOT NULL DEFAULT 0, token TEXT, lease_until REAL,
- due REAL NOT NULL DEFAULT 0, outcome TEXT, detail TEXT,
- sequence INTEGER NOT NULL DEFAULT 0, alternate_depth INTEGER NOT NULL DEFAULT 0,
- priority INTEGER NOT NULL DEFAULT 0, policy_deferrals INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS scan_work (
- scan TEXT NOT NULL, work TEXT NOT NULL, PRIMARY KEY(scan,work)
-);
-CREATE TABLE IF NOT EXISTS work_links (
- parent TEXT NOT NULL, child TEXT NOT NULL, PRIMARY KEY(parent,child)
-);
-CREATE TABLE IF NOT EXISTS retrieval_rotation (
- id INTEGER PRIMARY KEY CHECK(id=1), claimed INTEGER NOT NULL
-);
-INSERT OR IGNORE INTO retrieval_rotation VALUES(1,0);
-CREATE TABLE IF NOT EXISTS pass_budget (
- pass_id INTEGER NOT NULL, provider TEXT NOT NULL, remaining INTEGER NOT NULL,
- PRIMARY KEY(pass_id,provider)
-);
-CREATE TABLE IF NOT EXISTS cooldowns (
- provider TEXT PRIMARY KEY, until_time REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS attempts (
- token TEXT PRIMARY KEY, work TEXT NOT NULL, provider TEXT NOT NULL,
- started REAL NOT NULL, finished REAL,
- outcome TEXT NOT NULL DEFAULT 'started', detail TEXT
-);
-CREATE TABLE IF NOT EXISTS pages (
- token TEXT PRIMARY KEY, work TEXT NOT NULL, page BLOB NOT NULL, acquired REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS leads (
- url TEXT PRIMARY KEY, lead BLOB NOT NULL
-);
-CREATE TABLE IF NOT EXISTS work_leads (
- work TEXT NOT NULL, url TEXT NOT NULL, PRIMARY KEY(work,url)
-);
-CREATE TABLE IF NOT EXISTS evidence (
- id TEXT PRIMARY KEY, article BLOB NOT NULL
-);
-CREATE TABLE IF NOT EXISTS work_evidence (
- work TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(work,evidence)
-);
-CREATE INDEX IF NOT EXISTS work_due ON work(kind,state,due,sequence);
-CREATE INDEX IF NOT EXISTS scan_work_reverse ON scan_work(work,scan);
-"""
+async def _write_in_thread[T, **P](
+    write: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Settle a dispatched SQLite transaction before acknowledging cancellation."""
+    writing = asyncio.create_task(asyncio.to_thread(write, *args, **kwargs))
+    try:
+        return await asyncio.shield(writing)
+    except asyncio.CancelledError:
+        while not writing.done():
+            try:
+                await asyncio.wait((writing,))
+            except asyncio.CancelledError:
+                # A shutdown may also cancel a sibling already stopping on failure.
+                continue
+        if not writing.cancelled():
+            writing.exception()
+        raise
 
 
 class SQLiteCollectionJournal:
@@ -181,68 +126,9 @@ class SQLiteCollectionJournal:
         self._write_lock = Lock()
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(_SCHEMA)
-            initialize_reporting_lookup(db)
-            self._reuse_retained = initialize_retained_observation_lookup(db)
-            initialize_metadata_attempts(db)
-            columns = {row[1] for row in db.execute("PRAGMA table_info(work)")}
-            if "alternate_depth" not in columns:
-                db.execute(
-                    "ALTER TABLE work ADD COLUMN alternate_depth INTEGER NOT"
-                    " NULL DEFAULT 0"
-                )
-            initialize_search_priorities(db)
-            initialize_citation_schedule(db)
-            initialize_retrieval_sources(db)
-            initialize_retrieval_priorities(
-                db, priority_column_created="priority" not in columns
-            )
-            self._initialize_projection_recovery(db)
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS work_acquisition_order "
-                "ON work(kind,priority DESC,sequence,id)"
-            )
-            # Enqueue also allocates a global ordinal for existing partitions.
-            # Its MAX lookup must not traverse the ledger inside the writer lock.
-            try:
-                db.execute("CREATE INDEX IF NOT EXISTS work_sequence ON work(sequence)")
-            except sqlite3.Error as error:
-                # An optimization must not hide retained views in a full journal.
-                # A later open retries it when storage capacity is available.
-                if not is_storage_full(error):
-                    raise
-            if "policy_deferrals" not in columns:
-                db.execute(
-                    "ALTER TABLE work ADD COLUMN policy_deferrals "
-                    "INTEGER NOT NULL DEFAULT 0"
-                )
+            self._reuse_retained = initialize_collection_schema(db, self._run_payloads)
             self._retained_refusals = retained_publisher_refusals(db)
-
-    def _initialize_projection_recovery(self, db: sqlite3.Connection) -> None:
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            scan_columns = {row[1] for row in db.execute("PRAGMA table_info(scans)")}
-            if "projection_pending" not in scan_columns:
-                db.execute(
-                    "ALTER TABLE scans ADD COLUMN projection_pending INTEGER "
-                    "NOT NULL DEFAULT 0"
-                )
-                # Older journals can have a closed pass whose terminal view was
-                # never saved. Restore that work without reopening acquisition.
-                for row in db.execute(
-                    "SELECT id,run FROM scans WHERE id NOT IN "
-                    "(SELECT scan FROM scan_capacity)"
-                ).fetchall():
-                    if self._run_payloads.decode(row["run"]).status == "running":
-                        db.execute(
-                            "UPDATE scans SET projection_pending=1 WHERE id=?",
-                            (row["id"],),
-                        )
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
+        self._views = SQLiteCollectionViews(self._run_payloads, self._retained_refusals)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -297,26 +183,7 @@ class SQLiteCollectionJournal:
 
     def _read(self, scan_id: str) -> DiscoveryRun | None:
         with self._connect() as db:
-            row = db.execute("SELECT run FROM scans WHERE id=?", (scan_id,)).fetchone()
-            if not row:
-                return None
-            return self._capacity_view(db, self._run_payloads.decode(row[0]))
-
-    def _capacity_view(self, db: sqlite3.Connection, run: DiscoveryRun) -> DiscoveryRun:
-        stopped = db.execute(
-            "SELECT stopped FROM scan_capacity WHERE scan=?", (run.scan_id,)
-        ).fetchone()
-        if not stopped:
-            return run
-        progress = run.collection or CollectionProgress()
-        return replace(
-            run,
-            status="incomplete",
-            finished_at=datetime.fromtimestamp(stopped[0], UTC),
-            collection=replace(progress, state="partial", can_continue=True),
-            truncated=True,
-            issues=tuple(dict.fromkeys((*run.issues, DISCOVERY_CAPACITY_NOTICE))),
-        )
+            return self._views.read(db, scan_id)
 
     async def recent(self) -> tuple[DiscoveryRun, ...]:
         runs = await asyncio.to_thread(self._recent)
@@ -328,10 +195,7 @@ class SQLiteCollectionJournal:
 
     def _recent(self) -> tuple[DiscoveryRun, ...]:
         with self._connect() as db:
-            return tuple(
-                self._capacity_view(db, self._run_payloads.decode(row[0]))
-                for row in db.execute("SELECT run FROM scans")
-            )
+            return self._views.recent(db)
 
     def _pass(self, db: sqlite3.Connection, now: datetime, budget: int) -> int:
         row = db.execute(
@@ -431,7 +295,7 @@ class SQLiteCollectionJournal:
     async def claim(
         self, kind: WorkKind, worker: str, *, now: datetime, provider: str | None = None
     ) -> ClaimedCollectionWork | None:
-        return await asyncio.to_thread(self._claim, kind, worker, now, provider)
+        return await _write_in_thread(self._claim, kind, worker, now, provider)
 
     def _claim(
         self, kind: WorkKind, worker: str, now: datetime, provider: str | None
@@ -468,7 +332,7 @@ class SQLiteCollectionJournal:
     def _evidence(
         self, db: sqlite3.Connection, work_id: str, article: DiscoveryArticle
     ) -> None:
-        payload = ARTICLE.dump_json(article)
+        payload = DISCOVERY_ARTICLE.dump_json(article)
         key = sha256(payload).hexdigest()
         db.execute("INSERT OR IGNORE INTO evidence VALUES(?,?)", (key, payload))
         db.execute("INSERT OR IGNORE INTO work_evidence VALUES(?,?)", (work_id, key))
@@ -476,24 +340,30 @@ class SQLiteCollectionJournal:
     async def commit_page(
         self, work: ClaimedCollectionWork, page: CollectionPage, *, now: datetime
     ) -> bool:
-        return await asyncio.to_thread(self._commit_page, work, page, now)
+        return await _write_in_thread(self._commit_page, work, page, now)
 
     def _commit_page(
         self, work: ClaimedCollectionWork, page: CollectionPage, now: datetime
     ) -> bool:
-        payload = PAGE.dump_json(page)
+        payload = COLLECTION_PAGE.dump_json(page)
         assert work.partition is not None
         with self._transaction() as db:
             if not self._owns(db, work, now):
                 return False
             # A new subscriber may advance article observation while this page
             # is in flight. Preserve its generation without changing ownership.
-            partition = PARTITION.validate_json(
+            partition = SEARCH_PARTITION.validate_json(
                 db.execute(
                     "SELECT payload FROM work WHERE id=?", (work.work_id,)
                 ).fetchone()[0]
             )
-            new_urls = {item.canonical_url for item in page.leads}
+            leads = tuple(
+                item
+                for item in page.leads
+                if not partition.publisher_document_alternate
+                or item.canonical_url != partition.alternate_for
+            )
+            new_urls = {item.canonical_url for item in leads}
             refusal = self._lead_budget.page_refusal(
                 db, work.provider, new_urls, len(page.articles)
             )
@@ -511,22 +381,14 @@ class SQLiteCollectionJournal:
                 "INSERT INTO pages VALUES(?,?,?,?)",
                 (work.token, work.work_id, payload, now.timestamp()),
             )
-            for item in page.leads:
-                db.execute(
-                    "INSERT OR IGNORE INTO leads VALUES(?,?)",
-                    (item.canonical_url, LEAD.dump_json(item)),
-                )
-                db.execute(
-                    "INSERT OR IGNORE INTO work_leads VALUES(?,?)",
-                    (work.work_id, item.canonical_url),
-                )
-                key = enqueue_retrieval_lead(
+            for item in leads:
+                key = index_retrieval_lead(
                     db,
+                    work.work_id,
                     item,
                     partition.retrieval_generation or partition.generation,
+                    work.provider,
                 )
-                self._link_child(db, work.work_id, key)
-                register_retrieval_source(db, key, work.provider)
                 if partition.alternate_for:
                     db.execute("UPDATE work SET alternate_depth=1 WHERE id=?", (key,))
             for article in page.articles:
@@ -540,6 +402,7 @@ class SQLiteCollectionJournal:
                 cursor=page.next_cursor or "",
                 defer_initial_request=False,
                 priority=search_continuation_priority(partition),
+                window_query_rank=None,
             )
             state = (
                 "pending"
@@ -554,7 +417,7 @@ class SQLiteCollectionJournal:
                 "outcome=?,detail=NULL,sequence=(SELECT MAX(sequence)+1 "
                 "FROM work) WHERE id=?",
                 (
-                    PARTITION.dump_json(next_partition),
+                    SEARCH_PARTITION.dump_json(next_partition),
                     state,
                     next_partition.priority,
                     "saturated" if page.saturated else "page_acquired",
@@ -575,7 +438,7 @@ class SQLiteCollectionJournal:
         now: datetime,
         alternates: tuple[CollectionPartition, ...] = (),
     ) -> bool:
-        return await asyncio.to_thread(
+        return await _write_in_thread(
             self._commit_article, work, article, now, alternates
         )
 
@@ -601,14 +464,16 @@ class SQLiteCollectionJournal:
                 )
                 return False
             self._evidence(db, work.work_id, article)
+            link_issue = link_publisher_documents(db, work, article, self._lead_budget)
             for partition in alternates:
                 self._add_work(db, partition)
                 self._link_child(db, work.work_id, partition.key)
             db.execute(
                 "UPDATE work SET "
-                "state='done',outcome='article_retrieved',token=NULL,lease_until=NULL"
+                "state='done',outcome='article_retrieved',token=NULL,lease_until=NULL,"
+                "detail=COALESCE(?,detail)"
                 " WHERE id=?",
-                (work.work_id,),
+                (link_issue, work.work_id),
             )
             db.execute(
                 "UPDATE attempts SET "
@@ -627,7 +492,7 @@ class SQLiteCollectionJournal:
         retry_at: datetime | None = None,
         alternates: tuple[CollectionPartition, ...] = (),
     ) -> bool:
-        return await asyncio.to_thread(
+        return await _write_in_thread(
             self._fail, work, outcome, detail, now, retry_at, alternates
         )
 
@@ -765,13 +630,27 @@ class SQLiteCollectionJournal:
                 "(SELECT scan FROM scan_capacity)"
             )
 
-    async def next_retry(self, *, now: datetime) -> datetime | None:
-        return await asyncio.to_thread(self._next_retry, now)
+    async def next_retry(
+        self, *, now: datetime, search_provider: str | None = None
+    ) -> datetime | None:
+        return await asyncio.to_thread(self._next_retry, now, search_provider)
 
-    def _next_retry(self, now: datetime) -> datetime | None:
+    def _next_retry(
+        self, now: datetime, search_provider: str | None
+    ) -> datetime | None:
+        columns = "w.*"
+        scope = ""
+        parameters: tuple[float | str, ...] = (now.timestamp() - self._pass_seconds,)
+        if search_provider is not None:
+            # Search work is scoped by provider, so no publisher lookup is needed.
+            columns = (
+                "MIN(MAX(w.due,COALESCE(w.lease_until,0),COALESCE(c.until_time,0)))"
+            )
+            scope = " AND w.kind='search' AND w.provider=?"
+            parameters = (*parameters, search_provider)
         with self._connect() as db:
             rows = db.execute(
-                _ACTIVE_SCANS + "SELECT w.* "
+                _ACTIVE_SCANS + f"SELECT {columns} "
                 "FROM work w JOIN scan_work sw ON sw.work=w.id JOIN "
                 "active_scans s ON s.id=sw.scan "
                 "LEFT JOIN cooldowns c ON c.provider=w.provider "
@@ -782,14 +661,20 @@ class SQLiteCollectionJournal:
                 "AND m.provider='all-metadata' WHERE "
                 "w.state IN ('pending','leased') "
                 "AND COALESCE(b.remaining,s.budget)>0 "
-                "AND (w.kind!='search' OR COALESCE(m.remaining,1)>0)",
-                (now.timestamp() - self._pass_seconds,),
-            ).fetchall()
-            schedule = CollectionRequestSchedule(db, self._retained_refusals)
-            retry = min(
-                (max(schedule.ready_at(row), row["lease_until"] or 0) for row in rows),
-                default=None,
+                "AND (w.kind!='search' OR COALESCE(m.remaining,1)>0)" + scope,
+                parameters,
             )
+            if search_provider is not None:
+                retry = rows.fetchone()[0]
+            else:
+                schedule = CollectionRequestSchedule(db, self._retained_refusals)
+                retry = min(
+                    (
+                        max(schedule.ready_at(row), row["lease_until"] or 0)
+                        for row in rows
+                    ),
+                    default=None,
+                )
             return (
                 datetime.fromtimestamp(max(retry, now.timestamp()), UTC)
                 if retry is not None
@@ -801,137 +686,4 @@ class SQLiteCollectionJournal:
 
     def _snapshot(self, scan_id: str, now: datetime) -> CollectionSnapshot:
         with self._connect() as db:
-            db.execute("BEGIN")
-            row = db.execute(
-                "SELECT s.run,p.active FROM scans s LEFT JOIN passes p "
-                "ON p.id=s.pass_id WHERE s.id=?",
-                (scan_id,),
-            ).fetchone()
-            if not row:
-                raise LookupError("Scan has no collection journal.")
-            run = self._capacity_view(db, self._run_payloads.decode(row[0]))
-            capacity_stopped = DISCOVERY_CAPACITY_NOTICE in run.issues
-            work = db.execute(
-                "SELECT w.*,c.until_time FROM work w JOIN scan_work sw ON sw.work=w.id "
-                "LEFT JOIN cooldowns c ON c.provider=w.provider WHERE sw.scan=?",
-                (scan_id,),
-            ).fetchall()
-            # Index pages repeat lead metadata already read from the unique-lead
-            # table below. Retain only their projection context, one page at a time.
-            pages_acquired = 0
-            page_notices: list[str] = []
-            supplemental: list[DiscoveryArticle] = []
-            for saved_page in db.execute(
-                "SELECT page FROM pages p JOIN scan_work sw ON "
-                "sw.work=p.work WHERE sw.scan=?",
-                (scan_id,),
-            ):
-                page = PAGE.validate_json(saved_page[0])
-                pages_acquired += 1
-                page_notices.extend(page.notices)
-                supplemental.extend(page.supplemental)
-            leads = tuple(
-                LEAD.validate_json(r[0])
-                for r in db.execute(
-                    "SELECT DISTINCT l.lead FROM leads l JOIN work_leads wl "
-                    "ON wl.url=l.url JOIN scan_work sw ON sw.work=wl.work "
-                    "WHERE sw.scan=?",
-                    (scan_id,),
-                )
-            )
-            linked_evidence = {
-                r[0]
-                for r in db.execute(
-                    "SELECT we.evidence FROM work_evidence we JOIN scan_work sw "
-                    "ON sw.work=we.work WHERE sw.scan=?",
-                    (scan_id,),
-                )
-            }
-            evidence = []
-            # A feed can stop listing an article that still qualifies for this
-            # interval. The retained corpus is independent of acquisition routes.
-            # Stream captures so out-of-window bodies do not accumulate in memory.
-            for saved in db.execute("SELECT id,article FROM evidence"):
-                article = ARTICLE.validate_json(saved[1])
-                if saved[0] in linked_evidence or run.interval.may_include_retained(
-                    article
-                ):
-                    evidence.append(article)
-            requests = tuple(
-                (r[0], r[1])
-                for r in db.execute(
-                    "SELECT a.provider,COUNT(*) FROM attempts a JOIN "
-                    "scan_work sw ON sw.work=a.work WHERE sw.scan=? GROUP BY"
-                    " a.provider",
-                    (scan_id,),
-                )
-            )
-            searches = [w for w in work if w["kind"] == "search"]
-            retrievals = [w for w in work if w["kind"] == "retrieve"]
-
-            def pending(w: sqlite3.Row) -> bool:
-                return w["state"] in ("pending", "leased", "capacity")
-
-            remaining = sum(pending(w) for w in work)
-            schedule = CollectionRequestSchedule(db, self._retained_refusals)
-            retries = [
-                deadline
-                for w in work
-                if pending(w)
-                and (deadline := schedule.retry_deadline(w)) > now.timestamp()
-            ]
-            progressing = any(
-                (w["state"] == "leased" and (w["lease_until"] or 0) > now.timestamp())
-                or (
-                    w["state"] in ("pending", "leased")
-                    and schedule.ready_at(w) <= now.timestamp()
-                    and (w["lease_until"] or 0) <= now.timestamp()
-                )
-                for w in work
-            )
-            notices = tuple(
-                dict.fromkeys(
-                    [w["detail"] for w in work if w["detail"]]
-                    + page_notices
-                    + ([DISCOVERY_CAPACITY_NOTICE] if capacity_stopped else [])
-                )
-            )
-            failed = sum(
-                w["state"] in ("failed", "refused", "saturated") for w in searches
-            )
-            state: Any = (
-                "collecting"
-                if row[1]
-                else "partial"
-                if remaining or failed or capacity_stopped
-                else "finished"
-            )
-            if retries and remaining and row[1] and not progressing:
-                state = "waiting"
-            progress = CollectionProgress(
-                state=state,
-                searches_pending=sum(pending(w) for w in searches),
-                searches_completed=sum(w["state"] == "done" for w in searches),
-                searches_refused=sum(
-                    w["state"] in ("refused", "failed") for w in searches
-                ),
-                searches_saturated=sum(w["state"] == "saturated" for w in searches),
-                pages_acquired=pages_acquired,
-                leads_acquired=len(leads),
-                articles_pending=sum(pending(w) for w in retrievals),
-                articles_retrieved=len([a for a in evidence if a.text]),
-                articles_unavailable=sum(
-                    w["state"] in ("failed", "refused") for w in retrievals
-                ),
-                retry_at=datetime.fromtimestamp(min(retries), UTC) if retries else None,
-                can_continue=bool(remaining or capacity_stopped),
-                notices=notices,
-                provider_requests=requests,
-            )
-            return CollectionSnapshot(
-                run,
-                tuple(evidence),
-                leads,
-                tuple(supplemental),
-                progress,
-            )
+            return self._views.snapshot(db, scan_id, now=now)

@@ -2,15 +2,19 @@
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime
 
 from disaster_monitor.domain.conversation import (
     Conversation,
     ConversationMessage,
     ConversationSummary,
+    ConversationTurn,
     conversation_preview,
 )
-from disaster_monitor.domain.errors import ConversationNotFoundError
+from disaster_monitor.domain.errors import (
+    ConversationChangedError,
+    ConversationNotFoundError,
+)
 
 
 class InMemoryConversationRepository:
@@ -69,19 +73,32 @@ class InMemoryConversationRepository:
         conversation = self._conversations.get(message.conversation_id)
         if conversation is None:
             raise ConversationNotFoundError(message.conversation_id)
-        if message.message_id in self._messages:
-            raise ValueError("Message ID already exists.")
-        created_at = max(
-            message.created_at,
-            conversation.updated_at + timedelta(microseconds=1),
+        self._store_messages(
+            conversation, (message.ordered_after(conversation.updated_at),)
         )
-        stored_message = replace(message, created_at=created_at)
-        self._messages[message.message_id] = stored_message
-        self._conversations[message.conversation_id] = Conversation(
-            conversation_id=conversation.conversation_id,
-            created_at=conversation.created_at,
-            updated_at=created_at,
-            messages=conversation.messages,
+
+    async def save_turn(
+        self, turn: ConversationTurn, *, expected_updated_at: datetime | None
+    ) -> None:
+        conversation = self._conversations.get(turn.conversation_id)
+        if expected_updated_at is None:
+            if conversation is not None:
+                raise ValueError("Conversation ID already exists.")
+            conversation = turn.new_conversation()
+        elif conversation is None:
+            raise ConversationNotFoundError(turn.conversation_id)
+        elif conversation.updated_at != expected_updated_at:
+            raise ConversationChangedError
+        self._store_messages(conversation, turn.ordered_after(conversation.updated_at))
+
+    def _store_messages(
+        self, conversation: Conversation, messages: tuple[ConversationMessage, ...]
+    ) -> None:
+        if any(message.message_id in self._messages for message in messages):
+            raise ValueError("Message ID already exists.")
+        self._messages.update((message.message_id, message) for message in messages)
+        self._conversations[conversation.conversation_id] = replace(
+            conversation, updated_at=messages[-1].created_at
         )
 
     async def delete(self, conversation_id: str) -> bool:

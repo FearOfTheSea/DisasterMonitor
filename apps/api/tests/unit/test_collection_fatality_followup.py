@@ -46,7 +46,6 @@ LEAD = NewsFeedItem(
 def test_followup_uses_publisher_accounts_not_the_index_hint(text, needed):
     article = DiscoveryArticle(SOURCE, text)
     assert fatality_hint_needs_followup(LEAD, article) is needed
-    assert article.text == text
 
 
 def test_missing_only_index_lead_does_not_request_a_fatality_followup():

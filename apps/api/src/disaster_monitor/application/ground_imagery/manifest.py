@@ -2,33 +2,27 @@
 
 from __future__ import annotations
 
-from disaster_monitor.application.ground_imagery.identifiers import selection_id
 from disaster_monitor.application.ground_imagery.models import GroundImageryRequest
+from disaster_monitor.application.ports.ground_imagery.selection_identity import (
+    request_has_selection,
+    selected_observations,
+)
 from disaster_monitor.domain.imagery.observations import Observation
 
 
 def build_manifest(request: GroundImageryRequest) -> dict[str, object]:
     """Build the stable, provider-credential-free request manifest."""
     region = request.region_resolution.region
-    selected: list[dict[str, object]] = []
-    if request.selection is not None:
-        for sensor in request.requested_sensors:
-            for outcome in request.selection.for_sensor(sensor).selections:
-                if outcome.observation is not None:
-                    selected.append(
-                        {
-                            "sensor": sensor.value,
-                            "role": outcome.role.value,
-                            "observation_id": outcome.observation.observation_id,
-                            "selection_id": selection_id(
-                                request.request_id,
-                                sensor,
-                                outcome.role,
-                                outcome.observation,
-                            ),
-                            "reason": outcome.reason.value,
-                        }
-                    )
+    selected = [
+        {
+            "sensor": item.sensor.value,
+            "role": item.outcome.role.value,
+            "observation_id": item.observation.observation_id,
+            "selection_id": item.selection_id,
+            "reason": item.outcome.reason.value,
+        }
+        for item in selected_observations(request)
+    ]
     return {
         "manifest_version": "ground-imagery-manifest-v1",
         "request_id": request.request_id,
@@ -102,20 +96,6 @@ def build_manifest(request: GroundImageryRequest) -> dict[str, object]:
             for item in request.artifacts
         ],
     }
-
-
-def request_has_selection(
-    request: GroundImageryRequest, selection_id_value: str
-) -> bool:
-    if request.selection is None:
-        return False
-    return any(
-        outcome.observation is not None
-        and selection_id(request.request_id, sensor, outcome.role, outcome.observation)
-        == selection_id_value
-        for sensor in request.requested_sensors
-        for outcome in request.selection.for_sensor(sensor).selections
-    )
 
 
 def _observation_document(observation: Observation) -> dict[str, object]:

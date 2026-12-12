@@ -1,10 +1,10 @@
 from dataclasses import replace
 
 from disaster_monitor.application.agent.models import SourceInformationRole
-from disaster_monitor.application.source_catalog import SourceCatalogService
+from disaster_monitor.application.sources.catalog_projection import SourceCatalogService
 from disaster_monitor.application.sources.provider_registry import ProviderRegistry
 from disaster_monitor.infrastructure.composition import (
-    build_current_disaster_report,
+    build_investigation_resources,
     build_source_catalog,
 )
 from disaster_monitor.infrastructure.configuration import Settings
@@ -83,10 +83,10 @@ def test_catalog_projection_keeps_maintained_metadata_and_runtime_state_separate
         nasa_firms_map_key=None,
     )
     catalog = build_source_catalog(settings)
-    report = build_current_disaster_report(settings, StaticCountryCatalog())
+    report = build_investigation_resources(settings, StaticCountryCatalog())
     service = SourceCatalogService(
         catalog,
-        report.provider_registry,
+        report.dependencies.provider_registry,
         additional_runtime_sources={
             "nws-weather-alerts": {
                 "registered": True,
@@ -118,12 +118,12 @@ def test_catalog_projection_keeps_maintained_metadata_and_runtime_state_separate
 
 def test_catalog_read_does_not_turn_catalog_entries_into_registrations() -> None:
     catalog = build_source_catalog(Settings(_env_file=None))
-    report = build_current_disaster_report(
+    report = build_investigation_resources(
         Settings(_env_file=None), StaticCountryCatalog()
     )
     registration_ids = {
         registration.source_id
-        for registration in report.provider_registry.registrations
+        for registration in report.dependencies.provider_registry.registrations
     }
 
     assert "nws-weather-alerts" in {source.source_id for source in catalog.sources()}
@@ -134,4 +134,4 @@ def test_catalog_read_does_not_turn_catalog_entries_into_registrations() -> None
         provider_registration_name="Not a disaster provider",
     )
     assert detached.source_id == "nws-weather-alerts"
-    assert isinstance(report.provider_registry, ProviderRegistry)
+    assert isinstance(report.dependencies.provider_registry, ProviderRegistry)

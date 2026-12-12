@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from io import StringIO
-from math import asin, cos, isfinite, radians, sin, sqrt
+from math import cos, isfinite, radians
 from urllib.parse import quote
 
 import httpx
@@ -25,16 +25,17 @@ from disaster_monitor.domain.disaster import (
     CorrelationStatus,
     Disaster,
     DisasterEvent,
-    EventGeometryKind,
     FactStatus,
     ReportedFact,
     SituationReport,
     SourceAuthority,
     SourceReference,
 )
+from disaster_monitor.domain.events import geometry_point
+from disaster_monitor.domain.geodesy import great_circle_km
+from disaster_monitor.infrastructure.disaster.feed_adapter import FeedAdapter
 from disaster_monitor.infrastructure.disaster.http import (
     SourcePayloadRecorder,
-    build_snapshot_capture,
     get_text,
 )
 
@@ -54,7 +55,7 @@ class _Detection:
     observed_at: datetime
 
 
-class NasaFirmsObservationAdapter:
+class NasaFirmsObservationAdapter(FeedAdapter):
     """Attach nearby FIRMS detections as possible observations, never events."""
 
     provider_name = "NASA FIRMS observations"
@@ -75,10 +76,12 @@ class NasaFirmsObservationAdapter:
         )
         normalized_key = (raw_key or "").strip()
         self._map_key = normalized_key if _MAP_KEY.fullmatch(normalized_key) else None
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._snapshot_recorder = snapshot_recorder
-        self._max_response_bytes = max_response_bytes
+        super().__init__(
+            client=client,
+            snapshot_recorder=snapshot_recorder,
+            timeout_seconds=timeout_seconds,
+            max_response_bytes=max_response_bytes,
+        )
 
     @property
     def configured(self) -> bool:
@@ -129,24 +132,21 @@ class NasaFirmsObservationAdapter:
         country_codes: tuple[str, ...],
         countries: tuple[str, ...],
     ) -> ProviderBatch[SituationReport]:
-        point = _event_point(event)
+        point = geometry_point(event.geometry)
         if point is None:
             return ProviderBatch(issues=(_geometry_unavailable(),))
-        latitude, longitude = point
         start_date = now.astimezone(UTC).date() - timedelta(days=_DAY_RANGE - 1)
         detections: set[_Detection] = set()
         issues: list[ProviderIssue] = []
         contributing_snapshot_ids: list[str] = []
         row_index = 0
         limit_reached = False
-        for bbox in _bboxes(latitude, longitude):
+        for bbox in _bboxes(point.latitude, point.longitude):
             endpoint = (
                 f"{_FIRMS_API_ROOT}/{quote(self._map_key or '', safe='')}/"
                 f"{_FIRMS_PRODUCT}/{bbox}/{_DAY_RANGE}/{start_date.isoformat()}"
             )
-            capture = build_snapshot_capture(
-                self._snapshot_recorder,
-                source_id=self.source_id,
+            capture = self._capture(
                 parameters={
                     "event": event.event_id,
                     "product": _FIRMS_PRODUCT,
@@ -184,12 +184,7 @@ class NasaFirmsObservationAdapter:
                     issues.append(_invalid_record(index, error))
                     continue
                 if (
-                    _distance_km(
-                        latitude,
-                        longitude,
-                        detection.latitude,
-                        detection.longitude,
-                    )
+                    great_circle_km(point, detection, clamp=True)
                     <= _OBSERVATION_RADIUS_KM
                 ):
                     detections.add(detection)
@@ -265,24 +260,6 @@ class NasaFirmsObservationAdapter:
         )
         return ProviderBatch((report,), tuple(issues))
 
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
-
-
-def _event_point(
-    event: DisasterEvent | WorldwideDisasterEvent,
-) -> tuple[float, float] | None:
-    geometry = event.geometry
-    if (
-        geometry is None
-        or geometry.kind is not EventGeometryKind.POINT
-        or len(geometry.coordinates) != 1
-    ):
-        return None
-    point = geometry.coordinates[0]
-    return point.latitude, point.longitude
-
 
 def _bboxes(latitude: float, longitude: float) -> tuple[str, ...]:
     latitude_delta = _OBSERVATION_RADIUS_KM / 111.0
@@ -328,22 +305,6 @@ def _parse_detection(row: dict[str, str]) -> _Detection:
     if timestamp is None:
         raise ValueError("acquisition timestamp is invalid")
     return _Detection(latitude, longitude, timestamp)
-
-
-def _distance_km(
-    first_latitude: float,
-    first_longitude: float,
-    second_latitude: float,
-    second_longitude: float,
-) -> float:
-    latitude_delta = radians(second_latitude - first_latitude)
-    longitude_delta = radians(second_longitude - first_longitude)
-    start_latitude = radians(first_latitude)
-    end_latitude = radians(second_latitude)
-    value = sin(latitude_delta / 2) ** 2 + (
-        cos(start_latitude) * cos(end_latitude) * sin(longitude_delta / 2) ** 2
-    )
-    return 2 * 6_371.0088 * asin(min(1.0, sqrt(value)))
 
 
 def _geometry_unavailable() -> ProviderIssue:

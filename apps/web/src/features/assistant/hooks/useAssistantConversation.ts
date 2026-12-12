@@ -15,122 +15,151 @@ import type {
   MapView,
 } from '@/shared/types/assistant';
 
+type Transcript = {
+  id: string | null;
+  messages: ConversationMessage[];
+  status: ConversationStatus;
+};
+
+const EMPTY_TRANSCRIPT: Transcript = { id: null, messages: [], status: 'idle' };
+
 export function useAssistantConversation() {
   const client = useMemo(() => new AssistantClient(API_BASE_URL), []);
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [transcript, setTranscript] = useState(EMPTY_TRANSCRIPT);
+  const { id: conversationId, messages, status } = transcript;
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [status, setStatus] = useState<ConversationStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [conversationLoading, setConversationLoading] = useState(false);
-  const selectionRequest = useRef(0);
+  const pendingSelection = useRef<{
+    conversationId: string;
+    controller: AbortController;
+  } | null>(null);
+  const pendingList = useRef<AbortController | null>(null);
+  const pendingDeletions = useRef(new Set<string>());
+  const submitting = useRef(false);
 
-  useEffect(() => {
-    let current = true;
-    client
-      .listConversations()
-      .then((loaded) => {
-        if (current) {
-          setConversations(loaded);
-        }
-      })
-      .catch((caught) => {
-        if (current) {
+  const refreshConversations = useCallback(
+    async (reportFailure = false) => {
+      pendingList.current?.abort();
+      const controller = new AbortController();
+      pendingList.current = controller;
+      try {
+        const loaded = await client.listConversations(controller.signal);
+        if (!controller.signal.aborted) setConversations(loaded);
+      } catch (caught) {
+        if (reportFailure && !controller.signal.aborted) {
           setError(
             caught instanceof Error
               ? caught.message
               : 'The conversations failed to load.',
           );
         }
-      });
+      } finally {
+        if (pendingList.current === controller) pendingList.current = null;
+      }
+    },
+    [client],
+  );
+
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void refreshConversations(true);
+    });
     return () => {
-      current = false;
+      active = false;
+      pendingList.current?.abort();
+      pendingSelection.current?.controller.abort();
+      pendingSelection.current = null;
     };
-  }, [client]);
+  }, [refreshConversations]);
 
   const startNewConversation = useCallback(() => {
-    if (status === 'loading') {
-      return;
-    }
-    selectionRequest.current += 1;
+    if (submitting.current) return;
+    pendingSelection.current?.controller.abort();
+    pendingSelection.current = null;
     setConversationLoading(false);
-    setConversationId(null);
-    setMessages([]);
-    setStatus('idle');
+    setTranscript(EMPTY_TRANSCRIPT);
     setError(null);
-  }, [status]);
+  }, []);
 
   const selectConversation = useCallback(
     async (selectedId: string | null) => {
-      if (status === 'loading') {
-        return;
-      }
+      if (submitting.current) return;
       if (!selectedId) {
         startNewConversation();
         return;
       }
-      const requestId = ++selectionRequest.current;
+      if (pendingDeletions.current.has(selectedId)) return;
+      pendingSelection.current?.controller.abort();
+      const selection = {
+        conversationId: selectedId,
+        controller: new AbortController(),
+      };
+      pendingSelection.current = selection;
       setConversationLoading(true);
       setError(null);
       try {
-        const loaded = await client.getConversation(selectedId);
-        if (requestId !== selectionRequest.current) return;
-        setConversationId(loaded.conversation_id);
-        setMessages(
-          loaded.messages.map(({ id, role, content, assistant_response }) => {
-            const report = assistant_response
-              ? toAssistantReport(assistant_response)
-              : undefined;
-            return {
-              id,
-              role,
-              content,
-              ...(assistant_response?.map_action
-                ? { mapAction: assistant_response.map_action }
-                : {}),
-              ...(assistant_response?.operator_actions?.length
-                ? { operatorActions: assistant_response.operator_actions }
-                : {}),
-              ...(report ? { report } : {}),
-            };
-          }),
+        const loaded = await client.getConversation(
+          selectedId,
+          selection.controller.signal,
         );
-        setStatus('idle');
+        if (pendingSelection.current !== selection) return;
+        setTranscript({
+          id: loaded.conversation_id,
+          status: 'idle',
+          messages: loaded.messages.map(({ id, role, content, assistant_response }) =>
+            assistant_response
+              ? assistantMessage(id, assistant_response)
+              : { id, role, content },
+          ),
+        });
       } catch (caught) {
-        if (requestId !== selectionRequest.current) return;
+        if (pendingSelection.current !== selection) return;
         setError(
           caught instanceof Error ? caught.message : 'The conversation failed to load.',
         );
       } finally {
-        if (requestId === selectionRequest.current) setConversationLoading(false);
+        if (pendingSelection.current === selection) {
+          pendingSelection.current = null;
+          setConversationLoading(false);
+        }
       }
     },
-    [client, startNewConversation, status],
+    [client, startNewConversation],
   );
 
   const deleteConversation = useCallback(
     async (selectedId: string) => {
-      if (status === 'loading') {
-        return;
-      }
+      const deletions = pendingDeletions.current;
+      if (submitting.current || deletions.has(selectedId)) return;
+      deletions.add(selectedId);
       setError(null);
       try {
         await client.deleteConversation(selectedId);
         setConversations((current) =>
           current.filter((conversation) => conversation.conversation_id !== selectedId),
         );
-        if (conversationId === selectedId) {
-          startNewConversation();
+        if (pendingSelection.current?.conversationId === selectedId) {
+          pendingSelection.current.controller.abort();
+          pendingSelection.current = null;
+          setConversationLoading(false);
         }
+        setTranscript((current) =>
+          current.id === selectedId ? EMPTY_TRANSCRIPT : current,
+        );
+        if (pendingList.current) void refreshConversations();
       } catch (caught) {
         setError(
           caught instanceof Error
             ? caught.message
             : 'The conversation failed to delete.',
         );
+      } finally {
+        deletions.delete(selectedId);
       }
     },
-    [client, conversationId, startNewConversation, status],
+    [client, refreshConversations],
   );
 
   const submit = useCallback(
@@ -139,7 +168,12 @@ export function useAssistantConversation() {
       mapView: MapView = DEFAULT_MAP_VIEW,
     ): Promise<AssistantResponse | undefined> => {
       const normalizedQuestion = question.trim();
-      if (!normalizedQuestion || status === 'loading') {
+      if (
+        !normalizedQuestion ||
+        submitting.current ||
+        pendingSelection.current ||
+        (conversationId !== null && pendingDeletions.current.has(conversationId))
+      ) {
         return undefined;
       }
 
@@ -148,40 +182,34 @@ export function useAssistantConversation() {
         role: 'user',
         content: normalizedQuestion,
       };
-      setMessages((current) => [...current, userMessage]);
-      setStatus('loading');
+      submitting.current = true;
+      setTranscript((current) => ({
+        ...current,
+        messages: [...current.messages, userMessage],
+        status: 'loading',
+      }));
       setError(null);
 
       try {
         const response = await client.ask(normalizedQuestion, conversationId, mapView);
-        const report = toAssistantReport(response);
-        setConversationId(response.conversation_id);
-        setMessages((current) => [
+        const message = assistantMessage(crypto.randomUUID(), response);
+        setTranscript((current) => ({
           ...current,
-          {
-            id: crypto.randomUUID(),
-            role: 'assistant',
-            content: response.message,
-            ...(response.map_action ? { mapAction: response.map_action } : {}),
-            ...(response.operator_actions?.length
-              ? { operatorActions: response.operator_actions }
-              : {}),
-            ...(report ? { report } : {}),
-          },
-        ]);
-        const refreshedConversations = await tryLoadConversations(client);
-        if (refreshedConversations) {
-          setConversations(refreshedConversations);
-        }
-        setStatus('idle');
+          id: response.conversation_id,
+          messages: [...current.messages, message],
+          status: 'idle',
+        }));
+        void refreshConversations();
         return response;
       } catch (caught) {
-        setStatus('error');
+        setTranscript((current) => ({ ...current, status: 'error' }));
         setError(caught instanceof Error ? caught.message : 'The assistant failed.');
         return undefined;
+      } finally {
+        submitting.current = false;
       }
     },
-    [client, conversationId, status],
+    [client, conversationId, refreshConversations],
   );
 
   const clear = startNewConversation;
@@ -201,12 +229,19 @@ export function useAssistantConversation() {
   };
 }
 
-async function tryLoadConversations(
-  client: AssistantClient,
-): Promise<ConversationSummary[] | undefined> {
-  try {
-    return await client.listConversations();
-  } catch {
-    return undefined;
-  }
+function assistantMessage(
+  id: string,
+  response: AssistantResponse,
+): ConversationMessage {
+  const report = toAssistantReport(response);
+  return {
+    id,
+    role: 'assistant',
+    content: response.message,
+    ...(response.map_action ? { mapAction: response.map_action } : {}),
+    ...(response.operator_actions?.length
+      ? { operatorActions: response.operator_actions }
+      : {}),
+    ...(report ? { report } : {}),
+  };
 }

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from math import asin, cos, isfinite, radians, sin, sqrt
+from math import isfinite
 
 from disaster_monitor.domain.disaster_types import (
     Country,
@@ -22,6 +22,7 @@ from disaster_monitor.domain.evidence_types import (
     EventAssignmentStatus,
     SourceReference,
 )
+from disaster_monitor.domain.geodesy import great_circle_km
 
 
 class MeasurementKind(StrEnum):
@@ -90,14 +91,7 @@ class EventCoordinate:
 
 def geographic_distance_km(first: EventCoordinate, second: EventCoordinate) -> float:
     """Return deterministic great-circle distance between source coordinates."""
-    first_latitude = radians(first.latitude)
-    second_latitude = radians(second.latitude)
-    latitude_delta = radians(second.latitude - first.latitude)
-    longitude_delta = radians(second.longitude - first.longitude)
-    value = sin(latitude_delta / 2) ** 2 + (
-        cos(first_latitude) * cos(second_latitude) * sin(longitude_delta / 2) ** 2
-    )
-    return 2 * 6_371.0088 * asin(min(1.0, sqrt(value)))
+    return great_circle_km(first, second, clamp=True)
 
 
 class CycloneMapSemanticRole(StrEnum):
@@ -251,6 +245,17 @@ class EventGeometry:
                 )
         elif self.description is not None and not self.description.strip():
             raise ValueError("An event geometry description must not be empty.")
+
+
+def geometry_point(geometry: EventGeometry | None) -> EventCoordinate | None:
+    """Read a single source coordinate from point geometry."""
+    if (
+        geometry is None
+        or geometry.kind is not EventGeometryKind.POINT
+        or len(geometry.coordinates) != 1
+    ):
+        return None
+    return geometry.coordinates[0]
 
 
 def point_event_geometry(

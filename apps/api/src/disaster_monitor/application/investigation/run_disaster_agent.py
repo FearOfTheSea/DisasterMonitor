@@ -3,7 +3,6 @@
 import logging
 import re
 from dataclasses import replace
-from uuid import uuid4
 
 from disaster_monitor.application.agent.diagnostics import (
     AgentCapability,
@@ -17,7 +16,6 @@ from disaster_monitor.application.agent.models import (
     TaskKind,
 )
 from disaster_monitor.application.agent.operator_actions import (
-    OperatorAction,
     resolve_operator_actions,
 )
 from disaster_monitor.application.agent.runtime import DisasterAgentRuntime
@@ -34,11 +32,13 @@ from disaster_monitor.application.evidence.multimodal_asset_admission import (
     MultimodalAssetAdmissionService,
 )
 from disaster_monitor.application.incidents.map_navigation import MapNavigationService
+from disaster_monitor.application.investigation.general_answer import (
+    answer_conversation_id,
+    general_answer,
+)
 from disaster_monitor.application.investigation.prompt_preparation import (
-    clean_model_text,
     normalize_conversation_id,
     normalize_question,
-    prepare_model_request,
 )
 from disaster_monitor.application.media import DisasterMediaGallery, MediaEventContext
 from disaster_monitor.application.multimodal import AssetAdmissionInput
@@ -48,7 +48,6 @@ from disaster_monitor.application.ports.geography import CountryCatalog
 from disaster_monitor.application.ports.language_model import LanguageModel
 from disaster_monitor.domain.conversation import ConversationMessage
 from disaster_monitor.domain.disaster import Country, EventGeometryKind
-from disaster_monitor.domain.errors import ModelResponseError, ModelRuntimeError
 from disaster_monitor.domain.models import MapQuestion, MapView
 
 logger = logging.getLogger(__name__)
@@ -108,20 +107,19 @@ class RunDisasterAgent:
             )
         )
         if state.task.kind in {TaskKind.NON_DISASTER, TaskKind.GENERAL_KNOWLEDGE}:
-            return await self._general_answer(
-                resolved_question,
-                conversation,
-                map_view,
+            return await general_answer(
+                self._general_model,
+                MapQuestion(resolved_question, conversation, map_view),
                 conversation_history,
-                response_language=state.task.response_language,
-                operator_actions=resolve_operator_actions(state.task),
+                task=state.task,
+                navigation=self._map_navigation,
             )
         investigation_case = state.workspace.investigation_case
         case_report = state.workspace.investigation_case_report
         if investigation_case is not None and case_report is not None:
             return AssistantAnswer(
                 message=case_report.message,
-                conversation_id=_conversation_id(conversation),
+                conversation_id=answer_conversation_id(conversation),
                 model="source-backed-investigation-agent",
                 map_action=(
                     self._map_navigation.for_investigation_case(
@@ -153,7 +151,7 @@ class RunDisasterAgent:
             )
             return AssistantAnswer(
                 message=message,
-                conversation_id=_conversation_id(conversation),
+                conversation_id=answer_conversation_id(conversation),
                 model="disaster-agent",
                 map_action=(
                     self._map_navigation.for_disaster_context(
@@ -186,7 +184,7 @@ class RunDisasterAgent:
             message=report.message,
             original_message=report.original_message,
             response_language=report.response_language,
-            conversation_id=_conversation_id(conversation),
+            conversation_id=answer_conversation_id(conversation),
             model="source-backed-agent",
             map_action=(
                 self._map_navigation.for_disaster_context(
@@ -341,58 +339,6 @@ class RunDisasterAgent:
         except Exception:
             logger.exception("Agent diagnostic recorder failed")
 
-    async def _general_answer(
-        self,
-        question: str,
-        conversation: str,
-        map_view: MapView | None,
-        conversation_history: tuple[ConversationMessage, ...],
-        *,
-        response_language: str | None = None,
-        operator_actions: tuple[OperatorAction, ...] = (),
-    ) -> AssistantAnswer:
-        request = prepare_model_request(
-            MapQuestion(question, conversation, map_view),
-            tools=(
-                self._map_navigation.model_tools()
-                if self._map_navigation is not None
-                else ()
-            ),
-            conversation_history=conversation_history,
-            response_language=response_language,
-        )
-        try:
-            response = await self._general_model.generate(request)
-        except ModelRuntimeError:
-            raise
-        except Exception as error:
-            raise ModelRuntimeError(
-                "The local model runtime could not answer the question."
-            ) from error
-        map_action = (
-            self._map_navigation.execute_model_calls(
-                response.tool_calls, admitted_text=question
-            )
-            if self._map_navigation is not None
-            else None
-        )
-        message = clean_model_text(response.text)
-        if not message and map_action is not None:
-            message = f"Showing {map_action.label} on the map."
-        if not message and operator_actions:
-            message = "The requested operator actions are ready to apply."
-        if not message and response.tool_calls:
-            message = "I could not safely apply that map change."
-        if not message:
-            raise ModelResponseError("The local model returned an empty response.")
-        return AssistantAnswer(
-            message,
-            _conversation_id(conversation),
-            response.model,
-            map_action=map_action,
-            operator_actions=operator_actions,
-        )
-
 
 def _preserves_grounded_tokens(original: str, localized: str) -> bool:
     """Reject localization that drops URLs or source-backed numeric evidence."""
@@ -410,10 +356,6 @@ def _localization_fallback(report: DisasterReport) -> DisasterReport:
     if warning in report.warnings:
         return report
     return replace(report, warnings=(*report.warnings, warning))
-
-
-def _conversation_id(value: str) -> str:
-    return str(uuid4()) if value == "local-session" else value
 
 
 def _response_type_without_report(status: AgentStatus) -> str:

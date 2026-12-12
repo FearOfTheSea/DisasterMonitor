@@ -10,31 +10,21 @@ from disaster_monitor.infrastructure.disaster.nasa_firms_adapter import (
 )
 from disaster_monitor.infrastructure.disaster.registrations.common import (
     RegistrationContext,
-    situation_capabilities,
+    worldwide_situation_registration,
 )
 
 
 def build(context: RegistrationContext) -> tuple[ProviderRegistration, ...]:
     adapter = NasaFirmsObservationAdapter(
         map_key=context.settings.nasa_firms_map_key,
-        snapshot_recorder=context.snapshot_recorder,
-        timeout_seconds=context.settings.disaster_provider_timeout_seconds,
-        max_response_bytes=context.settings.disaster_provider_max_response_bytes,
+        **context.http_options(),
     )
     return (
-        ProviderRegistration(
-            "NASA FIRMS observations",
+        worldwide_situation_registration(
             adapter,
-            situation_capabilities(
-                frozenset({Disaster.WILDFIRE}),
-                worldwide=True,
-                requires_configuration=True,
-            ),
-            tier=ProviderTier.SECONDARY,
-            source_id="nasa-firms-observations",
+            Disaster.WILDFIRE,
+            ProviderTier.SECONDARY,
+            requires_configuration=True,
             configured=adapter.configured,
-            allowed_hosts=adapter.allowed_hosts,
-            situation_provider=adapter,
-            worldwide_situation_provider=adapter,
         ),
     )

@@ -1,8 +1,12 @@
 import { act, renderHook } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { useWorkspaceActions } from '@/app/workspace/useWorkspaceActions';
-import { createDefaultMapLayerState } from '@/features/map/model/mapLayerState';
+import {
+  createDefaultMapLayerState,
+  setMapTimeWindow,
+} from '@/features/map/model/mapLayerState';
 import type { AssistantResponse } from '@/shared/types/assistant';
 
 describe('workspace actions', () => {
@@ -27,6 +31,11 @@ describe('workspace actions', () => {
     const setMapLayerState = vi.fn();
     const openSection = vi.fn();
     const response = {
+      conversation_id: 'fixture',
+      message: 'Satellite imagery and Findings opened.',
+      model: 'fixture',
+      claims: [],
+      timeline: [],
       operator_actions: [
         {
           action_id: 'show-layer:satellite-imagery',
@@ -47,7 +56,7 @@ describe('workspace actions', () => {
           label: 'Open Findings',
         },
       ],
-    } as AssistantResponse;
+    } satisfies AssistantResponse;
     const submit = vi.fn().mockResolvedValue(response);
     const { result } = renderHook(() =>
       useWorkspaceActions({
@@ -64,10 +73,62 @@ describe('workspace actions', () => {
     });
 
     expect(submitted).toBe(true);
-    expect(setMapLayerState.mock.calls[0][0].visibility['satellite-imagery']).toBe(
+    const update = setMapLayerState.mock.calls[0][0];
+    expect(update(createDefaultMapLayerState()).visibility['satellite-imagery']).toBe(
       true,
     );
     expect(openSection).toHaveBeenCalledWith('activity');
+  });
+
+  it('keeps operator layer settings changed during an assistant turn', async () => {
+    const pending = Promise.withResolvers<AssistantResponse>();
+    const submit = vi.fn().mockReturnValue(pending.promise);
+    const { result } = renderHook(() => {
+      const [mapLayerState, setMapLayerState] = useState(createDefaultMapLayerState);
+      const actions = useWorkspaceActions({
+        ...inputs(),
+        submit,
+        mapLayerState,
+        setMapLayerState,
+      });
+      return {
+        mapLayerState,
+        setMapLayerState,
+        submitQuestion: actions.submitQuestion,
+      };
+    });
+
+    let turn: Promise<boolean> | undefined;
+    act(() => {
+      turn = result.current.submitQuestion('Show satellite imagery');
+    });
+    act(() => {
+      result.current.setMapLayerState((current) => setMapTimeWindow(current, '24h'));
+    });
+    await act(async () => {
+      pending.resolve({
+        conversation_id: 'fixture',
+        message: 'Satellite imagery enabled.',
+        model: 'fixture',
+        claims: [],
+        timeline: [],
+        operator_actions: [
+          {
+            action_id: 'show-layer:satellite-imagery',
+            action_type: 'show_layer',
+            risk: 'automatic',
+            operation: 'show',
+            target: 'map_layer',
+            value: 'satellite-imagery',
+            label: 'Show Satellite imagery',
+          },
+        ],
+      });
+      await turn;
+    });
+
+    expect(result.current.mapLayerState.timeWindow).toBe('24h');
+    expect(result.current.mapLayerState.visibility['satellite-imagery']).toBe(true);
   });
 });
 

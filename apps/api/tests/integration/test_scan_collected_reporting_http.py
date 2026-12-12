@@ -11,7 +11,7 @@ import pytest
 from disaster_monitor.application.incidents.collected_reporting import (
     collected_reporting_text,
 )
-from disaster_monitor.application.incidents.retained_reporting import (
+from disaster_monitor.application.ports.reporting_captures import (
     reporting_capture_id,
 )
 from disaster_monitor.domain.discovery import (

@@ -3,8 +3,6 @@
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
-import httpx
-
 from disaster_monitor.application.disaster import (
     DisasterQuery,
     ProviderBatch,
@@ -13,7 +11,6 @@ from disaster_monitor.application.disaster import (
     WorldwideDisasterQuery,
     worldwide_retrieval_time_bounds,
 )
-from disaster_monitor.application.ports.geography import CountryCatalog
 from disaster_monitor.application.ports.provider_failures import ProviderFailureReason
 from disaster_monitor.application.ports.temporal_normalization import (
     normalize_timestamp,
@@ -31,7 +28,10 @@ from disaster_monitor.domain.disaster import (
 )
 from disaster_monitor.infrastructure.disaster.errors import (
     DisasterProviderError,
-    DisasterProviderResponseError,
+    empty_result,
+)
+from disaster_monitor.infrastructure.disaster.feed_adapter import (
+    OptionalGeographyFeedAdapter,
 )
 from disaster_monitor.infrastructure.disaster.gdacs_measurements import (
     alert_measurements,
@@ -42,11 +42,12 @@ from disaster_monitor.infrastructure.disaster.gdacs_measurements import (
 from disaster_monitor.infrastructure.disaster.gdacs_place_verification import (
     verify_gdacs_flood_places,
 )
-from disaster_monitor.infrastructure.disaster.http import (
-    SourcePayloadRecorder,
-    build_snapshot_capture,
-    get_json,
+from disaster_monitor.infrastructure.disaster.geojson import (
+    feature_collection,
+    invalid_event,
+    projection_issue,
 )
+from disaster_monitor.infrastructure.disaster.http import captured_snapshot_id
 
 GDACS_SEARCH_URL = "https://www.gdacs.org/gdacsapi/api/Events/geteventlist/SEARCH"
 GDACS_EVENT_REPORT_URL = "https://www.gdacs.org/report.aspx"
@@ -134,7 +135,7 @@ def build_gdacs_params(
     }
 
 
-class _GdacsEventAdapter:
+class _GdacsEventAdapter(OptionalGeographyFeedAdapter):
     """Find one admitted GDACS event type from the official event-list API."""
 
     provider_name: str
@@ -142,21 +143,6 @@ class _GdacsEventAdapter:
     disaster: Disaster
     event_type: str
     allowed_hosts = frozenset({"www.gdacs.org"})
-
-    def __init__(
-        self,
-        *,
-        geography: CountryCatalog | None = None,
-        client: httpx.AsyncClient | None = None,
-        snapshot_recorder: SourcePayloadRecorder | None = None,
-        timeout_seconds: float = 10.0,
-        max_response_bytes: int = 1_000_000,
-    ) -> None:
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._geography = geography
-        self._max_response_bytes = max_response_bytes
-        self._snapshot_recorder = snapshot_recorder
 
     def _parse_feature(
         self,
@@ -212,7 +198,7 @@ class _GdacsEventAdapter:
             if end_time is not None and end_time < event_time:
                 raise ValueError("event interval ends before it starts")
         except (TypeError, ValueError, OverflowError) as error:
-            return None, (_invalid_record(self.provider_name, index, error),)
+            return None, (invalid_event(self.provider_name, index, error),)
 
         event_id = f"gdacs:{self.event_type.lower()}:{raw_event_id}"
         episode_id = _identifier(properties.get("episodeid"))
@@ -372,9 +358,7 @@ class _GdacsEventAdapter:
             )
             if not country_filter:
                 params.pop("country", None)
-            capture = build_snapshot_capture(
-                self._snapshot_recorder,
-                source_id=self.source_id,
+            capture = self._capture(
                 parameters={
                     "eventtype": self.event_type,
                     "country": str(params.get("country", "")),
@@ -388,23 +372,19 @@ class _GdacsEventAdapter:
                 retrieved_at=now,
             )
             try:
-                payload = await get_json(
-                    self._client,
+                payload = await self._get_json(
                     GDACS_SEARCH_URL,
-                    allowed_hosts=self.allowed_hosts,
                     params=params,
-                    max_bytes=self._max_response_bytes,
-                    provider_name=self.provider_name,
                     capture=capture,
                     accepted_content_types=frozenset({""}),
                 )
-                raw_features = [] if payload is None else _feature_list(payload)
+                raw_features = (
+                    [] if payload is None else feature_collection(payload, "GDACS")
+                )
             except DisasterProviderError as error:
                 if page_number == 1:
                     if error.failure.reason_code == "empty_result":
-                        return ProviderBatch(
-                            issues=(_empty_result(self.provider_name),)
-                        )
+                        return ProviderBatch(issues=(empty_result(self.provider_name),))
                     raise
                 issues.append(
                     _pagination_failure(self.provider_name, page_number, error)
@@ -412,9 +392,7 @@ class _GdacsEventAdapter:
                 break
 
             saw_raw_features = saw_raw_features or bool(raw_features)
-            snapshot_id = (
-                capture.snapshot.snapshot_id if capture and capture.snapshot else None
-            )
+            snapshot_id = captured_snapshot_id(capture)
             remaining_records = _GDACS_MAX_RECORDS - raw_record_count
             for index, raw_feature in enumerate(raw_features[:remaining_records]):
                 event, feature_issues = self._parse_feature(
@@ -440,7 +418,7 @@ class _GdacsEventAdapter:
             and not issues
             and (country_query is None or not saw_raw_features)
         ):
-            issues.append(_empty_result(self.provider_name))
+            issues.append(empty_result(self.provider_name))
         scan_complete = not any(
             issue.reason_code == "pagination_limit_reached" for issue in issues
         )
@@ -459,16 +437,7 @@ class _GdacsEventAdapter:
         if query.disaster is not self.disaster or query.limit <= 0:
             return ProviderBatch()
         result = await self._fetch_events(query, now=now)
-        return ProviderBatch(
-            records=tuple(
-                event
-                for event in result.records
-                if isinstance(event, WorldwideDisasterEvent)
-            ),
-            issues=result.issues,
-            scan_complete=result.scan_complete,
-            records_seen=result.records_seen,
-        )
+        return result.records_of_type(WorldwideDisasterEvent)
 
     async def find_recent_events(
         self, query: DisasterQuery, *, now: datetime
@@ -510,14 +479,7 @@ class _GdacsEventAdapter:
             result = await self._fetch_events(
                 query, now=now, country_query=query, country_filter=False
             )
-        event_batch = ProviderBatch(
-            records=tuple(
-                event for event in result.records if isinstance(event, DisasterEvent)
-            ),
-            issues=result.issues,
-            scan_complete=result.scan_complete,
-            records_seen=result.records_seen,
-        )
+        event_batch = result.records_of_type(DisasterEvent)
         if self.disaster is Disaster.FLOOD and query.location_hint:
             return await verify_gdacs_flood_places(
                 event_batch,
@@ -531,10 +493,6 @@ class _GdacsEventAdapter:
                 source_id=self.source_id,
             )
         return event_batch
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
 
 
 class GdacsEarthquakeAdapter(_GdacsEventAdapter):
@@ -603,42 +561,14 @@ class GdacsVolcanicEruptionAdapter(_GdacsEventAdapter):
     event_type = "VO"
 
 
-def _invalid_record(provider_name: str, index: int, error: Exception) -> ProviderIssue:
-    return ProviderIssue(
-        provider_name,
-        f"{provider_name}: A malformed event record was skipped.",
-        reason_code="invalid_record",
-        detail=f"feature[{index}]: {error}",
-    )
-
-
-def _feature_list(payload: object) -> list[object]:
-    if not isinstance(payload, dict) or payload.get("type") != "FeatureCollection":
-        raise DisasterProviderResponseError(
-            "The GDACS response was not a GeoJSON FeatureCollection.",
-            reason_code="invalid_schema",
-        )
-    raw_features = payload.get("features")
-    if not isinstance(raw_features, list):
-        raise DisasterProviderResponseError(
-            "The GDACS response had no feature list.",
-            reason_code="invalid_schema",
-        )
-    return raw_features
-
-
 def _pagination_failure(
     provider_name: str, page_number: int, error: DisasterProviderError
 ) -> ProviderIssue:
-    failure = error.failure
-    return ProviderIssue(
+    return error.as_issue(
         provider_name,
         f"{provider_name}: Retrieval stopped after a later GDACS page failed; "
         "earlier records were retained.",
-        reason_code=failure.reason_code,
-        retryable=failure.retryable,
-        http_status=failure.http_status,
-        detail=f"page[{page_number}]: {failure.detail or str(error)}",
+        context=f"page[{page_number}]",
     )
 
 
@@ -653,24 +583,11 @@ def _pagination_limit(provider_name: str) -> ProviderIssue:
 
 
 def _country_projection_unusable(provider_name: str, index: int) -> ProviderIssue:
-    return ProviderIssue(
+    return projection_issue(
         provider_name,
+        index,
         f"{provider_name}: A country-associated event lacked usable "
         "country projection and was excluded.",
-        reason_code="country_projection_unusable",
-        detail=(
-            "country catalog projection unavailable"
-            if index < 0
-            else f"feature[{index}] has no usable country projection"
-        ),
-    )
-
-
-def _empty_result(provider_name: str) -> ProviderIssue:
-    return ProviderIssue(
-        provider_name,
-        f"{provider_name}: The provider returned no matching records.",
-        reason_code="empty_result",
     )
 
 

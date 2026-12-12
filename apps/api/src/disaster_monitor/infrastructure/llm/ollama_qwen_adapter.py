@@ -10,11 +10,19 @@ from disaster_monitor.application.dto import (
     ModelResponse,
     ModelToolCall,
 )
-from disaster_monitor.domain.errors import ModelResponseError, ModelRuntimeError
+from disaster_monitor.domain.errors import ModelResponseError
+from disaster_monitor.infrastructure.chat_transport import (
+    OLLAMA,
+    ChatAdapter,
+    chat_messages,
+    chat_tools,
+)
 
 
-class OllamaQwenAdapter:
+class OllamaQwenAdapter(ChatAdapter):
     """Translate the application model port to Ollama's local HTTP API."""
+
+    _protocol = OLLAMA
 
     def __init__(
         self,
@@ -24,20 +32,13 @@ class OllamaQwenAdapter:
         max_tokens: int = 512,
         client: httpx.AsyncClient | None = None,
     ) -> None:
-        self._model_name = model_name
-        self._base_url = base_url.rstrip("/")
-        self._max_tokens = max_tokens
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
+        super().__init__(model_name, base_url, timeout_seconds, max_tokens, client)
 
     async def generate(self, request: ModelRequest) -> ModelResponse:
         """Generate one non-streaming answer from Ollama's chat endpoint."""
         request_payload: dict[str, Any] = {
             "model": self._model_name,
-            "messages": [
-                {"role": message.role, "content": message.content}
-                for message in request.messages
-            ],
+            "messages": chat_messages(request.messages),
             "stream": False,
             "think": False,
             "options": {
@@ -46,33 +47,16 @@ class OllamaQwenAdapter:
             },
         }
         if request.tools:
-            request_payload["tools"] = [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": tool.name,
-                        "description": tool.description,
-                        "parameters": tool.parameters,
-                    },
-                }
-                for tool in request.tools
-            ]
-        try:
-            response = await self._client.post(
-                f"{self._base_url}/api/chat",
-                json=request_payload,
-            )
-            response.raise_for_status()
-        except httpx.HTTPError as error:
-            raise ModelRuntimeError(
-                "The local Ollama service is unavailable or rejected the request."
-            ) from error
-
-        payload = self._payload(response)
-        message = payload.get("message")
-        generated_text = message.get("content") if isinstance(message, dict) else None
+            request_payload["tools"] = chat_tools(request.tools)
+        payload = await self._chat(
+            request_payload,
+            unavailable="The local Ollama service is unavailable or rejected "
+            "the request.",
+        )
+        message = self._protocol.message(payload)
+        generated_text = message.get("content") if message is not None else None
         tool_calls = self._tool_calls(
-            message.get("tool_calls") if isinstance(message, dict) else None
+            message.get("tool_calls") if message is not None else None
         )
         if not isinstance(generated_text, str):
             generated_text = ""
@@ -86,42 +70,8 @@ class OllamaQwenAdapter:
 
     async def check_readiness(self) -> ModelReadiness:
         """Check the Ollama service and whether the configured model is installed."""
-        try:
-            response = await self._client.get(f"{self._base_url}/api/tags")
-            response.raise_for_status()
-            payload = self._payload(response)
-        except (httpx.HTTPError, ModelResponseError):
-            return ModelReadiness(
-                provider_available=False,
-                model_available=False,
-                model=self._model_name,
-            )
-
-        models = payload.get("models")
-        model_available = isinstance(models, list) and any(
-            isinstance(model, dict) and model.get("name") == self._model_name
-            for model in models
-        )
-        return ModelReadiness(
-            provider_available=True,
-            model_available=model_available,
-            model=self._model_name,
-        )
-
-    async def aclose(self) -> None:
-        """Close the adapter-owned HTTP client at application shutdown."""
-        if self._owns_client:
-            await self._client.aclose()
-
-    @staticmethod
-    def _payload(response: httpx.Response) -> dict[str, Any]:
-        try:
-            payload = response.json()
-        except ValueError as error:
-            raise ModelResponseError("Ollama returned invalid JSON.") from error
-        if not isinstance(payload, dict):
-            raise ModelResponseError("Ollama returned an invalid response payload.")
-        return payload
+        available, model = await self._model_status()
+        return ModelReadiness(available, model is not None, self._model_name)
 
     @staticmethod
     def _tool_calls(value: object) -> tuple[ModelToolCall, ...]:

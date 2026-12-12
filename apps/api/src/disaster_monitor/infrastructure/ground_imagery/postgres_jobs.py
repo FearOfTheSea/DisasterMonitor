@@ -6,8 +6,6 @@ import json
 from datetime import datetime, timedelta
 from typing import Any, cast
 
-from psycopg.rows import dict_row
-
 from disaster_monitor.application.ports.ground_imagery.jobs import (
     GroundImageryJob,
     GroundImageryJobQueue,
@@ -16,135 +14,136 @@ from disaster_monitor.application.ports.ground_imagery.jobs import (
 )
 from disaster_monitor.domain.imagery.observations import Sensor, TemporalRole
 from disaster_monitor.infrastructure.operations.postgres_repository_base import (
-    PostgresRepositoryBase,
+    PostgresRepository,
 )
 
 
-class PostgresGroundImageryJobQueue(PostgresRepositoryBase, GroundImageryJobQueue):
+class PostgresGroundImageryJobQueue(PostgresRepository, GroundImageryJobQueue):
     durable = True
 
     def __init__(self, dsn: str, *, maximum_pending: int = 64) -> None:
-        if not dsn.strip():
-            raise ValueError("PostgreSQL DSN must not be empty.")
-        self._dsn = dsn
+        super().__init__(dsn)
         if maximum_pending < 1:
             raise ValueError("The preparation queue bound must be positive.")
         self._maximum_pending = maximum_pending
 
     async def enqueue(self, job: GroundImageryJob) -> bool:
-        async with await self._connection() as connection:
-            async with connection.cursor() as cursor:
-                # Serialize admission across API processes without table-wide locks.
-                await cursor.execute(
-                    "SELECT pg_advisory_xact_lock(hashtext('ground-job-admission'))"
-                )
-                await cursor.execute(
-                    "SELECT 1 FROM imagery_jobs WHERE job_id=%s", (job.job_id,)
-                )
-                if await cursor.fetchone() is not None:
-                    return False
-                await cursor.execute(
-                    "SELECT count(*) FROM imagery_jobs "
-                    "WHERE status IN ('queued','running','retry_wait')"
-                )
-                count = await cursor.fetchone()
-                if count is not None and count[0] >= self._maximum_pending:
-                    raise GroundImageryQueueFull("Image preparation queue is full.")
-                await cursor.execute(
-                    """
-                    INSERT INTO imagery_jobs(
-                        job_id, request_id, request_version, stage, status, attempt,
-                        max_attempts, next_attempt_at, progress, error_code,
-                        diagnostic, created_at, updated_at
-                    ) VALUES (%s,%s,%s,'prepare',%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s)
-                    ON CONFLICT (job_id) DO NOTHING
-                    """,
-                    (
-                        job.job_id,
-                        job.request_id,
-                        job.request_version,
-                        job.status.value,
-                        job.attempt,
-                        job.max_attempts,
-                        job.next_attempt_at,
-                        _progress(job),
-                        job.error_code,
-                        job.diagnostic,
-                        job.created_at,
-                        job.updated_at,
-                    ),
-                )
-                return cursor.rowcount == 1
+        async with self._transaction() as cursor:
+            # Serialize admission across API processes without table-wide locks.
+            await cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext('ground-job-admission'))"
+            )
+            await cursor.execute(
+                "SELECT 1 FROM imagery_jobs WHERE job_id=%s", (job.job_id,)
+            )
+            if await cursor.fetchone() is not None:
+                return False
+            await cursor.execute(
+                "SELECT count(*) FROM imagery_jobs "
+                "WHERE status IN ('queued','running','retry_wait')"
+            )
+            count = await cursor.fetchone()
+            if count is not None and count[0] >= self._maximum_pending:
+                raise GroundImageryQueueFull("Image preparation queue is full.")
+            await cursor.execute(
+                """
+                INSERT INTO imagery_jobs(
+                    job_id, request_id, request_version, stage, status, attempt,
+                    max_attempts, next_attempt_at, progress, error_code,
+                    diagnostic, created_at, updated_at
+                ) VALUES (%s,%s,%s,'prepare',%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s)
+                ON CONFLICT (job_id) DO NOTHING
+                """,
+                (
+                    job.job_id,
+                    job.request_id,
+                    job.request_version,
+                    job.status.value,
+                    job.attempt,
+                    job.max_attempts,
+                    job.next_attempt_at,
+                    _progress(job),
+                    job.error_code,
+                    job.diagnostic,
+                    job.created_at,
+                    job.updated_at,
+                ),
+            )
+            return cursor.rowcount == 1
 
     async def claim(
         self, worker_id: str, *, now: datetime, lease_seconds: int = 300
     ) -> GroundImageryJob | None:
         if lease_seconds < 1:
             raise ValueError("Ground job leases must be positive.")
-        async with await self._connection() as connection:
-            async with connection.cursor(row_factory=dict_row) as cursor:
-                await cursor.execute(
-                    """
-                    UPDATE imagery_jobs
-                    SET status='failed', error_code='lease_expired',
-                        diagnostic=(
+        async with self._dict_transaction() as cursor:
+            # Start a fresh statement after the previous claim commits so the
+            # active-sibling check sees its lease. Release the lock before work.
+            await cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext('ground-job-claim'))"
+            )
+            await cursor.execute(
+                """
+                UPDATE imagery_jobs
+                SET status='failed', error_code='lease_expired',
+                    diagnostic=(
+                        'The maximum Ground job attempts were exhausted '
+                        'after lease expiry.'
+                    ),
+                    progress=jsonb_build_object(
+                        'diagnostic',
+                        (
                             'The maximum Ground job attempts were exhausted '
                             'after lease expiry.'
-                        ),
-                        progress=jsonb_build_object(
-                            'diagnostic',
-                            (
-                                'The maximum Ground job attempts were exhausted '
-                                'after lease expiry.'
-                            )
-                        ),
-                        claimed_by=NULL, claimed_at=NULL, lease_expires_at=NULL,
-                        updated_at=%s
-                    WHERE status='running' AND lease_expires_at <= %s
-                      AND attempt >= max_attempts
-                    """,
-                    (now, now),
-                )
-                await cursor.execute(
-                    """
-                    WITH candidate AS (
-                        SELECT pending.job_id FROM imagery_jobs AS pending
-                        JOIN imagery_requests AS request
-                          ON request.request_id=pending.request_id
-                        WHERE (
-                            pending.status IN ('queued','retry_wait')
-                            OR (pending.status='running'
-                                AND pending.lease_expires_at <= %s
-                                AND pending.attempt < pending.max_attempts)
-                        ) AND pending.next_attempt_at <= %s
-                          AND NOT EXISTS (
-                            SELECT 1 FROM imagery_jobs AS active
-                            WHERE active.request_id=pending.request_id
-                              AND active.job_id<>pending.job_id
-                              AND active.status='running'
-                              AND active.lease_expires_at > %s
-                          )
-                        ORDER BY pending.next_attempt_at, pending.job_id
-                        FOR UPDATE OF pending, request SKIP LOCKED LIMIT 1
-                    )
-                    UPDATE imagery_jobs AS job
-                    SET status='running', attempt=attempt+1, claimed_by=%s,
-                        claimed_at=%s, lease_expires_at=%s,
-                        fencing_token=fencing_token+1, updated_at=%s
-                    FROM candidate WHERE job.job_id=candidate.job_id
-                    RETURNING job.*
-                    """,
-                    (
-                        now,
-                        now,
-                        now,
-                        worker_id,
-                        now,
-                        now + timedelta(seconds=lease_seconds),
-                        now,
+                        )
                     ),
+                    claimed_by=NULL, claimed_at=NULL, lease_expires_at=NULL,
+                    updated_at=%s
+                WHERE status='running' AND lease_expires_at <= %s
+                  AND attempt >= max_attempts
+                """,
+                (now, now),
+            )
+            await cursor.execute(
+                """
+                WITH candidate AS (
+                    SELECT pending.job_id FROM imagery_jobs AS pending
+                    JOIN imagery_requests AS request
+                      ON request.request_id=pending.request_id
+                    WHERE (
+                        pending.status IN ('queued','retry_wait')
+                        OR (pending.status='running'
+                            AND pending.lease_expires_at <= %s
+                            AND pending.attempt < pending.max_attempts)
+                    ) AND pending.next_attempt_at <= %s
+                      AND NOT EXISTS (
+                        SELECT 1 FROM imagery_jobs AS active
+                        WHERE active.request_id=pending.request_id
+                          AND active.job_id<>pending.job_id
+                          AND active.status='running'
+                          AND active.lease_expires_at > %s
+                      )
+                    ORDER BY pending.next_attempt_at, pending.job_id
+                    FOR UPDATE OF pending, request SKIP LOCKED LIMIT 1
                 )
-                row = await cursor.fetchone()
+                UPDATE imagery_jobs AS job
+                SET status='running', attempt=attempt+1, claimed_by=%s,
+                    claimed_at=%s, lease_expires_at=%s,
+                    fencing_token=fencing_token+1, updated_at=%s
+                FROM candidate WHERE job.job_id=candidate.job_id
+                RETURNING job.*
+                """,
+                (
+                    now,
+                    now,
+                    now,
+                    worker_id,
+                    now,
+                    now + timedelta(seconds=lease_seconds),
+                    now,
+                ),
+            )
+            row = await cursor.fetchone()
         return None if row is None else _job(row)
 
     async def renew(
@@ -156,43 +155,38 @@ class PostgresGroundImageryJobQueue(PostgresRepositoryBase, GroundImageryJobQueu
         now: datetime,
         lease_seconds: int = 300,
     ) -> bool:
-        async with await self._connection() as connection:
-            async with connection.cursor() as cursor:
-                await cursor.execute(
-                    """
-                    UPDATE imagery_jobs SET lease_expires_at=%s, updated_at=%s
-                    WHERE job_id=%s AND status='running' AND claimed_by=%s
-                      AND fencing_token=%s AND lease_expires_at > %s
-                    """,
-                    (
-                        now + timedelta(seconds=lease_seconds),
-                        now,
-                        job_id,
-                        worker_id,
-                        fencing_token,
-                        now,
-                    ),
-                )
-                return cursor.rowcount == 1
+        changed = await self._execute(
+            """
+            UPDATE imagery_jobs SET lease_expires_at=%s, updated_at=%s
+            WHERE job_id=%s AND status='running' AND claimed_by=%s
+              AND fencing_token=%s AND lease_expires_at > %s
+            """,
+            (
+                now + timedelta(seconds=lease_seconds),
+                now,
+                job_id,
+                worker_id,
+                fencing_token,
+                now,
+            ),
+        )
+        return changed == 1
 
     async def complete(
         self, job_id: str, *, completed_at: datetime, fencing_token: int
     ) -> None:
-        async with await self._connection() as connection:
-            async with connection.cursor() as cursor:
-                await cursor.execute(
-                    """
-                    UPDATE imagery_jobs
-                    SET status='succeeded', claimed_by=NULL, claimed_at=NULL,
-                        lease_expires_at=NULL, updated_at=%s
-                    WHERE job_id=%s AND status='running' AND fencing_token=%s
-                    """,
-                    (completed_at, job_id, fencing_token),
-                )
-                if cursor.rowcount != 1:
-                    raise RuntimeError(
-                        "The Ground job fencing token is no longer current."
-                    )
+        async with self._transaction() as cursor:
+            await cursor.execute(
+                """
+                UPDATE imagery_jobs
+                SET status='succeeded', claimed_by=NULL, claimed_at=NULL,
+                    lease_expires_at=NULL, updated_at=%s
+                WHERE job_id=%s AND status='running' AND fencing_token=%s
+                """,
+                (completed_at, job_id, fencing_token),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("The Ground job fencing token is no longer current.")
 
     async def fail(
         self,
@@ -204,50 +198,44 @@ class PostgresGroundImageryJobQueue(PostgresRepositoryBase, GroundImageryJobQueu
         error_detail: str,
         retry_at: datetime | None,
     ) -> GroundImageryJob:
-        async with await self._connection() as connection:
-            async with connection.cursor(row_factory=dict_row) as cursor:
-                await cursor.execute(
-                    """
-                    UPDATE imagery_jobs
-                    SET status=CASE WHEN %s::timestamptz IS NOT NULL
-                                         AND attempt < max_attempts
-                                    THEN 'retry_wait' ELSE 'failed' END,
-                        next_attempt_at=COALESCE(%s::timestamptz, %s), error_code=%s,
-                        diagnostic=%s,
-                        progress=jsonb_build_object('diagnostic', %s::text),
-                        claimed_by=NULL, claimed_at=NULL, lease_expires_at=NULL,
-                        updated_at=%s
-                    WHERE job_id=%s AND status='running' AND fencing_token=%s
-                    RETURNING *
-                    """,
-                    (
-                        retry_at,
-                        retry_at,
-                        failed_at,
-                        error_code,
-                        error_detail[:2_000],
-                        error_detail[:2_000],
-                        failed_at,
-                        job_id,
-                        fencing_token,
-                    ),
-                )
-                row = await cursor.fetchone()
+        row = await self._fetchone(
+            """
+            UPDATE imagery_jobs
+            SET status=CASE WHEN %s::timestamptz IS NOT NULL
+                                 AND attempt < max_attempts
+                            THEN 'retry_wait' ELSE 'failed' END,
+                next_attempt_at=COALESCE(%s::timestamptz, %s), error_code=%s,
+                diagnostic=%s,
+                progress=jsonb_build_object('diagnostic', %s::text),
+                claimed_by=NULL, claimed_at=NULL, lease_expires_at=NULL,
+                updated_at=%s
+            WHERE job_id=%s AND status='running' AND fencing_token=%s
+            RETURNING *
+            """,
+            (
+                retry_at,
+                retry_at,
+                failed_at,
+                error_code,
+                error_detail[:2_000],
+                error_detail[:2_000],
+                failed_at,
+                job_id,
+                fencing_token,
+            ),
+        )
         if row is None:
             raise RuntimeError("The Ground job fencing token is no longer current.")
         return _job(row)
 
     async def jobs_for_request(self, request_id: str) -> tuple[GroundImageryJob, ...]:
-        async with await self._connection() as connection:
-            async with connection.cursor(row_factory=dict_row) as cursor:
-                await cursor.execute(
-                    """
-                    SELECT * FROM imagery_jobs WHERE request_id=%s
-                    ORDER BY created_at DESC, job_id DESC
-                    """,
-                    (request_id,),
-                )
-                rows = await cursor.fetchall()
+        rows = await self._fetchall(
+            """
+            SELECT * FROM imagery_jobs WHERE request_id=%s
+            ORDER BY created_at DESC, job_id DESC
+            """,
+            (request_id,),
+        )
         return tuple(_job(row) for row in rows)
 
 

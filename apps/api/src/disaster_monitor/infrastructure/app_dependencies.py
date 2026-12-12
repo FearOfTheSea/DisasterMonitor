@@ -38,23 +38,24 @@ from disaster_monitor.application.incidents.manage_incident_watches import (
 from disaster_monitor.application.ingestion.provider_freshness import (
     ProviderFreshnessService,
 )
-from disaster_monitor.application.ingestion.queries import QueueStatusQuery
+from disaster_monitor.application.ingestion.queries import (
+    MonitoringReadinessQuery,
+    QueueStatusQuery,
+)
 from disaster_monitor.application.operator_workspace.service import (
     OperatorWorkspaceService,
 )
-from disaster_monitor.application.ports.conversation_store import ConversationStore
 from disaster_monitor.application.ports.event_media import MediaAssetStore
 from disaster_monitor.application.ports.field_reports import FieldMediaStore
 from disaster_monitor.application.ports.geography import CountryCatalogUpdateAutomation
 from disaster_monitor.application.ports.language_model import LanguageModel
-from disaster_monitor.application.ports.operational_state import OperationalRepository
 from disaster_monitor.application.ports.operator_identity import (
     TrustedOperatorIdentityPolicy,
 )
 from disaster_monitor.application.ports.provider_budget import ProviderBudgetLedger
 from disaster_monitor.application.satellite_imagery import SatelliteImageryService
-from disaster_monitor.application.source_catalog import SourceCatalogService
-from disaster_monitor.application.weather_alerts import WeatherAlertsService
+from disaster_monitor.application.sources.catalog_projection import SourceCatalogService
+from disaster_monitor.application.warnings.service import WeatherAlertsService
 
 AsyncHook = Callable[[], Awaitable[None]]
 
@@ -104,7 +105,7 @@ class AppDependencies:
     conversation_queries: ConversationQueries
     evidence_history: EvidenceHistoryQuery
     queue_status: QueueStatusQuery
-    conversation_store: ConversationStore
+    monitoring_readiness: MonitoringReadinessQuery
     run_conversation_turn: RunConversationTurn
     delete_conversation: DeleteConversation
     language_model: LanguageModel
@@ -120,7 +121,6 @@ class AppDependencies:
     satellite_imagery: SatelliteImageryService
     ground_imagery: GroundImageryService
     media_assets: MediaAssetStore
-    operational_repository: OperationalRepository
     provider_freshness: ProviderFreshnessService
     record_operator_action: RecordOperatorAction
     operator_identity: TrustedOperatorIdentityPolicy

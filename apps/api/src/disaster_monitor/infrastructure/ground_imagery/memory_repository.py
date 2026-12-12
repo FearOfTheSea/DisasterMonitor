@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 from disaster_monitor.application.ground_imagery.models import GroundImageryRequest
 from disaster_monitor.application.ports.ground_imagery.selection_identity import (
-    stable_selection_id,
+    request_has_selection,
 )
 
 
@@ -37,7 +37,7 @@ class InMemoryGroundImageryRequestStore:
         for request in self.requests.values():
             if any(
                 artifact.selection_id == selection_id for artifact in request.artifacts
-            ) or _request_has_selection(request, selection_id):
+            ) or request_has_selection(request, selection_id):
                 return request
         return None
 
@@ -69,20 +69,3 @@ class InMemoryGroundImageryRequestStore:
                 updated_at=now,
             )
             return request.request_id
-
-
-def _request_has_selection(request: GroundImageryRequest, selection_key: str) -> bool:
-    if request.selection is None:
-        return False
-    return any(
-        outcome.observation is not None
-        and stable_selection_id(
-            request.request_id,
-            sensor.value,
-            outcome.role.value,
-            outcome.observation.identity.stable_key,
-        )
-        == selection_key
-        for sensor in request.requested_sensors
-        for outcome in request.selection.for_sensor(sensor).selections
-    )

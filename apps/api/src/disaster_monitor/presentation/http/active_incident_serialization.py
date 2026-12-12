@@ -1,7 +1,7 @@
 """Shared serialization for list, lookup, and standalone incident evidence."""
 
 from disaster_monitor.application.incidents.models import ActiveIncident
-from disaster_monitor.application.incidents.retained_reporting import (
+from disaster_monitor.application.ports.reporting_captures import (
     reporting_capture_id,
 )
 from disaster_monitor.domain.discovery import fatality_accounts
@@ -14,6 +14,8 @@ from disaster_monitor.domain.reported_impacts import (
 from disaster_monitor.presentation.http.common_response_serialization import (
     _event_geometry_response,
     _source_response,
+    event_measurement_response,
+    project_response,
 )
 from disaster_monitor.presentation.http.event_schemas import (
     DiscoveryReportResponse,
@@ -24,7 +26,6 @@ from disaster_monitor.presentation.http.event_schemas import (
 from disaster_monitor.presentation.http.schemas import (
     ActiveIncidentCountryResponse,
     ActiveIncidentResponse,
-    EventMeasurementResponse,
     IncidentDetectionTimelineResponse,
 )
 
@@ -61,11 +62,10 @@ def active_incident_response(
     incident: ActiveIncident, *, reporting_detail: ReportingDetail = "full"
 ) -> ActiveIncidentResponse:
     country = incident.country
-    return ActiveIncidentResponse(
-        event_id=incident.event_id,
+    return project_response(
+        ActiveIncidentResponse,
+        incident,
         reporting_detail=reporting_detail if incident.discovery_event else "full",
-        physical_event_id=incident.physical_event_id,
-        disaster=incident.disaster,
         country=(
             None
             if country is None
@@ -76,7 +76,6 @@ def active_incident_response(
                 distance_km=country.distance_km,
             )
         ),
-        location=incident.location,
         event_time=incident.discovery_event.event_time
         if incident.discovery_event
         else incident.event_time,
@@ -196,36 +195,18 @@ def active_incident_response(
         ]
         if incident.discovery_event
         else [],
-        event_time_end=incident.event_time_end,
-        event_time_precision=incident.event_time_precision,
         geometry=_event_geometry_response(incident.geometry),
         measurements=[
-            EventMeasurementResponse(
-                kind=measurement.kind,
-                value=measurement.value,
-                unit=measurement.unit,
-                source_id=measurement.source.source_id,
-            )
+            event_measurement_response(measurement)
             for measurement in incident.measurements
         ],
-        provider_ids=list(incident.provider_ids),
-        lineage_ids=list(incident.lineage_ids),
-        provider_tier=incident.provider_tier,
-        source_authority=incident.source_authority,
         source=_source_response(incident.source),
         evidence_sources=[
             _source_response(source) for source in incident.evidence_sources
         ],
         observation_kind=incident.observation_kind.value,
-        activity_status=incident.activity_status,
         verification_status=incident.verification_status.value,
-        detection=IncidentDetectionTimelineResponse(
-            news_break_at=incident.detection.news_break_at,
-            first_observed_at=incident.detection.first_observed_at,
-            candidate_created_at=incident.detection.candidate_created_at,
-            verified_at=incident.detection.verified_at,
-            monitor_visible_at=incident.detection.monitor_visible_at,
-            assistant_ready_at=incident.detection.assistant_ready_at,
+        detection=IncidentDetectionTimelineResponse.model_validate(
+            incident.detection, from_attributes=True
         ),
-        last_meaningful_change_at=incident.last_meaningful_change_at,
     )

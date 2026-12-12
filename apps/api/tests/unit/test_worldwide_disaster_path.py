@@ -60,7 +60,7 @@ from disaster_monitor.domain.news import (
     IncidentCandidateStatus,
     IncidentDetectionTimeline,
 )
-from disaster_monitor.infrastructure.composition import build_current_disaster_report
+from disaster_monitor.infrastructure.composition import build_investigation_resources
 from disaster_monitor.infrastructure.configuration import Settings
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
@@ -658,9 +658,9 @@ def test_worldwide_task_scope_is_explicit_before_provider_selection() -> None:
 
 @pytest.mark.asyncio
 async def test_flood_worldwide_capabilities_are_explicitly_bounded() -> None:
-    service = build_current_disaster_report(Settings())
+    service = build_investigation_resources(Settings())
     try:
-        selection = service.provider_registry.select(
+        selection = service.dependencies.provider_registry.select(
             WorldwideDisasterQuery(Disaster.FLOOD, time_window_days=365, limit=999),
             ProviderRole.EVENT_DISCOVERY,
         )
@@ -673,4 +673,4 @@ async def test_flood_worldwide_capabilities_are_explicitly_bounded() -> None:
             {GeographicScope.COUNTRY, GeographicScope.WORLDWIDE}
         )
     finally:
-        await service.aclose()
+        await service.lifecycle.shutdown()

@@ -1,9 +1,7 @@
+import { readApiResponse } from '@/shared/api/readApiResponse';
 import { API_BASE_URL } from '@/shared/config/runtime';
-import { readJsonResponse } from '@/shared/api/http';
-import {
-  matchesApiSchema,
-  type StandaloneEvidenceResult,
-} from '@/shared/api/generated/assistant';
+import { jsonRequest } from '@/shared/api/http';
+import type { StandaloneEvidenceResult } from '@/shared/api/generated/assistant';
 export type EvidenceSection = StandaloneEvidenceResult['section'];
 
 export async function fetchSectionEvidence(
@@ -17,10 +15,12 @@ export async function fetchSectionEvidence(
     `${API_BASE_URL}/incidents/${encodeURIComponent(identifier)}/evidence/${section}${query}`,
     { signal },
   );
-  const body = await readJsonResponse<unknown>(response);
-  if (!matchesApiSchema('SectionEvidenceResponse', body))
-    throw new Error('Evidence returned an invalid response.');
-  return (body as { evidence: StandaloneEvidenceResult }).evidence;
+  const body = await readApiResponse(
+    response,
+    'SectionEvidenceResponse',
+    'Evidence returned an invalid response.',
+  );
+  return body.evidence;
 }
 
 export async function fetchInspectionExposure(
@@ -29,14 +29,12 @@ export async function fetchInspectionExposure(
 ): Promise<StandaloneEvidenceResult> {
   const response = await fetch(
     `${API_BASE_URL}/incidents/${encodeURIComponent(identifier)}/evidence/exposure/inspection`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bounds }),
-    },
+    jsonRequest({ bounds }),
   );
-  const body = await readJsonResponse<unknown>(response);
-  if (!matchesApiSchema('SectionEvidenceResponse', body))
-    throw new Error('Exposure returned an invalid response.');
-  return (body as { evidence: StandaloneEvidenceResult }).evidence;
+  const body = await readApiResponse(
+    response,
+    'SectionEvidenceResponse',
+    'Exposure returned an invalid response.',
+  );
+  return body.evidence;
 }

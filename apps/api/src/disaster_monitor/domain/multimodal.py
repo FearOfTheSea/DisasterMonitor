@@ -302,6 +302,33 @@ class MultimodalEvidenceState:
     observations: tuple[VisualObservation, ...]
     evaluated_at: datetime
 
+    def __post_init__(self) -> None:
+        asset_ids = {asset.asset_id for asset in self.assets}
+        association_assets: dict[str, str] = {}
+        for association in self.associations:
+            if (
+                association.asset_id not in asset_ids
+                or association.physical_event_id != self.physical_event_id
+            ):
+                raise ValueError(
+                    "Multimodal associations require an admitted asset "
+                    "and a matching event."
+                )
+            associated_asset = association_assets.setdefault(
+                association.association_id, association.asset_id
+            )
+            if associated_asset != association.asset_id:
+                raise ValueError("A multimodal association has conflicting assets.")
+        if any(
+            observation.physical_event_id != self.physical_event_id
+            or association_assets.get(observation.association_id)
+            != observation.asset_id
+            for observation in self.observations
+        ):
+            raise ValueError(
+                "Visual observation lineage must match the associated asset and event."
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class SourceMapFeature:

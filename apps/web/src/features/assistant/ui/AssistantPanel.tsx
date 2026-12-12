@@ -16,6 +16,7 @@ type AssistantPanelProps = {
   conversations?: ConversationSummary[];
   messages: ConversationMessage[];
   status: ConversationStatus;
+  conversationLoading?: boolean;
   error: string | null;
   onSubmit: (question: string) => Promise<void | boolean>;
   onClear: () => void;
@@ -36,6 +37,7 @@ export function AssistantPanel({
   conversations = [],
   messages,
   status,
+  conversationLoading = false,
   error,
   onSubmit,
   onClear,
@@ -57,6 +59,7 @@ export function AssistantPanel({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const previousConversationId = useRef(conversationId);
   const isLoading = status === 'loading';
+  const canSubmit = !isLoading && !conversationLoading && Boolean(question.trim());
 
   useEffect(() => {
     if (!isLoading) return;
@@ -82,7 +85,7 @@ export function AssistantPanel({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!question.trim() || isLoading) {
+    if (!canSubmit) {
       return;
     }
     const submittedQuestion = question;
@@ -154,6 +157,7 @@ export function AssistantPanel({
         </p>
       </details>
       <div className="message-list" aria-live="polite">
+        {conversationLoading ? <p role="status">Loading conversation…</p> : null}
         {messages.length === 0 ? (
           <div className="empty-state">
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -257,11 +261,7 @@ export function AssistantPanel({
             {isLoading && (
               <span className="loading-label">Local model is responding… </span>
             )}
-            <button
-              className="assistant-submit"
-              type="submit"
-              disabled={isLoading || !question.trim()}
-            >
+            <button className="assistant-submit" type="submit" disabled={!canSubmit}>
               Ask assistant
             </button>
           </div>

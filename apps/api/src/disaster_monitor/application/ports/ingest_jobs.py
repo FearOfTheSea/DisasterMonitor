@@ -9,8 +9,15 @@ from disaster_monitor.domain.operations import (
 )
 
 
+class IngestJobLeaseLostError(RuntimeError):
+    """The lease expired or the worker lost its fencing token."""
+
+    def __init__(self) -> None:
+        super().__init__("The ingest job fencing token or lease is no longer current.")
+
+
 class IngestJobQueue(Protocol):
-    """Queue lifecycle; a missing retry time means terminal failure."""
+    """Queue lifecycle with fenced outcomes and an optional retry time."""
 
     async def enqueue(self, job: IngestJob) -> bool: ...
 

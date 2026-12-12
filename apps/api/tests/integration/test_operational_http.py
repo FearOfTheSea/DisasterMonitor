@@ -28,6 +28,34 @@ from disaster_monitor.main import create_app
 NOW = datetime(2026, 8, 13, 8, tzinfo=UTC)
 
 
+@pytest.mark.asyncio
+async def test_http_metrics_use_bounded_labels_for_paths_and_methods() -> None:
+    app = create_app(overrides=AppDependencyOverrides(model=FakeLanguageModel()))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        first = await client.get("/api/v1/conversations/private-transcript-one")
+        second = await client.get("/api/v1/conversations/private-transcript-two")
+        unknown = await client.request("PRIVATE-METHOD", "/random-private-path")
+        metrics = await client.get("/api/v1/metrics")
+
+    assert first.status_code == second.status_code == unknown.status_code == 404
+    assert (
+        'disastermonitor_http_requests_total{method="GET",'
+        'path="/conversations/{conversation_id}",status="404"} 2.0' in metrics.text
+    )
+    assert (
+        'disastermonitor_http_request_duration_seconds_count{method="GET",'
+        'path="/conversations/{conversation_id}"} 2.0' in metrics.text
+    )
+    assert 'method="OTHER",path="unmatched",status="404"} 1.0' in metrics.text
+    assert "private-transcript" not in metrics.text
+    assert "random-private-path" not in metrics.text
+    assert "PRIVATE-METHOD" not in metrics.text
+
+
 class FakeCountryCatalogAutomation:
     def __init__(self) -> None:
         self.requested: list[CountryCatalogUpdateTrigger] = []

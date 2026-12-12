@@ -1,5 +1,8 @@
-import type { SourceCatalogSnapshot } from '@/features/sources/model/sourceCatalog';
-import { matchesApiSchema } from '@/shared/api/generated/assistant';
+import { readApiResponse } from '@/shared/api/readApiResponse';
+import {
+  normalizeSourceCatalog,
+  type SourceCatalogSnapshot,
+} from '@/features/sources/model/sourceCatalog';
 import { API_BASE_URL } from '@/shared/config/runtime';
 
 export async function fetchSourceCatalog(
@@ -9,9 +12,10 @@ export async function fetchSourceCatalog(
   if (!response.ok) {
     throw new Error(`Source Catalog request failed with status ${response.status}.`);
   }
-  const body = (await response.json()) as unknown;
-  if (!matchesApiSchema('SourceCatalogResponse', body)) {
-    throw new Error('Source Catalog returned an invalid response.');
-  }
-  return body as SourceCatalogSnapshot;
+  const body = await readApiResponse(
+    response,
+    'SourceCatalogResponse',
+    'Source Catalog returned an invalid response.',
+  );
+  return normalizeSourceCatalog(body);
 }

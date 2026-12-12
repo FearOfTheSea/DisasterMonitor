@@ -1,5 +1,6 @@
 'use client';
 
+import { groundArtifactUrl } from '@/features/imagery/api/groundImageryClient';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { formatCalendarPeriod } from '@/shared/model/calendarPeriod';
@@ -568,9 +569,7 @@ function SelectionOutcome({
           <div className="ground-imagery-outcome-actions">
             {artifact ? (
               <>
-                <a
-                  href={`${API_BASE_URL}/ground-imagery/artifacts/${encodeURIComponent(artifact.artifact_id)}/download`}
-                >
+                <a href={groundArtifactUrl(artifact.artifact_id, 'download')}>
                   Download validated COG
                 </a>
                 <span className="ground-imagery-note">

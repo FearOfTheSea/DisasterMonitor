@@ -50,6 +50,7 @@ function referenceName(reference) {
 }
 
 function schemaType(schema) {
+  if (schema === false) return 'never';
   if (!schema || typeof schema !== 'object') return 'unknown';
   if (schema.$ref) return referenceName(schema.$ref);
   if ('const' in schema) return literal(schema.const);
@@ -58,7 +59,16 @@ function schemaType(schema) {
   if (schema.oneOf) return schema.oneOf.map(schemaType).join(' | ');
   if (schema.allOf) return schema.allOf.map(schemaType).join(' & ');
   if (schema.prefixItems) {
-    return `[${schema.prefixItems.map(schemaType).join(', ')}]`;
+    const maximumLength = schema.maxItems ?? Infinity;
+    const prefix = schema.prefixItems
+      .slice(0, maximumLength)
+      .map((item, index) =>
+        index < (schema.minItems ?? 0) ? schemaType(item) : `(${schemaType(item)})?`,
+      );
+    if (schema.items !== false && maximumLength > schema.prefixItems.length) {
+      prefix.push(`...Array<${schemaType(schema.items)}>`);
+    }
+    return `[${prefix.join(', ')}]`;
   }
   if (schema.type === 'array') return `Array<${schemaType(schema.items)}>`;
   if (schema.type === 'object' || schema.properties || schema.additionalProperties) {
@@ -159,6 +169,7 @@ function referencedSchemas(schema) {
 }
 
 const runtimeSchemaNames = new Set([
+  'DiscoveryScanRequest',
   'DiscoveryScanResponse',
   'RetainedReportingPageResponse',
   'CollectedReportingResponse',
@@ -199,6 +210,9 @@ const body = Object.keys(schemas)
   .sort((left, right) => left.localeCompare(right))
   .map((name) => `export type ${name} = ${schemaType(schemas[name])};`)
   .join('\n\n');
+const runtimeSchemaTypes = Object.keys(runtimeSchemas)
+  .map((name) => `  ${JSON.stringify(name)}: ${name};`)
+  .join('\n');
 const unformattedOutput = [
   '// Generated from the DisasterMonitor backend OpenAPI schema.',
   '// Run `npm run generate:api-contract` after backend schema changes.',
@@ -207,9 +221,12 @@ const unformattedOutput = [
   '',
   `const apiSchemas = ${JSON.stringify(runtimeSchemas, null, 2)} as const;`,
   '',
+  `export type ApiSchemaTypes = {\n${runtimeSchemaTypes}\n};`,
   'export type ApiSchemaName = keyof typeof apiSchemas;',
   '',
-  'export function matchesApiSchema(name: ApiSchemaName, value: unknown): boolean {',
+  'export function matchesApiSchema<Name extends ApiSchemaName>(',
+  '  name: Name, value: unknown,',
+  '): value is ApiSchemaTypes[Name] {',
   '  return matchesOpenApiSchema(value, apiSchemas[name], apiSchemas);',
   '}',
   '',

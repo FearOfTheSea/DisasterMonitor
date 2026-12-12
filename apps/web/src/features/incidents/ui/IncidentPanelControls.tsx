@@ -6,7 +6,11 @@ import type {
   DisasterType,
   IncidentView,
 } from '@/features/incidents/model/activeIncidents';
-import { HAZARD_OPTIONS } from '@/features/incidents/ui/incidentPresentation';
+import {
+  VIEW_LABELS,
+  HAZARD_OPTIONS,
+  disasterLabel,
+} from '@/features/incidents/ui/incidentPresentation';
 
 type IncidentPanelControlsProps = {
   snapshot?: ActiveIncidentsSnapshot;
@@ -24,13 +28,6 @@ type IncidentPanelControlsProps = {
   onOccurrenceStartChange?: (value: string) => void;
   onOccurrenceEndChange?: (value: string) => void;
   onRefresh: () => void | Promise<void>;
-};
-
-const VIEW_LABELS: Record<IncidentView, string> = {
-  recent: 'Recent onset',
-  ongoing: 'Ongoing',
-  recently_updated: 'Recently updated',
-  historical: 'Historical window',
 };
 
 function formatSnapshotTime(snapshot?: ActiveIncidentsSnapshot): string {
@@ -149,10 +146,7 @@ export function IncidentPanelControls({
                 onHazardChange(hazard === item.disaster ? undefined : item.disaster)
               }
             >
-              <span>
-                {HAZARD_OPTIONS.find((option) => option.value === item.disaster)
-                  ?.label ?? item.disaster}
-              </span>
+              <span>{disasterLabel(item.disaster)}</span>
               <strong>{item.incident_count}</strong>
             </button>
           ))}

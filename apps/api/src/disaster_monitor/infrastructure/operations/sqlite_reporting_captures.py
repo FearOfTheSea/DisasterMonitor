@@ -5,15 +5,15 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from pydantic import TypeAdapter
-
 from disaster_monitor.application.ports.reporting_captures import reporting_capture_id
 from disaster_monitor.domain.discovery import DiscoveryArticle
 from disaster_monitor.infrastructure.operations.sqlite_collection_capacity import (
     is_storage_full,
 )
+from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
+    DISCOVERY_ARTICLE,
+)
 
-_ARTICLE = TypeAdapter(DiscoveryArticle)
 _URL_BATCH_SIZE = 500
 
 
@@ -59,7 +59,7 @@ def read_reporting_capture(
             "json_extract(article, '$.source.canonical_url') IN (" + placeholders + ")",
             urls,
         ):
-            article = _ARTICLE.validate_json(row[0])
+            article = DISCOVERY_ARTICLE.validate_json(row[0])
             if reporting_capture_id(article) == capture_id:
                 return article
     return None

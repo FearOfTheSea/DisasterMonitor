@@ -1,37 +1,24 @@
-export type SourceAvailability = 'available' | 'unconfigured' | 'maintained_only';
+import type { SourceCatalogResponse } from '@/shared/api/generated/assistant';
 
-export type SourceOperationalState = {
-  registered: boolean;
-  configured: boolean;
-  availability: SourceAvailability;
-  availability_detail: string;
-  provider_tier: 'primary' | 'secondary' | null;
-  execution_roles: string[];
-};
+export type SourceCatalogSnapshot = ReturnType<typeof normalizeSourceCatalog>;
 
-export type SourceCatalogItem = {
-  source_id: string;
-  provider: string;
-  publisher: string;
-  authority: string;
-  information_roles: string[];
-  supported_disasters: string[];
-  geographic_scopes: string[];
-  country_codes: string[] | null;
-  coverage_description: string;
-  documentation_path: string | null;
-  freshness_semantics: string;
-  stale_threshold_seconds: number | null;
-  attribution: string;
-  limitations: string[];
-  operational_state: SourceOperationalState;
-  rights_id?: string | null;
-  access_model?: 'public' | 'free_account' | 'self_hosted' | 'paid' | null;
-  license_name?: string | null;
-  rights_reviewed_at?: string | null;
-};
-
-export type SourceCatalogSnapshot = {
-  catalog_version: string;
-  sources: SourceCatalogItem[];
-};
+export function normalizeSourceCatalog(response: SourceCatalogResponse) {
+  return {
+    catalog_version: response.catalog_version,
+    sources: (response.sources ?? []).map((source) => ({
+      ...source,
+      country_codes: source.country_codes ?? null,
+      documentation_path: source.documentation_path ?? null,
+      geographic_scopes: source.geographic_scopes ?? [],
+      information_roles: source.information_roles ?? [],
+      limitations: source.limitations ?? [],
+      stale_threshold_seconds: source.stale_threshold_seconds ?? null,
+      supported_disasters: source.supported_disasters ?? [],
+      operational_state: {
+        ...source.operational_state,
+        execution_roles: source.operational_state.execution_roles ?? [],
+        provider_tier: source.operational_state.provider_tier ?? null,
+      },
+    })),
+  };
+}

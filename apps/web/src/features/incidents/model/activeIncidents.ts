@@ -1,125 +1,100 @@
-export type DisasterType =
-  | 'earthquake'
-  | 'flood'
-  | 'wildfire'
-  | 'landslide'
-  | 'drought'
-  | 'tropical_cyclone'
-  | 'volcanic_eruption';
+import type {
+  ActiveIncidentCountryResponse,
+  ActiveIncidentResponse,
+  ActiveIncidentsSnapshotResponse,
+  CompoundHazardCorrelationResponse,
+  Disaster,
+  DisasterIncidentCoverageResponse,
+  DiscoveryScanResponse,
+  EventGeometryResponse,
+  EventMeasurementResponse,
+  IncidentView as IncidentViewResponse,
+  SourceAuthority,
+  SourceResponse,
+} from '@/shared/api/generated/assistant';
 
-export type IncidentCoverageState =
-  'events_found' | 'no_matching_records' | 'degraded' | 'unavailable';
+export type DisasterType = Disaster;
+export type IncidentCoverageState = DisasterIncidentCoverageResponse['state'];
+export type IncidentView = IncidentViewResponse;
+export type IncidentSourceAuthority = SourceAuthority;
 
-export type ObservationKind = 'physical_event' | 'preliminary_event' | 'acquisition';
-export type EventTimePrecision = 'exact' | 'day' | 'week' | 'range';
-
-export type IncidentActivityStatus = 'ongoing' | 'ended' | 'unknown';
-
-export type IncidentVerificationStatus =
-  'provisional_news_detected' | 'source_backed' | 'rejected';
-
-export type IncidentDetectionTimeline = {
-  news_break_at: string | null;
-  first_observed_at: string | null;
-  candidate_created_at: string | null;
-  verified_at: string | null;
-  monitor_visible_at: string | null;
-  assistant_ready_at: string | null;
-};
-
-export type IncidentView = 'recent' | 'ongoing' | 'recently_updated' | 'historical';
-
-export type IncidentSourceAuthority =
-  | 'national_authority'
-  | 'scientific_authority'
-  | 'humanitarian_aggregator'
-  | 'secondary';
-
-export type IncidentSource = {
-  source_id: string;
-  publisher: string;
-  title: string;
-  canonical_url: string;
+export type IncidentSource = SourceResponse & {
   published_at: string | null;
-  publication_precision?: 'exact' | 'day' | 'unknown';
   updated_at: string | null;
-  retrieved_at: string;
-  authority?: IncidentSourceAuthority;
-  source_age_seconds?: number | null;
   snapshot_id: string | null;
 };
 
-export type IncidentCoordinate = {
-  latitude: number;
-  longitude: number;
-};
-
-export type IncidentGeometry = {
-  kind: 'point' | 'area' | 'track' | 'descriptive';
-  coordinates: IncidentCoordinate[];
+export type IncidentGeometry = EventGeometryResponse & {
+  coordinates: NonNullable<EventGeometryResponse['coordinates']>;
   description: string | null;
-  source_id: string;
   estimated: boolean;
 };
 
-export type IncidentMeasurement = {
-  kind:
-    | 'magnitude'
-    | 'intensity'
-    | 'depth'
-    | 'provider_significance'
-    | 'confidence'
-    | 'fire_radiative_power'
-    | 'severity';
-  value: number | string;
-  unit: string | null;
-  source_id: string;
+export type RenderableIncidentGeometry = IncidentGeometry & {
+  kind: 'point' | 'area' | 'track';
 };
 
-export type IncidentCountryAssociationBasis =
-  'coordinate_polygon' | 'source_mention' | 'named_region' | 'nearby_boundary';
+export function isRenderableGeometry(
+  geometry: IncidentGeometry | null | undefined,
+): geometry is RenderableIncidentGeometry {
+  if (!geometry || geometry.kind === 'descriptive') return false;
+  if (geometry.kind === 'point') return geometry.coordinates.length === 1;
+  if (geometry.kind === 'track') return geometry.coordinates.length >= 2;
+  return geometry.coordinates.length >= 3;
+}
 
-export type IncidentCountry = {
-  code: string;
-  name: string;
-  association_basis: IncidentCountryAssociationBasis;
+type IncidentMeasurement = EventMeasurementResponse & { unit: string | null };
+
+export type IncidentCountry = ActiveIncidentCountryResponse & {
   distance_km: number | null;
 };
 
-export type ActiveIncident = {
-  event_id: string;
-  reporting_detail?: 'full' | 'on_selection';
-  physical_event_id?: string | null;
-  disaster: DisasterType;
+type IncidentDisplayFields = {
   country: IncidentCountry | null;
-  location: string;
-  event_time: string | null;
-  event_time_basis?: 'reported' | 'unknown';
-  discovery_reports?: import('@/shared/api/generated/assistant').DiscoveryReportResponse[];
-  collection_notices?: string[];
-  independent_origins?: number | null;
-  identity_status?: 'candidate' | 'associated' | null;
-  association_reasons?: string[];
-  event_time_end?: string | null;
-  event_time_precision?: EventTimePrecision;
   geometry: IncidentGeometry | null;
   measurements: IncidentMeasurement[];
   provider_ids: string[];
-  lineage_ids?: string[];
-  provider_tier: 'primary' | 'secondary';
-  source_authority: IncidentSourceAuthority;
   source: IncidentSource;
   evidence_sources?: IncidentSource[];
-  observation_kind?: ObservationKind;
-  activity_status?: IncidentActivityStatus;
-  verification_status?: IncidentVerificationStatus;
-  detection?: IncidentDetectionTimeline;
-  last_meaningful_change_at?: string | null;
 };
+
+export type ActiveIncident = Omit<ActiveIncidentResponse, keyof IncidentDisplayFields> &
+  IncidentDisplayFields;
 
 export type IncidentMapRecord = Omit<ActiveIncident, 'country'> & {
   country?: IncidentCountry | null;
 };
+
+function sourceRevision(source: SourceResponse) {
+  return [
+    source.source_id,
+    source.canonical_url,
+    source.snapshot_id,
+    source.published_at,
+    source.updated_at,
+    source.publication_precision,
+  ];
+}
+
+export function incidentEvidenceRevision(incident: IncidentMapRecord): string {
+  return JSON.stringify([
+    incident.event_id,
+    incident.disaster,
+    incident.location,
+    incident.event_time,
+    incident.event_time_basis,
+    incident.event_time_end,
+    incident.event_time_precision,
+    sourceRevision(incident.source),
+    (incident.discovery_reports ?? []).map((report) => [
+      report.capture_id ?? [
+        ...sourceRevision(report.source),
+        report.source.retrieved_at,
+      ],
+      report.mention_id,
+    ]),
+  ]);
+}
 
 export function isContextOnlyIncident(
   incident: Pick<IncidentMapRecord, 'discovery_reports'>,
@@ -167,41 +142,28 @@ export function displayActiveIncidentContext(
   return incident.location;
 }
 
-export type CompoundHazardCorrelation = Omit<
-  CompoundHazardCorrelationResponse,
-  'source_ids'
-> & {
+export type CompoundHazardCorrelation = CompoundHazardCorrelationResponse & {
   source_ids: string[];
 };
 
-export type DisasterIncidentCoverage = {
-  disaster: DisasterType;
-  state: IncidentCoverageState;
-  incident_count: number;
+export type DisasterIncidentCoverage = DisasterIncidentCoverageResponse & {
   providers: string[];
-  detail: string;
-  scan_complete?: boolean;
-  records_seen?: number;
-  truncated?: boolean;
 };
 
-export type ActiveIncidentsSnapshot = {
-  publication_scan?: boolean;
-  scan_status?: 'running' | 'completed' | 'incomplete' | 'failed';
-  retrieved_at: string;
+type SnapshotDisplayFields = {
   incidents: ActiveIncident[];
   coverage: DisasterIncidentCoverage[];
   warnings: string[];
   observations?: ActiveIncident[];
   correlations?: CompoundHazardCorrelation[];
-  snapshot_version?: string | null;
-  next_cursor?: string | null;
-  has_more?: boolean;
-  total_incident_count?: number | null;
-  historical_limitations?: string[];
-  refresh_state?: 'fresh' | 'refreshing' | 'stale';
-  is_stale?: boolean;
+  publication_scan?: boolean;
+  scan_status?: DiscoveryScanResponse['status'];
   availability?: 'live' | 'offline-cache';
   cached_at?: string;
 };
-import type { CompoundHazardCorrelationResponse } from '@/shared/api/generated/assistant';
+
+export type ActiveIncidentsSnapshot = Omit<
+  ActiveIncidentsSnapshotResponse,
+  keyof SnapshotDisplayFields
+> &
+  SnapshotDisplayFields;

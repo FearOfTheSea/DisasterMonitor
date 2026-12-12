@@ -14,6 +14,7 @@ from assistant_http_fixtures import (
     injected_capabilities,
 )
 from conftest import FakeLanguageModel
+from investigation_fixtures import fixture_investigation
 
 from disaster_monitor.application.disaster import (
     DisasterQuery,
@@ -22,9 +23,6 @@ from disaster_monitor.application.disaster import (
     WorldwideDisasterEvent,
 )
 from disaster_monitor.application.dto import ModelRequest
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
 from disaster_monitor.application.investigation.worldwide_disaster import (
     WorldwideDisasterReportService,
 )
@@ -57,7 +55,7 @@ from disaster_monitor.domain.disaster import (
 )
 from disaster_monitor.infrastructure.composition import (
     AppDependencyOverrides,
-    build_current_disaster_report,
+    build_investigation_resources,
 )
 from disaster_monitor.infrastructure.configuration import Settings
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
@@ -149,7 +147,7 @@ async def test_explicit_worldwide_earthquake_news_uses_global_usgs_scope() -> No
     app = create_app(
         overrides=AppDependencyOverrides(
             model=model,
-            current_disaster_report=build_current_service(),
+            investigation=build_current_service(),
             worldwide_disaster_report=worldwide_report,
             event_media=media_discovery,
             media_asset_store=EmptyMediaStore(),
@@ -245,7 +243,7 @@ async def test_current_event_returns_three_typed_source_photos_and_serves_bytes(
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(error=AssertionError("model must not be called")),
-            current_disaster_report=build_current_service(),
+            investigation=build_current_service(),
             event_media=Discovery(),
             media_asset_store=Store(),
         ),
@@ -400,7 +398,7 @@ async def test_current_disaster_routes_one_normalized_japan_query_without_model(
             )
 
     model = FailIfCalledModel()
-    service = CurrentDisasterReportService(
+    service = fixture_investigation(
         RecordingEventProvider(),
         RecordingSituationProvider(),
         provider_capabilities=injected_capabilities(),
@@ -409,7 +407,7 @@ async def test_current_disaster_routes_one_normalized_japan_query_without_model(
     app = create_app(
         overrides=AppDependencyOverrides(
             model=model,
-            current_disaster_report=service,
+            investigation=service,
         )
     )
     async with httpx.AsyncClient(
@@ -448,7 +446,7 @@ async def test_current_disaster_partial_situation_failure() -> None:
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(error=ConnectionError("model is not needed")),
-            current_disaster_report=build_current_service(
+            investigation=build_current_service(
                 situation_error=TimeoutError("offline")
             ),
         ),
@@ -482,7 +480,7 @@ async def test_current_disaster_is_honest_when_event_source_has_no_match() -> No
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(error=ConnectionError("model is not needed")),
-            current_disaster_report=CurrentDisasterReportService(
+            investigation=fixture_investigation(
                 EmptyEventProvider(),
                 EmptySituationProvider(),
                 provider_capabilities=injected_capabilities(),
@@ -506,11 +504,11 @@ async def test_current_disaster_is_honest_when_event_source_has_no_match() -> No
 
 @pytest.mark.asyncio
 async def test_recognized_wildfire_has_a_source_backed_event_path() -> None:
-    service = build_current_disaster_report(Settings(_env_file=None))
+    service = build_investigation_resources(Settings(_env_file=None))
     try:
         country = StaticCountryCatalog().get_by_alpha3("VNM")
         assert country is not None
-        selection = service.provider_registry.select(
+        selection = service.dependencies.provider_registry.select(
             DisasterQuery(Disaster.WILDFIRE, country, "recent", ()),
             ProviderRole.EVENT_DISCOVERY,
         )
@@ -519,7 +517,7 @@ async def test_recognized_wildfire_has_a_source_backed_event_path() -> None:
             ("GDACS wildfires", "gdacs-wildfires"),
         ]
     finally:
-        await service.aclose()
+        await service.lifecycle.shutdown()
 
 
 @pytest.mark.asyncio

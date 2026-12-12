@@ -8,12 +8,12 @@ import pytest
 
 from disaster_monitor.application.agent.models import (
     AgentExecutionState,
+    EvidenceSufficiencyState,
     InvestigationPlan,
     TaskKind,
     ValidatedDisasterTask,
 )
 from disaster_monitor.application.agent.sufficiency import (
-    EvidenceSufficiencyState,
     assess_evidence_sufficiency,
 )
 from disaster_monitor.application.disaster import (

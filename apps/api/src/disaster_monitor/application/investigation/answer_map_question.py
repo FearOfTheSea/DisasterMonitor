@@ -1,16 +1,16 @@
 """The assistant's main application use case."""
 
-from uuid import uuid4
-
 from disaster_monitor.application.dto import AssistantAnswer
 from disaster_monitor.application.investigation.disaster_query_parser import (
     DisasterQueryParser,
 )
+from disaster_monitor.application.investigation.general_answer import (
+    answer_conversation_id,
+    general_answer,
+)
 from disaster_monitor.application.investigation.prompt_preparation import (
-    clean_model_text,
     normalize_conversation_id,
     normalize_question,
-    prepare_model_request,
 )
 from disaster_monitor.application.investigation.run_disaster_agent import (
     RunDisasterAgent,
@@ -19,7 +19,7 @@ from disaster_monitor.application.multimodal import AssetAdmissionInput
 from disaster_monitor.application.ports.disaster_information import DisasterReportQuery
 from disaster_monitor.application.ports.language_model import LanguageModel
 from disaster_monitor.domain.conversation import ConversationMessage
-from disaster_monitor.domain.errors import ModelResponseError, ModelRuntimeError
+from disaster_monitor.domain.errors import ModelResponseError
 from disaster_monitor.domain.models import MapQuestion, MapView
 
 
@@ -75,11 +75,7 @@ class AnswerMapQuestion:
             report = await self._current_disaster_report.execute(classification.query)
             return AssistantAnswer(
                 message=report.message,
-                conversation_id=(
-                    normalized_conversation_id
-                    if normalized_conversation_id != "local-session"
-                    else str(uuid4())
-                ),
+                conversation_id=answer_conversation_id(normalized_conversation_id),
                 model="source-backed-report",
                 response_type=report.response_type,
                 selected_event=report.selected_event,
@@ -89,31 +85,8 @@ class AnswerMapQuestion:
                 sections=report.sections,
                 partial=report.partial,
             )
-        request = prepare_model_request(
-            MapQuestion(
-                text=normalized_question,
-                conversation_id=normalized_conversation_id,
-                map_view=map_view,
-            ),
-            conversation_history=conversation_history,
-        )
-        try:
-            model_response = await self._language_model.generate(request)
-        except ModelRuntimeError:
-            raise
-        except Exception as error:
-            raise ModelRuntimeError(
-                "The local model runtime could not answer the question."
-            ) from error
-
-        message = clean_model_text(model_response.text)
-        if not message:
-            raise ModelResponseError("The local model returned an empty response.")
-
-        return AssistantAnswer(
-            message=message,
-            conversation_id=normalized_conversation_id
-            if normalized_conversation_id != "local-session"
-            else str(uuid4()),
-            model=model_response.model,
+        return await general_answer(
+            self._language_model,
+            MapQuestion(normalized_question, normalized_conversation_id, map_view),
+            conversation_history,
         )

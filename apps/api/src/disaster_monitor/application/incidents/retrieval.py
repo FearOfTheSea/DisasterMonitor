@@ -1,7 +1,7 @@
 """Bounded provider-backed discovery for the Active Incidents surface."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -136,21 +136,14 @@ class IncidentRetrieval:
                 else ProviderBatch(tuple(raw_batch))
             )
         except Exception:
-            return IncidentRetrievalResult(
-                incidents=(),
-                coverage=DisasterIncidentCoverage(
-                    disaster=watch.disaster,
-                    state=IncidentCoverageState.DEGRADED,
-                    incident_count=0,
-                    providers=tuple(item.name for item in selection.registrations),
-                    detail=_coverage_detail(IncidentCoverageState.DEGRADED, 0),
-                ),
+            return _retrieval_result(
+                watch.disaster,
+                selection.registrations,
+                (),
+                (),
                 warnings=("A configured event provider could not be queried.",),
-                successful=False,
+                degraded=True,
                 retryable=True,
-                provider_source_ids=tuple(
-                    item.source_id for item in selection.registrations if item.source_id
-                ),
             )
         policy = self._event_policies.for_disaster(watch.disaster)
         physical_records = tuple(
@@ -180,30 +173,14 @@ class IncidentRetrieval:
         material_issues = tuple(
             issue for issue in batch.issues if issue.reason_code != "empty_result"
         )
-        degraded = bool(material_issues)
-        state = (
-            IncidentCoverageState.DEGRADED
-            if degraded
-            else IncidentCoverageState.EVENTS_FOUND
-            if retained
-            else IncidentCoverageState.NO_MATCHING_RECORDS
-        )
-        return IncidentRetrievalResult(
-            incidents=retained,
-            observations=observations,
-            coverage=DisasterIncidentCoverage(
-                disaster=watch.disaster,
-                state=state,
-                incident_count=len(retained),
-                providers=tuple(item.name for item in selection.registrations),
-                detail=_coverage_detail(state, len(retained)),
-            ),
-            warnings=tuple(dict.fromkeys(issue.message for issue in material_issues)),
-            successful=bool(retained) or not degraded,
+        return _retrieval_result(
+            watch.disaster,
+            selection.registrations,
+            retained,
+            observations,
+            warnings=(issue.message for issue in material_issues),
+            degraded=bool(material_issues),
             retryable=any(issue.retryable for issue in material_issues),
-            provider_source_ids=tuple(
-                item.source_id for item in selection.registrations if item.source_id
-            ),
         )
 
     async def worldwide(
@@ -250,88 +227,32 @@ class IncidentRetrieval:
                 successful=False,
             )
 
-        admitted: list[ActiveIncident] = []
-        observations: list[ActiveIncident] = []
-        warnings: list[str] = []
-        degraded = False
-        retryable = False
-        scan_complete = True
-        records_seen = 0
-        provider_attempts: list[ProviderAttempt] = []
         provider_results = await asyncio.gather(
             *(
                 self._query_provider(registration, provider_query, now=now)
                 for registration in selection.registrations
             )
         )
-        for result in provider_results:
-            warnings.extend(result.warnings)
-            degraded = degraded or result.degraded
-            retryable = retryable or result.retryable
-            scan_complete = scan_complete and result.scan_complete
-            records_seen += result.records_seen
-            provider_attempts.append(result.attempt)
-            admitted.extend(result.incidents)
-            observations.extend(result.observations)
-
         resolved = resolve_worldwide_incidents(
-            tuple(admitted),
+            tuple(item for result in provider_results for item in result.incidents),
             country_catalog=self._country_catalog,
             event_policies=self._event_policies,
         )
-        sorted_incidents = tuple(
-            sorted(
-                resolved,
-                key=lambda incident: (
-                    -incident.event_time.timestamp(),
-                    incident.event_id,
-                    incident.source.source_id,
-                ),
-            )
-        )
-        retained = sorted_incidents
-        state = (
-            IncidentCoverageState.DEGRADED
-            if degraded
-            else IncidentCoverageState.EVENTS_FOUND
-            if retained
-            else IncidentCoverageState.NO_MATCHING_RECORDS
-        )
-        if query.view is IncidentView.ONGOING and not retained:
-            warnings.append(
-                "No source-backed ongoing lifecycle status was returned; an empty "
-                "ongoing view does not establish that no event is active."
-            )
-        truncated = not scan_complete
-        return IncidentRetrievalResult(
-            incidents=retained,
-            observations=tuple(
-                sorted(
-                    observations,
-                    key=lambda incident: (
-                        -incident.event_time.timestamp(),
-                        incident.event_id,
-                        incident.source.source_id,
-                    ),
-                )
+        return _retrieval_result(
+            disaster,
+            selection.registrations,
+            _ordered(resolved),
+            _ordered(
+                item for result in provider_results for item in result.observations
             ),
-            coverage=DisasterIncidentCoverage(
-                disaster=disaster,
-                state=state,
-                incident_count=len(retained),
-                providers=tuple(item.name for item in selection.registrations),
-                detail=_coverage_detail(state, len(retained)),
-                scan_complete=scan_complete,
-                records_seen=records_seen,
-                truncated=truncated,
+            warnings=(
+                warning for result in provider_results for warning in result.warnings
             ),
-            warnings=tuple(dict.fromkeys(warnings)),
-            successful=bool(retained) or not degraded,
-            retryable=retryable,
-            provider_source_ids=tuple(
-                item.source_id for item in selection.registrations if item.source_id
-            ),
-            provider_attempts=tuple(provider_attempts),
+            degraded=any(result.degraded for result in provider_results),
+            retryable=any(result.retryable for result in provider_results),
+            scan_complete=all(result.scan_complete for result in provider_results),
+            records_seen=sum(result.records_seen for result in provider_results),
+            attempts=tuple(result.attempt for result in provider_results),
         )
 
     async def _query_provider(
@@ -406,8 +327,6 @@ class IncidentRetrieval:
         accepted: list[ActiveIncident] = []
         observations: list[ActiveIncident] = []
         warnings: list[str] = []
-        degraded = False
-        retryable = False
         admission_failure = False
         interval_start, interval_end = worldwide_retrieval_time_bounds(query, now=now)
         for record in batch.records:
@@ -423,7 +342,6 @@ class IncidentRetrieval:
                     "A worldwide disaster record violated source policy and was "
                     "excluded."
                 )
-                degraded = True
                 admission_failure = True
                 continue
             normalized = incident(event, registration.tier, self._country_resolver)
@@ -444,17 +362,13 @@ class IncidentRetrieval:
                     "A worldwide event has no trusted country association and is "
                     "retained as a countryless incident."
                 )
-        for issue in batch.issues:
-            if issue.reason_code == "empty_result":
-                continue
-            warnings.append(issue.message)
-            degraded = True
-            retryable = retryable or issue.retryable
-        scan_complete = batch.scan_complete and not any(
-            issue.reason_code == "pagination_limit_reached" for issue in batch.issues
-        )
         material_issues = tuple(
             issue for issue in batch.issues if issue.reason_code != "empty_result"
+        )
+        warnings.extend(issue.message for issue in material_issues)
+        retryable = any(issue.retryable for issue in material_issues)
+        scan_complete = batch.scan_complete and not any(
+            issue.reason_code == "pagination_limit_reached" for issue in batch.issues
         )
         if not batch.records:
             attempt_outcome = (
@@ -507,16 +421,67 @@ class IncidentRetrieval:
             incidents=tuple(accepted),
             observations=tuple(observations),
             warnings=tuple(dict.fromkeys(warnings)),
-            degraded=degraded,
+            degraded=admission_failure or bool(material_issues),
             retryable=retryable,
             scan_complete=scan_complete,
-            records_seen=(
-                batch.records_seen
-                if batch.records_seen is not None
-                else len(batch.records)
-            ),
+            records_seen=provider_attempt.records_seen,
             attempt=provider_attempt,
         )
+
+
+def _ordered(items: Iterable[ActiveIncident]) -> tuple[ActiveIncident, ...]:
+    return tuple(
+        sorted(
+            items,
+            key=lambda item: (
+                -item.event_time.timestamp(),
+                item.event_id,
+                item.source.source_id,
+            ),
+        )
+    )
+
+
+def _retrieval_result(
+    disaster: Disaster,
+    registrations: tuple[ProviderRegistration, ...],
+    incidents: tuple[ActiveIncident, ...],
+    observations: tuple[ActiveIncident, ...],
+    *,
+    warnings: Iterable[str],
+    degraded: bool,
+    retryable: bool,
+    scan_complete: bool = True,
+    records_seen: int = 0,
+    attempts: tuple[ProviderAttempt, ...] = (),
+) -> IncidentRetrievalResult:
+    if degraded:
+        state = IncidentCoverageState.DEGRADED
+    elif incidents:
+        state = IncidentCoverageState.EVENTS_FOUND
+    else:
+        state = IncidentCoverageState.NO_MATCHING_RECORDS
+    return IncidentRetrievalResult(
+        incidents=incidents,
+        observations=observations,
+        coverage=DisasterIncidentCoverage(
+            disaster=disaster,
+            state=state,
+            incident_count=len(incidents),
+            providers=tuple(item.name for item in registrations),
+            detail=_coverage_detail(state, len(incidents)),
+            scan_complete=scan_complete,
+            records_seen=records_seen,
+            truncated=not scan_complete,
+        ),
+        warnings=tuple(dict.fromkeys(warnings)),
+        successful=bool(incidents) or not degraded,
+        retryable=retryable,
+        provider_source_ids=tuple(
+            item.source_id for item in registrations if item.source_id
+        ),
+        provider_attempts=attempts,
+    )
 
 
 def _unavailable_country_result(

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from enum import StrEnum
 
-from disaster_monitor.application.ground_imagery.temporal_policy import (
+from disaster_monitor.application.ground_imagery.models import (
     AgeClass,
+    GroundImagerySelection,
     RoleWindow,
+    SelectionReason,
+    SelectionResult,
+    SensorSelection,
     TemporalPlan,
+)
+from disaster_monitor.application.ground_imagery.temporal_policy import (
     classify_freshness,
 )
 from disaster_monitor.application.ports.ground_imagery.geometry import (
@@ -24,77 +28,6 @@ from disaster_monitor.domain.imagery.observations import (
     radar_comparison_compatibility,
 )
 from disaster_monitor.domain.imagery.regions import MultiPolygon
-
-
-class SelectionReason(StrEnum):
-    """Stable reason codes for selection and availability gaps."""
-
-    SELECTED = "selected"
-    OPERATOR_SELECTED = "operator_selected"
-    NO_ACQUISITION = "no_acquisition"
-    NO_RECENT_OBSERVATION = "no_recent_observation"
-    OBSCURED = "obscured"
-    PARTIAL_COVERAGE = "partial_coverage"
-    CATALOG_SCAN_TRUNCATED = "catalog_scan_truncated"
-    QUALITY_SEARCH_INCOMPLETE = "quality_search_incomplete"
-    QUALITY_UNASSESSED = "quality_unassessed"
-    NOT_RENDERABLE_YET = "not_renderable_yet"
-    NO_COMPARABLE_BASELINE = "no_comparable_baseline"
-    ONSET_UNKNOWN = "onset_unknown"
-
-
-@dataclass(frozen=True, slots=True)
-class GroundImagerySelection:
-    """One role outcome, including an explicit missing/limited reason."""
-
-    role: TemporalRole
-    observation: Observation | None
-    reason: SelectionReason
-    explanation: str
-    age_class: AgeClass | None = None
-    alternatives: tuple[Observation, ...] = ()
-
-    @property
-    def has_observation(self) -> bool:
-        return self.observation is not None
-
-
-@dataclass(frozen=True, slots=True)
-class SensorSelection:
-    """All selected roles for one sensor, independent of the other sensor."""
-
-    sensor: Sensor
-    selections: tuple[GroundImagerySelection, ...]
-
-    def for_role(self, role: TemporalRole | str) -> GroundImagerySelection:
-        role_value = TemporalRole(role)
-        for selection in self.selections:
-            if selection.role is role_value:
-                return selection
-        raise KeyError(role_value.value)
-
-    @property
-    def has_observation(self) -> bool:
-        return any(item.has_observation for item in self.selections)
-
-    @property
-    def partial_failure_reason(self) -> SelectionReason | None:
-        reasons = [item.reason for item in self.selections if not item.has_observation]
-        return reasons[0] if reasons else None
-
-
-@dataclass(frozen=True, slots=True)
-class SelectionResult:
-    """Independent S1/S2 outcomes bound to one temporal plan."""
-
-    plan: TemporalPlan
-    sensors: tuple[SensorSelection, ...]
-
-    def for_sensor(self, sensor: Sensor) -> SensorSelection:
-        for selection in self.sensors:
-            if selection.sensor is sensor:
-                return selection
-        raise KeyError(sensor.value)
 
 
 def select_observations(

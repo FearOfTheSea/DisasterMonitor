@@ -1,5 +1,6 @@
 'use client';
 
+import { groundArtifactUrl } from '@/features/imagery/api/groundImageryClient';
 import { useEffect, useRef, useState } from 'react';
 
 import Feature from 'ol/Feature';
@@ -21,7 +22,6 @@ import type {
   GroundImageryObservationResponse,
   GroundImageryRegionResponse,
 } from '@/shared/api/generated/assistant';
-import { API_BASE_URL } from '@/shared/config/runtime';
 
 type GroundCoverageMapProps = {
   artifact: GroundImageryArtifactResponse;
@@ -86,7 +86,7 @@ export function GroundCoverageMap({
     const image = new TileLayer({
       opacity: 0.85,
       source: new XYZ({
-        url: `${API_BASE_URL}/ground-imagery/artifacts/${encodeURIComponent(artifact.artifact_id)}/tiles/{z}/{x}/{y}.png`,
+        url: groundArtifactUrl(artifact.artifact_id, 'tiles/{z}/{x}/{y}.png'),
         crossOrigin: 'anonymous',
       }),
     });

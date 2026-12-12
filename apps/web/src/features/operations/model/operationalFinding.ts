@@ -1,13 +1,15 @@
+import { DISASTER_LABELS } from '@/shared/model/hazards';
 import type {
   ActiveIncident,
   ActiveIncidentsSnapshot,
   CompoundHazardCorrelation,
-  DisasterType,
   IncidentMapRecord,
 } from '@/features/incidents/public';
-import type {
-  IncidentWatch,
-  IncidentWatchChange,
+import {
+  type IncidentWatch,
+  type IncidentWatchChange,
+  WATCH_COVERAGE_LABELS,
+  watchScopeLabel,
 } from '@/features/operations/model/incidentWatch';
 
 export type OperationalFindingKind =
@@ -37,22 +39,6 @@ type OperationalFindingInput = {
   displayedCorrelations?: readonly CompoundHazardCorrelation[];
 };
 
-const DISASTER_LABELS: Record<DisasterType, string> = {
-  earthquake: 'Earthquake',
-  flood: 'Flood',
-  wildfire: 'Wildfire',
-  landslide: 'Landslide',
-  drought: 'Drought',
-  tropical_cyclone: 'Tropical cyclone',
-  volcanic_eruption: 'Volcanic eruption',
-};
-
-const WATCH_COVERAGE_LABELS = {
-  degraded: 'Degraded',
-  unavailable: 'Unavailable',
-  stale: 'Stale evidence',
-} as const;
-
 function mappableIncident(incident: IncidentMapRecord | null | undefined) {
   const geometry = incident?.geometry;
   if (!incident || !geometry || geometry.kind === 'descriptive') return undefined;
@@ -60,10 +46,6 @@ function mappableIncident(incident: IncidentMapRecord | null | undefined) {
   if (geometry.kind === 'track' && geometry.coordinates.length < 2) return undefined;
   if (geometry.kind === 'area' && geometry.coordinates.length < 3) return undefined;
   return incident;
-}
-
-function watchScopeLabel(watch: IncidentWatch): string {
-  return watch.scope.country_name ?? 'Worldwide';
 }
 
 export function buildOperationalFindings({
@@ -126,7 +108,7 @@ export function buildOperationalFindings({
       findings.push({
         id: `active-coverage:${coverage.disaster}:${coverage.state}`,
         kind: 'active_coverage',
-        title: `${DISASTER_LABELS[coverage.disaster]} coverage · ${coverage.state === 'degraded' ? 'Degraded' : 'Unavailable'}`,
+        title: `${DISASTER_LABELS[coverage.disaster]} coverage · ${WATCH_COVERAGE_LABELS[coverage.state]}`,
         detail: coverage.detail,
         sourceIds: [...coverage.providers],
         occurredAt: activeSnapshot.retrieved_at,

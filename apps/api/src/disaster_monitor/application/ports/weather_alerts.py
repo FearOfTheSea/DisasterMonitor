@@ -8,6 +8,16 @@ from disaster_monitor.domain.warnings import CapAlert
 
 
 @dataclass(frozen=True, slots=True)
+class WeatherAlertSource:
+    """Published scope and attribution for a configured warning feed."""
+
+    source_id: str
+    publisher: str
+    geographic_scope: str
+    limitations: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class WeatherAlertProviderIssue:
     """One typed provider limitation without leaking transport details."""
 

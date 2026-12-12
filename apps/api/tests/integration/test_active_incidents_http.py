@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from investigation_fixtures import fixture_capabilities, fixture_investigation
 
 from disaster_monitor.application.disaster import ProviderBatch
 from disaster_monitor.application.evidence.event_policies import (
@@ -20,13 +21,6 @@ from disaster_monitor.application.incidents.country_association import (
     CountryAssociationBasis,
     IncidentCountryAssociation,
 )
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
-from disaster_monitor.application.sources.provider_registry import (
-    ProviderCapabilities,
-    ProviderRole,
-)
 from disaster_monitor.domain.disaster import (
     Disaster,
     EventCoordinate,
@@ -39,6 +33,7 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
 )
 from disaster_monitor.infrastructure.composition import AppDependencyOverrides
+from disaster_monitor.infrastructure.composition_models import InvestigationResources
 from disaster_monitor.main import create_app
 
 NOW = datetime(2026, 8, 20, 6, tzinfo=UTC)
@@ -67,22 +62,11 @@ class EmptySituationProvider:
         return ProviderBatch()
 
 
-def _current_service() -> CurrentDisasterReportService:
-    return CurrentDisasterReportService(
+def _current_service() -> InvestigationResources:
+    return fixture_investigation(
         EmptyEventProvider(),
         EmptySituationProvider(),
-        provider_capabilities=(
-            ProviderCapabilities(
-                roles=frozenset({ProviderRole.EVENT_DISCOVERY}),
-                disasters=frozenset(Disaster),
-                country_codes=None,
-            ),
-            ProviderCapabilities(
-                roles=frozenset({ProviderRole.SITUATION_EVIDENCE}),
-                disasters=frozenset(Disaster),
-                country_codes=None,
-            ),
-        ),
+        provider_capabilities=fixture_capabilities(frozenset(Disaster)),
         clock=lambda: NOW,
     )
 
@@ -169,7 +153,7 @@ async def test_active_incidents_response_preserves_typed_source_evidence() -> No
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
-            current_disaster_report=_current_service(),
+            investigation=_current_service(),
             active_incidents_service=service,  # type: ignore[arg-type]
         ),
     )
@@ -328,7 +312,7 @@ async def test_active_incidents_exposes_week_precision_preliminary_observation()
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
-            current_disaster_report=_current_service(),
+            investigation=_current_service(),
             active_incidents_service=PreliminaryObservationService(),  # type: ignore[arg-type]
         ),
     )
@@ -409,7 +393,7 @@ async def test_active_incidents_serializes_resolvable_compound_correlations() ->
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
-            current_disaster_report=_current_service(),
+            investigation=_current_service(),
             active_incidents_service=CorrelatedService(),  # type: ignore[arg-type]
         ),
     )
@@ -447,7 +431,7 @@ async def test_active_incidents_http_query_bounds_are_validated() -> None:
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
-            current_disaster_report=_current_service(),
+            investigation=_current_service(),
             active_incidents_service=service,  # type: ignore[arg-type]
         ),
     )
@@ -476,7 +460,7 @@ async def test_incident_interoperability_routes_are_model_free_and_bounded() -> 
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
-            current_disaster_report=_current_service(),
+            investigation=_current_service(),
             active_incidents_service=RecordingActiveIncidentsService(),  # type: ignore[arg-type]
         ),
     )

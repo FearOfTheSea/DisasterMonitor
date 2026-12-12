@@ -7,13 +7,13 @@ from disaster_monitor.application.incidents.projection_codec import (
     projection_to_snapshot,
 )
 from disaster_monitor.application.ports.incident_projection import (
-    IncidentProjectionStore,
+    IncidentProjectionReader,
 )
 from disaster_monitor.domain.news import IncidentCandidateStatus
 
 
 class ProjectionIncidentVerifier:
-    def __init__(self, projection_store: IncidentProjectionStore) -> None:
+    def __init__(self, projection_store: IncidentProjectionReader) -> None:
         self._projection_store = projection_store
 
     async def exists(self, event_id: str) -> bool:

@@ -1,8 +1,9 @@
 """Bounded composites that isolate failures from individual sources."""
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import replace
 from datetime import datetime
+from typing import Protocol
 
 from disaster_monitor.application.disaster import (
     DisasterQuery,
@@ -53,13 +54,9 @@ def _issue(provider: str, error: DisasterProviderError) -> ProviderIssue:
         if failure.http_status == 403
         else _SAFE_MESSAGES.get(failure.reason_code, _SAFE_MESSAGES["invalid_payload"])
     )
-    return ProviderIssue(
+    return error.as_issue(
         provider=provider,
         message=f"{provider}: {message}",
-        reason_code=failure.reason_code,
-        retryable=failure.retryable,
-        http_status=failure.http_status,
-        detail=failure.detail,
     )
 
 
@@ -88,100 +85,136 @@ def _safe_batch_issues(
     )
 
 
-class CompositeDisasterEventProvider:
-    """Query a small ordered list of event sources and retain partial success."""
+class _EvidenceValidator[Record](Protocol):
+    def __call__(
+        self,
+        record: object,
+        query: DisasterQuery,
+        *,
+        source_id: str,
+        allowed_hosts: frozenset[str],
+    ) -> Record: ...
+
+
+class _Composite[Provider, Record]:
+    """Collect accepted records and diagnostics from ordered provider ports."""
 
     def __init__(
         self,
-        providers: Iterable[DisasterEventProvider] | ProviderRegistryPort,
+        providers: Iterable[Provider] | ProviderRegistryPort,
         *,
-        validate: EventEvidenceValidator | None = None,
+        label: str,
+        role: ProviderRole,
+        port: Callable[[ProviderRegistration], Provider | None],
+        record_type: type[Record],
+        validate: _EvidenceValidator[Record] | None,
     ) -> None:
         if isinstance(providers, ProviderRegistryPort):
             if validate is None:
-                raise ValueError("Registry-backed event providers require validation.")
+                raise ValueError(
+                    f"Registry-backed {label} providers require validation."
+                )
             self._registry: ProviderRegistryPort | None = providers
-            self._providers: tuple[DisasterEventProvider, ...] = ()
+            self._providers: tuple[Provider, ...] = ()
         else:
             self._registry = None
             self._providers = tuple(providers)
+        self._label = label
+        self._role = role
+        self._port = port
+        self._record_type = record_type
         self._validate = validate
         self.last_diagnostics: tuple[ProviderIssue, ...] = ()
         self.last_record_counts: dict[str, int] = {}
 
     @property
-    def providers(self) -> tuple[DisasterEventProvider, ...]:
+    def providers(self) -> tuple[Provider, ...]:
         if self._registry is None:
             return self._providers
         return tuple(
-            registration.event_provider
+            provider
             for registration in self._registry.registrations
-            if ProviderRole.EVENT_DISCOVERY in registration.capabilities.roles
-            and registration.event_provider is not None
+            if self._role in registration.capabilities.roles
+            and (provider := self._port(registration)) is not None
         )
 
-    async def find_recent_events(
-        self, query: DisasterQuery, *, now: datetime
-    ) -> ProviderBatch[DisasterEvent]:
-        records: list[DisasterEvent] = []
+    def _selected(
+        self, query: DisasterQuery, event: DisasterEvent | None
+    ) -> tuple[tuple[ProviderRegistration | None, Provider], ...]:
+        if self._registry is None:
+            return tuple((None, provider) for provider in self._providers)
+        selection = (
+            self._registry.select(query, self._role)
+            if event is None
+            else self._registry.select(query, self._role, event=event)
+        )
+        return tuple(
+            (registration, provider)
+            for registration in selection.registrations
+            if (provider := self._port(registration)) is not None
+        )
+
+    def _validate_record(
+        self, record: Record, query: DisasterQuery, registration: ProviderRegistration
+    ) -> Record:
+        assert self._validate is not None
+        return self._validate(
+            record,
+            query,
+            source_id=registration.source_id or "",
+            allowed_hosts=registration.allowed_hosts,
+        )
+
+    async def _collect(
+        self,
+        query: DisasterQuery,
+        read: Callable[[Provider], Awaitable[ProviderBatch[Record] | Iterable[Record]]],
+        *,
+        event: DisasterEvent | None = None,
+    ) -> ProviderBatch[Record]:
+        records: list[Record] = []
         issues: list[ProviderIssue] = []
         scan_complete = True
-        records_seen = 0
+        records_seen = 0 if self._role == ProviderRole.EVENT_DISCOVERY else None
         self.last_record_counts = {}
-        selected: tuple[
-            tuple[ProviderRegistration | None, DisasterEventProvider], ...
-        ] = tuple((None, provider) for provider in self._providers)
-        if self._registry is not None:
-            selected = tuple(
-                (registration, registration.event_provider)
-                for registration in self._registry.select(
-                    query, ProviderRole.EVENT_DISCOVERY
-                ).registrations
-                if registration.event_provider is not None
-            )
-        for registration, provider in selected:
+        for registration, provider in self._selected(query, event):
             name = (
                 registration.name
                 if registration is not None
                 else provider.__class__.__name__
             )
             try:
-                result = await provider.find_recent_events(query, now=now)
+                result = await read(provider)
                 batch = (
                     result
                     if isinstance(result, ProviderBatch)
                     else ProviderBatch(tuple(result))
                 )
-                accepted: list[DisasterEvent] = []
+                accepted: list[Record] = []
                 for record in batch.records:
                     if registration is None:
-                        if not isinstance(record, DisasterEvent):
+                        if not isinstance(record, self._record_type):
                             raise SourceEvidencePolicyError(
-                                "The event provider returned a wrong record type."
+                                f"The {self._label} provider returned a wrong "
+                                "record type."
                             )
                         accepted.append(record)
-                        continue
-                    try:
-                        assert self._validate is not None
-                        accepted_record = self._validate(
-                            record,
-                            query,
-                            source_id=registration.source_id or "",
-                            allowed_hosts=registration.allowed_hosts,
-                        )
-                        accepted.append(
-                            replace(accepted_record, provider_tier=registration.tier)
-                        )
-                    except SourceEvidencePolicyError as error:
-                        issues.append(_policy_issue(name, error))
+                    else:
+                        try:
+                            accepted.append(
+                                self._validate_record(record, query, registration)
+                            )
+                        except SourceEvidencePolicyError as error:
+                            issues.append(_policy_issue(name, error))
                 records.extend(accepted)
                 issues.extend(_safe_batch_issues(name, tuple(batch.issues)))
-                scan_complete = scan_complete and batch.scan_complete
-                records_seen += (
-                    batch.records_seen
-                    if batch.records_seen is not None
-                    else len(batch.records)
-                )
+                if records_seen is not None:
+                    scan_complete = scan_complete and batch.scan_complete
+                    records_seen += (
+                        batch.records_seen
+                        if batch.records_seen is not None
+                        else len(batch.records)
+                    )
                 self.last_record_counts[name] = len(accepted)
             except Exception as error:
                 if isinstance(error, DisasterProviderError):
@@ -200,7 +233,7 @@ class CompositeDisasterEventProvider:
         self.last_diagnostics = tuple(issues)
         return ProviderBatch(
             records=tuple(records),
-            issues=tuple(issues),
+            issues=self.last_diagnostics,
             scan_complete=scan_complete,
             records_seen=records_seen,
         )
@@ -212,7 +245,45 @@ class CompositeDisasterEventProvider:
                 await close()
 
 
-class CompositeSituationReportProvider:
+class CompositeDisasterEventProvider(_Composite[DisasterEventProvider, DisasterEvent]):
+    """Query a small ordered list of event sources and retain partial success."""
+
+    def __init__(
+        self,
+        providers: Iterable[DisasterEventProvider] | ProviderRegistryPort,
+        *,
+        validate: EventEvidenceValidator | None = None,
+    ) -> None:
+        super().__init__(
+            providers,
+            label="event",
+            role=ProviderRole.EVENT_DISCOVERY,
+            port=lambda registration: registration.event_provider,
+            record_type=DisasterEvent,
+            validate=validate,
+        )
+
+    async def find_recent_events(
+        self, query: DisasterQuery, *, now: datetime
+    ) -> ProviderBatch[DisasterEvent]:
+        return await self._collect(
+            query,
+            lambda provider: provider.find_recent_events(query, now=now),
+        )
+
+    def _validate_record(
+        self,
+        record: DisasterEvent,
+        query: DisasterQuery,
+        registration: ProviderRegistration,
+    ) -> DisasterEvent:
+        accepted = super()._validate_record(record, query, registration)
+        return replace(accepted, provider_tier=registration.tier)
+
+
+class CompositeSituationReportProvider(
+    _Composite[SituationReportProvider, SituationReport]
+):
     """Query official and supplementary situation sources with bounded fan-out."""
 
     def __init__(
@@ -221,111 +292,20 @@ class CompositeSituationReportProvider:
         *,
         validate: SituationEvidenceValidator | None = None,
     ) -> None:
-        if isinstance(providers, ProviderRegistryPort):
-            if validate is None:
-                raise ValueError(
-                    "Registry-backed situation providers require validation."
-                )
-            self._registry: ProviderRegistryPort | None = providers
-            self._providers: tuple[SituationReportProvider, ...] = ()
-        else:
-            self._registry = None
-            self._providers = tuple(providers)
-        self._validate = validate
-        self.last_diagnostics: tuple[ProviderIssue, ...] = ()
-        self.last_record_counts: dict[str, int] = {}
-
-    @property
-    def providers(self) -> tuple[SituationReportProvider, ...]:
-        if self._registry is None:
-            return self._providers
-        return tuple(
-            registration.situation_provider
-            for registration in self._registry.registrations
-            if ProviderRole.SITUATION_EVIDENCE in registration.capabilities.roles
-            and registration.situation_provider is not None
+        super().__init__(
+            providers,
+            label="situation",
+            role=ProviderRole.SITUATION_EVIDENCE,
+            port=lambda registration: registration.situation_provider,
+            record_type=SituationReport,
+            validate=validate,
         )
 
     async def get_situation_reports(
-        self,
-        event: DisasterEvent,
-        query: DisasterQuery,
-        *,
-        now: datetime,
+        self, event: DisasterEvent, query: DisasterQuery, *, now: datetime
     ) -> ProviderBatch[SituationReport]:
-        records: list[SituationReport] = []
-        issues: list[ProviderIssue] = []
-        self.last_record_counts = {}
-        selected: tuple[
-            tuple[ProviderRegistration | None, SituationReportProvider], ...
-        ] = tuple((None, provider) for provider in self._providers)
-        if self._registry is not None:
-            selected = tuple(
-                (
-                    registration,
-                    registration.situation_provider,
-                )
-                for registration in self._registry.select(
-                    query, ProviderRole.SITUATION_EVIDENCE, event=event
-                ).registrations
-                if registration.situation_provider is not None
-            )
-        for registration, provider in selected:
-            name = (
-                registration.name
-                if registration is not None
-                else provider.__class__.__name__
-            )
-            try:
-                result = await provider.get_situation_reports(event, query, now=now)
-                batch = (
-                    result
-                    if isinstance(result, ProviderBatch)
-                    else ProviderBatch(tuple(result))
-                )
-                accepted: list[SituationReport] = []
-                for record in batch.records:
-                    if registration is None:
-                        if not isinstance(record, SituationReport):
-                            raise SourceEvidencePolicyError(
-                                "The situation provider returned a wrong record type."
-                            )
-                        accepted.append(record)
-                        continue
-                    try:
-                        assert self._validate is not None
-                        accepted.append(
-                            self._validate(
-                                record,
-                                query,
-                                source_id=registration.source_id or "",
-                                allowed_hosts=registration.allowed_hosts,
-                            )
-                        )
-                    except SourceEvidencePolicyError as error:
-                        issues.append(_policy_issue(name, error))
-                records.extend(accepted)
-                issues.extend(_safe_batch_issues(name, tuple(batch.issues)))
-                self.last_record_counts[name] = len(accepted)
-            except Exception as error:
-                if isinstance(error, DisasterProviderError):
-                    issues.append(_issue(name, error))
-                elif isinstance(error, SourceEvidencePolicyError):
-                    issues.append(_policy_issue(name, error))
-                else:
-                    issues.append(
-                        ProviderIssue(
-                            name,
-                            f"{name}: The provider returned an unsupported payload.",
-                            reason_code="invalid_payload",
-                        )
-                    )
-                self.last_record_counts[name] = 0
-        self.last_diagnostics = tuple(issues)
-        return ProviderBatch(records=tuple(records), issues=tuple(issues))
-
-    async def aclose(self) -> None:
-        for provider in self.providers:
-            close = getattr(provider, "aclose", None)
-            if close is not None:
-                await close()
+        return await self._collect(
+            query,
+            lambda provider: provider.get_situation_reports(event, query, now=now),
+            event=event,
+        )

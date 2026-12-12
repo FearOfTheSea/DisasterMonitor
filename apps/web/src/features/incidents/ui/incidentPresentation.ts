@@ -1,20 +1,34 @@
+import { disasterLabel } from '@/shared/model/hazards';
 import { formatCalendarPeriod } from '@/shared/model/calendarPeriod';
 import type {
   ActiveIncident,
-  DisasterType,
+  IncidentView,
   IncidentMapRecord,
   IncidentSourceAuthority,
 } from '@/features/incidents/model/activeIncidents';
 
-export const HAZARD_OPTIONS: { value: DisasterType; label: string }[] = [
-  { value: 'earthquake', label: 'Earthquake' },
-  { value: 'flood', label: 'Flood' },
-  { value: 'wildfire', label: 'Wildfire' },
-  { value: 'landslide', label: 'Landslide' },
-  { value: 'drought', label: 'Drought' },
-  { value: 'tropical_cyclone', label: 'Tropical cyclone' },
-  { value: 'volcanic_eruption', label: 'Volcanic eruption' },
-];
+export { disasterLabel };
+export { HAZARD_OPTIONS } from '@/shared/model/hazards';
+
+export const VIEW_LABELS: Record<IncidentView, string> = {
+  recent: 'Recent onset',
+  ongoing: 'Ongoing',
+  recently_updated: 'Recently updated',
+  historical: 'Historical window',
+};
+
+export function sourceTimestamp(incident: ActiveIncident): {
+  label: string;
+  value: string;
+} {
+  if (incident.source.updated_at) {
+    return { label: 'Source updated', value: incident.source.updated_at };
+  }
+  if (incident.source.published_at) {
+    return { label: 'Source published', value: incident.source.published_at };
+  }
+  return { label: 'Source retrieved', value: incident.source.retrieved_at };
+}
 
 export const AUTHORITY_LABELS: Record<IncidentSourceAuthority, string> = {
   national_authority: 'National authority',
@@ -22,10 +36,6 @@ export const AUTHORITY_LABELS: Record<IncidentSourceAuthority, string> = {
   humanitarian_aggregator: 'Humanitarian aggregator',
   secondary: 'Secondary authority',
 };
-
-export function disasterLabel(disaster: DisasterType): string {
-  return HAZARD_OPTIONS.find((item) => item.value === disaster)?.label ?? disaster;
-}
 
 export function incidentDateOnly(incident: IncidentMapRecord): string | undefined {
   const value = incident.event_time ?? incident.source.published_at;

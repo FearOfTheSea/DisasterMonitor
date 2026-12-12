@@ -3,10 +3,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from disaster_monitor.application.ground_imagery.resolve_region import (
-    IncidentImageryContext,
+from disaster_monitor.application.ground_imagery.models import (
     RegionResolutionState,
-    RegionResolver,
+)
+from disaster_monitor.application.ground_imagery.resolve_region import (
+    GroundImageryRegionResolver,
+)
+from disaster_monitor.application.ports.ground_imagery.incidents import (
+    IncidentImageryContext,
 )
 from disaster_monitor.application.ports.ground_imagery.places import (
     PlaceBoundary,
@@ -82,7 +86,7 @@ def test_region_resolver_prefers_associated_impact_over_modeled_or_point() -> No
         semantic_role="modeled hazard",
     )
 
-    result = RegionResolver(GeodesicGeometryEngine()).resolve(
+    result = GroundImageryRegionResolver(GeodesicGeometryEngine()).resolve(
         _context(mapped, modeled, point=Coordinate(1.5, 10.5))
     )
 
@@ -96,7 +100,7 @@ def test_region_resolver_prefers_associated_impact_over_modeled_or_point() -> No
 @pytest.mark.parametrize("hazard", list(Disaster))
 def test_every_category_has_an_explicit_point_region_outcome(hazard):
     context = replace(_context(point=Coordinate(1.5, 10.5)), disaster=hazard)
-    result = RegionResolver(GeodesicGeometryEngine()).resolve(context)
+    result = GroundImageryRegionResolver(GeodesicGeometryEngine()).resolve(context)
     if hazard in (Disaster.DROUGHT, Disaster.TROPICAL_CYCLONE):
         assert result.state is RegionResolutionState.NEEDS_REGION
     else:
@@ -112,7 +116,7 @@ def test_acquisition_footprint_cannot_become_an_impact_region() -> None:
         semantic_role="satellite acquisition footprint",
     )
 
-    result = RegionResolver(GeodesicGeometryEngine()).resolve(
+    result = GroundImageryRegionResolver(GeodesicGeometryEngine()).resolve(
         _context(acquisition, point=Coordinate(1.5, 10.5))
     )
 
@@ -142,7 +146,9 @@ def test_competing_same_priority_regions_are_selectable_not_unioned() -> None:
         semantic_role="flood component",
     )
 
-    result = RegionResolver(GeodesicGeometryEngine()).resolve(_context(first, second))
+    result = GroundImageryRegionResolver(GeodesicGeometryEngine()).resolve(
+        _context(first, second)
+    )
 
     assert result.state is RegionResolutionState.AMBIGUOUS
     assert result.region is None
@@ -173,7 +179,7 @@ async def test_region_resolver_falls_back_when_place_boundary_lookup_fails() -> 
         reported_places=("Honduras",),
     )
 
-    result = await RegionResolver(
+    result = await GroundImageryRegionResolver(
         GeodesicGeometryEngine(),
         place_lookup=FailingPlaceLookup(),
     ).resolve_async(context)

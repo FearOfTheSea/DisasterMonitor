@@ -6,18 +6,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2] / "src" / "disaster_monitor"
 
 
-def test_application_services_are_compatibility_exports_only() -> None:
-    violations = []
-    for path in (ROOT / "application" / "services").rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        if any(
-            isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-            for node in tree.body
-        ):
-            violations.append(path.name)
-    assert violations == []
-
-
 def test_application_consumers_do_not_require_the_complete_operational_repository() -> (
     None
 ):
@@ -34,13 +22,20 @@ def test_application_consumers_do_not_require_the_complete_operational_repositor
     assert violations == []
 
 
-def test_http_routes_delegate_conversation_and_evidence_reads() -> None:
-    forbidden = {"ConversationStore", "OperationalRepository", "SnapshotReader"}
+def test_http_routes_delegate_application_queries() -> None:
+    forbidden_types = {
+        "ConversationStore",
+        "MonitoringReadinessReader",
+        "OperationalRepository",
+        "SnapshotReader",
+    }
+    forbidden_dependencies = {"conversation_store", "operational_repository"}
     violations = []
     for path in (ROOT / "presentation" / "http").glob("*_routes.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         if any(
-            isinstance(node, ast.Name) and node.id in forbidden
+            (isinstance(node, ast.Name) and node.id in forbidden_types)
+            or (isinstance(node, ast.Attribute) and node.attr in forbidden_dependencies)
             for node in ast.walk(tree)
         ):
             violations.append(path.name)
@@ -51,25 +46,25 @@ def test_severity_policy_is_owned_by_domain() -> None:
     assert (ROOT / "domain" / "hazards" / "incident_priority.py").is_file()
 
 
-def test_production_composition_owns_investigation_dependencies() -> None:
-    for name in ("app_composition.py", "operations/runtime.py"):
-        source = (ROOT / "infrastructure" / name).read_text(encoding="utf-8")
-        assert "report.provider_registry" not in source
-        assert "report.build_agent_tools" not in source
-
-
 # Explicit cross-capability collaboration; ports and boundary DTOs are shared.
 CAPABILITY_DEPENDENCIES = {
     "historical_loss": set(),
+    "humanitarian": set(),
+    "exposure": set(),
+    "ground_imagery": set(),
+    "field_reports": {"incidents"},
+    "interoperability": {"incidents"},
+    "operator_workspace": set(),
+    "warnings": set(),
     "localization": set(),
     "planning": set(),
     "social_signals": set(),
     "sources": {"agent"},
-    "evidence": {"agent", "sources"},
+    "evidence": {"agent", "sources", "warnings"},
     "decision": set(),
     "learning": set(),
     "media_analysis": set(),
-    "incidents": {"evidence", "sources"},
+    "incidents": {"evidence", "ground_imagery", "sources"},
     "conversations": {"agent"},
     "ingestion": {"decision", "evidence", "incidents"},
     "investigation": {
@@ -90,6 +85,16 @@ CAPABILITY_DEPENDENCIES = {
         "sources",
     },
 }
+
+
+def test_each_application_capability_declares_its_dependencies() -> None:
+    capabilities = {
+        path.name
+        for path in (ROOT / "application").iterdir()
+        if path.is_dir() and any(path.rglob("*.py"))
+    } - {"ports", "prompts"}
+
+    assert capabilities == CAPABILITY_DEPENDENCIES.keys()
 
 
 def test_application_capabilities_obey_declared_dependencies() -> None:

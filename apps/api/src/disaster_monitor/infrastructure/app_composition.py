@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import cast
 
 from disaster_monitor.application.agent.multimodal_tools import (
     MultimodalToolDependencies,
@@ -49,24 +48,20 @@ from disaster_monitor.application.humanitarian.context import HumanitarianContex
 from disaster_monitor.application.incidents.active_incidents import (
     ActiveIncidentsService,
 )
-from disaster_monitor.application.incidents.discovery_scan import DiscoveryScanService
 from disaster_monitor.application.incidents.evidence_context import (
     IncidentEvidenceContextReader,
-)
-from disaster_monitor.application.incidents.indexed_reporting import (
-    IndexedReportingQueries,
 )
 from disaster_monitor.application.incidents.manage_incident_watches import (
     ManageIncidentWatches,
 )
 from disaster_monitor.application.incidents.map_navigation import MapNavigationService
-from disaster_monitor.application.incidents.resumable_discovery import (
-    ResumableDiscovery,
-)
 from disaster_monitor.application.ingestion.provider_freshness import (
     ProviderFreshnessService,
 )
-from disaster_monitor.application.ingestion.queries import QueueStatusQuery
+from disaster_monitor.application.ingestion.queries import (
+    MonitoringReadinessQuery,
+    QueueStatusQuery,
+)
 from disaster_monitor.application.investigation.answer_map_question import (
     AnswerMapQuestion,
 )
@@ -93,11 +88,10 @@ from disaster_monitor.application.ports.humanitarian import (
 from disaster_monitor.application.ports.incident_projection import (
     IncidentProjectionStore,
 )
-from disaster_monitor.application.ports.incident_watch_store import IncidentWatchStore
 from disaster_monitor.application.ports.operator_identity import (
     TrustedOperatorIdentityPolicy,
 )
-from disaster_monitor.application.source_catalog import SourceCatalogService
+from disaster_monitor.application.sources.catalog_projection import SourceCatalogService
 from disaster_monitor.infrastructure.app_dependencies import (
     AppDependencies,
     AppLifecycle,
@@ -126,9 +120,11 @@ from disaster_monitor.infrastructure.composition_builders import (
 from disaster_monitor.infrastructure.composition_models import (
     AppDependencyOverrides,
     EventMediaServices,
-    InvestigationResources,
 )
 from disaster_monitor.infrastructure.configuration import Settings
+from disaster_monitor.infrastructure.discovery_composition import (
+    build_discovery_services,
+)
 from disaster_monitor.infrastructure.exposure.manifest import load_dataset_services
 from disaster_monitor.infrastructure.exposure.osrm import SelfHostedOsrmAdapter
 from disaster_monitor.infrastructure.field_reports.filesystem_media_store import (
@@ -136,9 +132,6 @@ from disaster_monitor.infrastructure.field_reports.filesystem_media_store import
 )
 from disaster_monitor.infrastructure.field_reports.json_store import (
     JsonFieldReportStore,
-)
-from disaster_monitor.infrastructure.geography.nominatim_mentions import (
-    NominatimMentionResolver,
 )
 from disaster_monitor.infrastructure.geography.static_geographic_region_catalog import (
     StaticGeographicRegionCatalog,
@@ -148,45 +141,11 @@ from disaster_monitor.infrastructure.humanitarian.iom_dtm import IomDtmContextAd
 from disaster_monitor.infrastructure.media.filesystem_store import (
     FilesystemMediaAssetStore,
 )
-from disaster_monitor.infrastructure.news.bing_collection import (
-    BingRssCollectionProvider,
-)
-from disaster_monitor.infrastructure.news.collection_providers import (
-    GdeltCollectionProvider,
-    PublicCollectionArticleReader,
-    ReliefWebCollectionProvider,
-)
-from disaster_monitor.infrastructure.news.gdelt_archive import (
-    GdeltArchiveCollectionProvider,
-)
-from disaster_monitor.infrastructure.news.gdelt_gkg import GdeltGkgCollectionProvider
-from disaster_monitor.infrastructure.news.google_news_collection import (
-    GoogleNewsCollectionProvider,
-)
-from disaster_monitor.infrastructure.news.public_documents import PublicDocumentReader
-from disaster_monitor.infrastructure.news.wikipedia_collection import (
-    WikipediaCitationCollectionProvider,
-)
-from disaster_monitor.infrastructure.operations.file_discovery_store import (
-    FileDiscoveryStore,
-)
 from disaster_monitor.infrastructure.operations.file_incident_identity_store import (
     FileIncidentIdentityStore,
 )
 from disaster_monitor.infrastructure.operations.postgres_repository import (
     PostgresOperationalRepository,
-)
-from disaster_monitor.infrastructure.operations.sqlite_collection import (
-    SQLiteCollectionJournal,
-)
-from disaster_monitor.infrastructure.operations.sqlite_indexed_reporting import (
-    SQLiteIndexedReportingReader,
-)
-from disaster_monitor.infrastructure.operations.sqlite_public_document_access import (
-    SQLitePublicDocumentAccess,
-)
-from disaster_monitor.infrastructure.operations.sqlite_reporting_captures import (
-    SQLiteReportingCaptureReader,
 )
 from disaster_monitor.infrastructure.operator_workspace.json_store import (
     JsonOperatorWorkspaceStore,
@@ -339,6 +298,11 @@ def build_app_dependencies(
     operational = build_operational_services(
         settings, configured.operational_repository
     )
+    monitoring = MonitoringReadinessQuery(
+        operational.repository,
+        durable_storage=operational.repository.durable,
+        scheduled_monitoring_enabled=settings.scheduled_monitoring_enabled,
+    )
     conversations = build_conversation_repository(
         settings, configured.conversation_repository
     )
@@ -351,52 +315,17 @@ def build_app_dependencies(
     memory_recall = (
         MemoryRecallService(memories) if settings.long_term_memory_enabled else None
     )
-    legacy_report = configured.current_disaster_report
-    investigation = (
-        InvestigationResources(
-            legacy_report.dependencies,
-            legacy_report.workflow,
-            AppLifecycle(shutdown_hooks=(legacy_report.aclose,)),
-        )
-        if legacy_report is not None
-        else build_investigation_resources(
-            settings,
-            country_catalog,
-            snapshot_recorder=operational.snapshots.persist,
-            operational_evidence=operational.evidence,
-            specialist_executor=specialist_executor,
-            memory_recall=memory_recall,
-        )
+    investigation = configured.investigation or build_investigation_resources(
+        settings,
+        country_catalog,
+        snapshot_recorder=operational.snapshots.persist,
+        operational_evidence=operational.evidence,
+        specialist_executor=specialist_executor,
+        memory_recall=memory_recall,
     )
     retrieval = investigation.dependencies
-    discovery_store = SQLiteCollectionJournal(
-        settings.discovery_collection_path,
-        legacy=FileDiscoveryStore(settings.discovery_scan_store_path),
-        pass_seconds=settings.discovery_pass_seconds,
-        maximum_leads=settings.discovery_capacity_records,
-        maximum_bytes=settings.discovery_storage_max_bytes,
-        maximum_metadata_requests=(
-            settings.discovery_metadata_request_limit
-            if settings.discovery_metadata_request_limit is not None
-            else settings.discovery_page_budget * 6
-        ),
-        # Reserve one fifth of the same total lead limit for non-archive routes.
-        # Registered identities also classify retained legacy work on restart.
-        bulk_index_providers=frozenset(
-            (
-                GdeltArchiveCollectionProvider.source_id,
-                GdeltGkgCollectionProvider.source_id,
-            )
-        ),
-        reserved_targeted_leads=settings.discovery_capacity_records // 5,
-    )
-    capture_reader = SQLiteReportingCaptureReader(settings.discovery_collection_path)
-    mention_resolver = (
-        NominatimMentionResolver(
-            settings.discovery_place_endpoint, settings.discovery_place_cache_path
-        )
-        if settings.discovery_place_endpoint
-        else None
+    discovery = build_discovery_services(
+        settings, country_catalog, scans=configured.discovery_scans
     )
     configured_active_incidents = (
         configured.active_incidents_service
@@ -416,9 +345,9 @@ def build_app_dependencies(
             ),
             provider_attempt_recorder=operational.repository,
             candidate_store=operational.repository,
-            discovery_store=discovery_store,
-            discovery_place_resolver=mention_resolver,
-            capture_reader=capture_reader,
+            discovery_store=discovery.store,
+            discovery_place_resolver=discovery.place_resolver,
+            capture_reader=discovery.capture_reader,
             identity_store=FileIncidentIdentityStore(
                 settings.incident_identity_store_path
             ),
@@ -436,82 +365,6 @@ def build_app_dependencies(
     )
     source_catalog = build_source_catalog(settings)
     breaking_news_feeds = build_breaking_news_feeds(settings, operational.repository)
-    discovery_feed = GdeltCollectionProvider(
-        timeout_seconds=settings.news_feed_timeout_seconds
-    )
-    archive_discovery = GdeltArchiveCollectionProvider(
-        timeout_seconds=settings.news_feed_timeout_seconds
-    )
-    gkg_discovery = GdeltGkgCollectionProvider(
-        timeout_seconds=settings.news_feed_timeout_seconds
-    )
-    reliefweb_discovery = ReliefWebCollectionProvider(
-        app_name=settings.reliefweb_app_name,
-        timeout_seconds=settings.news_feed_timeout_seconds,
-    )
-    bing_discovery = BingRssCollectionProvider(
-        timeout_seconds=settings.news_feed_timeout_seconds
-    )
-    google_discovery = (
-        GoogleNewsCollectionProvider(
-            countries=country_catalog.countries,
-            timeout_seconds=settings.news_feed_timeout_seconds,
-        )
-        if settings.google_news_rss_enabled and settings.news_sensing_enabled
-        else None
-    )
-    wikipedia_discovery = WikipediaCitationCollectionProvider(
-        timeout_seconds=settings.news_feed_timeout_seconds
-    )
-    discovery_providers = (
-        (
-            reliefweb_discovery,
-            *((google_discovery,) if google_discovery is not None else ()),
-            *((bing_discovery,) if settings.bing_news_rss_enabled else ()),
-            *((wikipedia_discovery,) if settings.wikipedia_news_enabled else ()),
-            *((discovery_feed,) if settings.gdelt_news_enabled else ()),
-            *(
-                (gkg_discovery,)
-                if settings.gdelt_news_enabled and settings.gdelt_gkg_enabled
-                else ()
-            ),
-            *(
-                (archive_discovery,)
-                if settings.gdelt_news_enabled and settings.gdelt_archive_enabled
-                else ()
-            ),
-        )
-        if settings.news_sensing_enabled
-        else ()
-    )
-    discovery_countries = frozenset(
-        name.casefold()
-        for country in country_catalog.countries()
-        for name in (country.canonical_name, *country.aliases)
-    )
-    discovery_scans = configured.discovery_scans or DiscoveryScanService(
-        (),
-        discovery_store,
-        capture_reader=capture_reader,
-        place_resolver=mention_resolver,
-        country_names=discovery_countries,
-        collection=ResumableDiscovery(
-            discovery_providers,
-            PublicCollectionArticleReader(
-                reader=PublicDocumentReader(
-                    timeout_seconds=settings.news_feed_timeout_seconds,
-                    access=SQLitePublicDocumentAccess(
-                        settings.discovery_collection_path.with_suffix(".access.sqlite")
-                    ),
-                ),
-                timeout_seconds=settings.news_feed_timeout_seconds,
-            ),
-            discovery_store,
-            page_budget=settings.discovery_page_budget,
-            pass_seconds=settings.discovery_pass_seconds,
-            country_names=discovery_countries,
-        ),
-    )
     configured_news_ids = {feed.source_id for feed in breaking_news_feeds}
     configured_weather_alerts = (
         configured.weather_alerts_service
@@ -705,15 +558,13 @@ def build_app_dependencies(
         clock=clock,
     )
     return AppDependencies(
-        discovery_scans=discovery_scans,
-        indexed_reporting=IndexedReportingQueries(
-            SQLiteIndexedReportingReader(settings.discovery_collection_path)
-        ),
+        discovery_scans=discovery.scans,
+        indexed_reporting=discovery.indexed_reporting,
         standalone_evidence=standalone_evidence,
         conversation_queries=ConversationQueries(conversations),
         evidence_history=EvidenceHistoryQuery(operational.repository),
         queue_status=QueueStatusQuery(operational.repository),
-        conversation_store=conversations,
+        monitoring_readiness=monitoring,
         run_conversation_turn=RunConversationTurn(
             answer_map_question,
             conversations,
@@ -732,17 +583,16 @@ def build_app_dependencies(
         field_media=humanitarian_field.field_media,
         operator_workspace=humanitarian_field.operator_workspace,
         incident_watches=ManageIncidentWatches(
-            cast(IncidentWatchStore, operational.repository),
+            operational.repository,
             country_catalog,
-            monitoring_available=settings.scheduled_monitoring_enabled
-            and operational.repository.durable,
+            monitoring_available=monitoring.monitoring_available,
         ),
         satellite_imagery=configured_satellite_imagery,
         ground_imagery=configured_ground_imagery,
         media_assets=media_services.store,
-        operational_repository=operational.repository,
         provider_freshness=ProviderFreshnessService(
             operational.repository,
+            projections=operational.repository,
             source_ids=tuple(
                 registration.source_id
                 for registration in retrieval.provider_registry.registrations
@@ -766,19 +616,11 @@ def build_app_dependencies(
         lifecycle=AppLifecycle(
             startup_hooks=(
                 migrate_operational_repository,
-                discovery_scans.recover,
+                *discovery.lifecycle.startup_hooks,
                 catalog_automation.start,
             ),
             shutdown_hooks=(
-                discovery_scans.aclose,
-                discovery_feed.aclose,
-                archive_discovery.aclose,
-                gkg_discovery.aclose,
-                reliefweb_discovery.aclose,
-                bing_discovery.aclose,
-                *((google_discovery.aclose,) if google_discovery is not None else ()),
-                wikipedia_discovery.aclose,
-                *((mention_resolver.aclose,) if mention_resolver else ()),
+                *discovery.lifecycle.shutdown_hooks,
                 *(
                     lambda feed=feed: close_resource(feed)
                     for feed in breaking_news_feeds

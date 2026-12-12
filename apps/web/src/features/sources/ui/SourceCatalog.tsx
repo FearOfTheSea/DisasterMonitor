@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { fetchSourceCatalog } from '@/features/sources/api/sourceCatalogClient';
-import type { SourceCatalogSnapshot } from '@/features/sources/model/sourceCatalog';
+import {
+  normalizeSourceCatalog,
+  type SourceCatalogSnapshot,
+} from '@/features/sources/model/sourceCatalog';
 import { matchesApiSchema } from '@/shared/api/generated/assistant';
 import {
   createRefreshController,
@@ -21,10 +24,6 @@ type SourceCatalogProps = {
 };
 
 const SOURCE_CATALOG_CACHE_KEY = 'disaster-monitor:pwa:source-catalog:v1';
-
-function isSourceCatalogSnapshot(value: unknown): value is SourceCatalogSnapshot {
-  return matchesApiSchema('SourceCatalogResponse', value);
-}
 
 function label(value: string): string {
   return value.replaceAll('_', ' ');
@@ -50,12 +49,11 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
       setError(undefined);
     } catch (caught) {
       if (signal.aborted) return;
-      const cached = readOfflineSnapshot(
-        SOURCE_CATALOG_CACHE_KEY,
-        isSourceCatalogSnapshot,
+      const cached = readOfflineSnapshot(SOURCE_CATALOG_CACHE_KEY, (value) =>
+        matchesApiSchema('SourceCatalogResponse', value),
       );
       if (cached) {
-        setSnapshot(cached.value);
+        setSnapshot(normalizeSourceCatalog(cached.value));
         setOfflineCachedAt(cached.cachedAt);
         setError(undefined);
       } else {
@@ -82,17 +80,16 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
     };
   }, [load]);
 
-  const sources = (snapshot?.sources ?? []).filter((source) => {
-    const query = search.trim().toLocaleLowerCase();
-    return (
+  const query = search.trim().toLocaleLowerCase();
+  const sources = (snapshot?.sources ?? []).filter(
+    (source) =>
       (!query ||
         [source.provider, source.publisher, source.coverage_description].some((value) =>
           value.toLocaleLowerCase().includes(query),
         )) &&
-      (!hazard || source.supported_disasters.includes(hazard)) &&
-      (!role || source.information_roles.includes(role))
-    );
-  });
+      (!hazard || source.supported_disasters.some((value) => value === hazard)) &&
+      (!role || source.information_roles.includes(role)),
+  );
   const hazards = [
     ...new Set(snapshot?.sources.flatMap((source) => source.supported_disasters) ?? []),
   ].sort();

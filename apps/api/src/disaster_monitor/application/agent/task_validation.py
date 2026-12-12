@@ -1,10 +1,11 @@
 """Deterministic validation of classified disaster tasks."""
 
-import re
 from dataclasses import replace
 
 from disaster_monitor.application.agent.canonical_task_validation import (
+    _catalog_detail,
     _limited_task,
+    _safe_response_language,
     _validate_canonical_task,
 )
 from disaster_monitor.application.agent.models import (
@@ -91,84 +92,57 @@ def _validate_multi_hazard_task(
     needs = _information_needs(question)
     modalities = _output_modalities(question) or (OutputModality.TEXT,)
     response_language = _safe_response_language(draft.requested_response_language)
-    if len(disasters) > 4:
+
+    def limited(
+        detail: str,
+        *,
+        status: ValidationStatus = ValidationStatus.CLARIFICATION_REQUIRED,
+        unresolved_place: str | None = None,
+    ) -> ValidatedDisasterTask:
         return _limited_task(
             question,
-            True,
-            ValidationStatus.CLARIFICATION_REQUIRED,
-            "A bounded investigation supports at most four explicit hazard-country "
-            "branches. Narrow the request.",
+            status,
+            detail,
+            unresolved_place=unresolved_place,
             information_needs=needs,
             output_modalities=modalities,
             response_language=response_language,
             response_language_explicit=draft.response_language_explicit,
+        )
+
+    if len(disasters) > 4:
+        return limited(
+            "A bounded investigation supports at most four explicit hazard-country "
+            "branches. Narrow the request."
         )
     if _WORLDWIDE_MARKERS.search(question):
-        return _limited_task(
-            question,
-            True,
-            ValidationStatus.CLARIFICATION_REQUIRED,
+        return limited(
             "Bounded multi-hazard investigations require explicit maintained "
-            "countries, not worldwide scope.",
-            information_needs=needs,
-            output_modalities=modalities,
-            response_language=response_language,
-            response_language_explicit=draft.response_language_explicit,
+            "countries, not worldwide scope."
         )
     if has_explicit_date(question):
-        return _limited_task(
-            question,
-            True,
-            ValidationStatus.CLARIFICATION_REQUIRED,
+        return limited(
             "Explicit historical calendar and date-range multi-hazard investigations "
-            "are not supported by the bounded investigation runtime.",
-            information_needs=needs,
-            output_modalities=modalities,
-            response_language=response_language,
-            response_language_explicit=draft.response_language_explicit,
+            "are not supported by the bounded investigation runtime."
         )
     countries = country_catalog.find_mentions(question)
     if len(countries) > 4:
-        return _limited_task(
-            question,
-            True,
-            ValidationStatus.CLARIFICATION_REQUIRED,
+        return limited(
             "A bounded investigation supports at most four maintained countries. "
-            "Narrow the request.",
-            information_needs=needs,
-            output_modalities=modalities,
-            response_language=response_language,
-            response_language_explicit=draft.response_language_explicit,
+            "Narrow the request."
         )
     if not countries:
-        unresolved = next(iter(draft.place_mentions), None) or next(
-            (match.group(1).strip() for match in _PLACE_AFTER_IN.finditer(question)),
-            None,
-        )
-        return _limited_task(
-            question,
-            True,
-            ValidationStatus.CATALOG_LIMITATION,
-            f"{unresolved or 'The requested place'} is not in the maintained "
-            "geographic and source catalog. I cannot create trusted country metadata.",
+        unresolved = _unresolved_place(question, draft)
+        return limited(
+            _catalog_detail(unresolved),
+            status=ValidationStatus.CATALOG_LIMITATION,
             unresolved_place=unresolved,
-            information_needs=needs,
-            output_modalities=modalities,
-            response_language=response_language,
-            response_language_explicit=draft.response_language_explicit,
         )
     pairs = _investigation_pairs(question, disasters, countries)
     if pairs is None or len(pairs) > 4:
-        return _limited_task(
-            question,
-            True,
-            ValidationStatus.CLARIFICATION_REQUIRED,
+        return limited(
             "The requested hazards and countries do not form an unambiguous bounded "
-            "set of at most four branches. Pair each hazard with one country.",
-            information_needs=needs,
-            output_modalities=modalities,
-            response_language=response_language,
-            response_language_explicit=draft.response_language_explicit,
+            "set of at most four branches. Pair each hazard with one country."
         )
     targets = tuple(
         InvestigationTarget(
@@ -208,6 +182,13 @@ def _validate_multi_hazard_task(
     )
 
 
+def _unresolved_place(question: str, draft: DisasterTaskDraft) -> str | None:
+    return next(iter(draft.place_mentions), None) or next(
+        (match.group(1).strip() for match in _PLACE_AFTER_IN.finditer(question)),
+        None,
+    )
+
+
 def _investigation_pairs(
     question: str,
     disasters: tuple[Disaster, ...],
@@ -230,16 +211,6 @@ def _investigation_pairs(
     return tuple(zip(ordered_disasters, countries, strict=True))
 
 
-def _safe_response_language(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not re.fullmatch(
-        r"[A-Za-z]{2,12}(?:[-_][A-Za-z0-9]{2,12})?", value
-    ):
-        return None
-    return value
-
-
 def _validate_disaster_task(
     question: str,
     draft: DisasterTaskDraft,
@@ -255,14 +226,12 @@ def _validate_disaster_task(
             country_catalog=country_catalog,
             query_parser=query_parser,
         )
-    safety_requires_evidence = disaster_safety_gate(question)
-    deterministic_disasters = _disaster_mentions(question)
-    if not deterministic_disasters:
+    requires_evidence = disaster_safety_gate(question)
+    disasters = _disaster_mentions(question)
+    if not disasters:
         return ValidatedDisasterTask(
             question, TaskKind.NON_DISASTER, False, information_needs=()
         )
-    disasters = deterministic_disasters
-    requires_evidence = safety_requires_evidence
     if not requires_evidence:
         return ValidatedDisasterTask(
             question,
@@ -271,17 +240,11 @@ def _validate_disaster_task(
             disaster=disasters[0] if len(disasters) == 1 else None,
             information_needs=(InformationNeed.GENERAL_INFORMATION,),
         )
-    if len(disasters) != 1:
-        detail = (
-            "Please specify exactly one disaster disaster for this investigation."
-            if len(disasters) > 1
-            else "Please specify the disaster disaster to investigate."
-        )
+    if len(disasters) > 1:
         return _limited_task(
             question,
-            requires_evidence,
             ValidationStatus.CLARIFICATION_REQUIRED,
-            detail,
+            "Please specify exactly one disaster disaster for this investigation.",
         )
 
     worldwide_query = worldwide_disaster_query(question)
@@ -298,38 +261,20 @@ def _validate_disaster_task(
         )
 
     countries = country_catalog.find_mentions(question)
-    if len(countries) > 1:
-        return _limited_task(
-            question,
-            True,
-            ValidationStatus.CLARIFICATION_REQUIRED,
-            "This phase can investigate exactly one country at a time. "
-            "Which country should I use?",
-            disaster=disasters[0],
-        )
     if not countries:
-        unresolved = next(iter(draft.place_mentions), None) or next(
-            (match.group(1).strip() for match in _PLACE_AFTER_IN.finditer(question)),
-            None,
-        )
-        detail = (
-            f"{unresolved or 'The requested place'} is not in the maintained "
-            "geographic and source catalog. I cannot create trusted country metadata."
-        )
+        unresolved = _unresolved_place(question, draft)
         return _limited_task(
             question,
-            True,
             ValidationStatus.CATALOG_LIMITATION,
-            detail,
+            _catalog_detail(unresolved),
             disaster=disasters[0],
             unresolved_place=unresolved,
         )
 
-    parsed = query_parser.parse(question)
-    if parsed.status == QueryParseStatus.MULTIPLE_COUNTRIES:
+    parsed = query_parser.parse(question) if len(countries) == 1 else None
+    if parsed is None or parsed.status == QueryParseStatus.MULTIPLE_COUNTRIES:
         return _limited_task(
             question,
-            True,
             ValidationStatus.CLARIFICATION_REQUIRED,
             "This phase can investigate exactly one country at a time. "
             "Which country should I use?",
@@ -338,7 +283,6 @@ def _validate_disaster_task(
     if parsed.query is None:
         return _limited_task(
             question,
-            True,
             ValidationStatus.CLARIFICATION_REQUIRED,
             parsed.detail or "The disaster request could not be normalized safely.",
             disaster=disasters[0],

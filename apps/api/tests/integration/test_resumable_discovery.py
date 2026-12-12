@@ -3,14 +3,20 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 import pytest
 
+from disaster_monitor.application.incidents.collection_planning import plan_collection
 from disaster_monitor.application.incidents.resumable_discovery import (
     ResumableDiscovery,
 )
 from disaster_monitor.domain.collection import CollectionPage, CollectionProviderError
-from disaster_monitor.domain.discovery import DiscoveryArticle
+from disaster_monitor.domain.discovery import (
+    DiscoveryArticle,
+    DiscoveryRun,
+    ReportingInterval,
+)
 from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.operations.sqlite_collection import (
@@ -135,6 +141,124 @@ async def test_unexpected_worker_failure_pauses_scan_and_keeps_same_work_resumab
         await service.aclose()
 
 
+@pytest.mark.parametrize("operation", ["page", "article"])
+async def test_journal_write_failure_keeps_acquired_work_pending(tmp_path, operation):
+    searching_next_page = asyncio.Event()
+    search_cancelled = asyncio.Event()
+
+    class FailingJournal(SQLiteCollectionJournal):
+        interrupted = False
+
+        async def commit_page(self, work, page, *, now):
+            if operation == "page" and not self.interrupted:
+                self.interrupted = True
+                raise OSError("Fixture journal write failed")
+            return await super().commit_page(work, page, now=now)
+
+        async def commit_article(self, work, report, *, now, alternates=()):
+            if operation == "article" and not self.interrupted:
+                await searching_next_page.wait()
+                self.interrupted = True
+                raise OSError("Fixture journal write failed")
+            return await super().commit_article(
+                work, report, now=now, alternates=alternates
+            )
+
+    class LeadProvider(Provider):
+        async def fetch_page(self, partition):
+            if partition.cursor:
+                searching_next_page.set()
+                if not journal.interrupted:
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        search_cancelled.set()
+                return CollectionPage()
+            return CollectionPage(
+                leads=(
+                    NewsFeedItem(
+                        "one",
+                        "Publisher",
+                        "Flood in Riverton",
+                        "https://publisher.example/flood",
+                        None,
+                        None,
+                        NOW,
+                    ),
+                ),
+                next_cursor="next" if operation == "article" else None,
+            )
+
+    now = NOW
+    journal = FailingJournal(tmp_path / "jobs.sqlite", lease_seconds=10)
+    service = ResumableDiscovery(
+        (LeadProvider(),), Reader(), journal, clock=lambda: now, pass_seconds=1
+    )
+    try:
+        run = await service.start(1)
+        with pytest.raises(OSError, match="Fixture journal write failed"):
+            await asyncio.wait_for(service.wait(run.scan_id), timeout=3)
+        paused = await service.get(run.scan_id)
+        assert paused.status == "incomplete"
+        assert paused.collection.can_continue
+        assert paused.collection.searches_refused == 0
+        assert paused.collection.articles_unavailable == 0
+        assert paused.collection.searches_pending == 1
+        assert paused.collection.articles_pending == (operation == "article")
+        assert search_cancelled.is_set() == (operation == "article")
+        assert paused.collection.retry_at is None
+        assert any("internal error" in issue for issue in paused.issues)
+        assert not await journal.active_scans()
+
+        now += timedelta(seconds=11)
+        await service.continue_collection(run.scan_id)
+        await asyncio.wait_for(service.wait(run.scan_id), timeout=3)
+        finished = await service.get(run.scan_id)
+        assert finished.status == "completed"
+        assert len(finished.reports) == 1
+    finally:
+        await service.aclose()
+
+
+async def test_progress_projection_failure_stops_a_blocked_provider(tmp_path):
+    provider_started = asyncio.Event()
+    provider_cancelled = asyncio.Event()
+
+    class SlowProvider(Provider):
+        async def fetch_page(self, partition):
+            provider_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                provider_cancelled.set()
+
+    class FailingJournal(SQLiteCollectionJournal):
+        interrupted = False
+
+        async def snapshot(self, scan_id, *, now):
+            if not self.interrupted:
+                self.interrupted = True
+                await provider_started.wait()
+                raise OSError("Fixture projection read failed")
+            return await super().snapshot(scan_id, now=now)
+
+    journal = FailingJournal(tmp_path / "jobs.sqlite")
+    service = ResumableDiscovery(
+        (SlowProvider(),), Reader(), journal, clock=lambda: NOW
+    )
+    try:
+        run = await service.start(1)
+        with pytest.raises(OSError, match="Fixture projection read failed"):
+            await asyncio.wait_for(service.wait(run.scan_id), timeout=2)
+        assert provider_cancelled.is_set()
+        paused = await service.get(run.scan_id)
+        assert paused.status == "incomplete"
+        assert paused.collection.can_continue
+        assert paused.collection.searches_pending == 1
+    finally:
+        await service.aclose()
+
+
 async def test_compatible_users_share_acquisition_but_keep_each_exact_interval(
     tmp_path,
 ):
@@ -195,6 +319,123 @@ async def test_slow_article_does_not_block_subsequent_lead_pages(tmp_path):
     await service.wait(run.scan_id)
     assert (await service.get(run.scan_id)).collection.pages_acquired == 2
     await service.aclose()
+
+
+async def test_publisher_workers_use_four_distinct_hosts_with_one_shared_budget(
+    tmp_path,
+):
+    urls = (
+        "https://first.example/one",
+        "https://first.example/two",
+        "https://second.example/one",
+        "https://third.example/one",
+        "https://fourth.example/one",
+        "https://fifth.example/one",
+    )
+    release = asyncio.Event()
+    four_started = asyncio.Event()
+    started_hosts = []
+
+    class LeadProvider(Provider):
+        async def fetch_page(self, partition):
+            return CollectionPage(
+                leads=tuple(
+                    NewsFeedItem(
+                        url, "Publisher", "Flood in Riverton", url, None, None, NOW
+                    )
+                    for url in urls
+                )
+            )
+
+    class WaitingReader:
+        async def retrieve(self, lead):
+            started_hosts.append(urlsplit(lead.canonical_url).hostname)
+            if len(started_hosts) == 4:
+                four_started.set()
+            await release.wait()
+            return article(lead.canonical_url)
+
+    service = ResumableDiscovery(
+        (LeadProvider(),),
+        WaitingReader(),
+        SQLiteCollectionJournal(tmp_path / "jobs.sqlite"),
+        clock=lambda: NOW,
+        page_budget=1,
+    )
+    try:
+        run = await service.start(1)
+        await asyncio.wait_for(four_started.wait(), 2)
+        assert len(set(started_hosts)) == 4
+        release.set()
+        await service.wait(run.scan_id)
+        assert len(started_hosts) == 4
+        result = await service.get(run.scan_id)
+        assert result.collection.articles_retrieved == 4
+        assert result.collection.can_continue
+    finally:
+        release.set()
+        await service.aclose()
+
+
+async def test_provider_retries_when_cooldown_expires_during_other_search(tmp_path):
+    now = [NOW]
+    slow_started = asyncio.Event()
+    slow_release = asyncio.Event()
+    cooldown_observed = asyncio.Event()
+    resumed = asyncio.Event()
+
+    class CoolingProvider(Provider):
+        async def fetch_page(self, partition):
+            resumed.set()
+            return CollectionPage()
+
+    class SlowProvider(Provider):
+        source_id = "slow"
+
+        async def fetch_page(self, partition):
+            slow_started.set()
+            await slow_release.wait()
+            return CollectionPage()
+
+    class ObservedJournal(SQLiteCollectionJournal):
+        async def claim(self, kind, worker, *, now, provider=None):
+            work = await super().claim(kind, worker, now=now, provider=provider)
+            if provider == Provider.source_id and work is None and now == NOW:
+                cooldown_observed.set()
+            return work
+
+    journal = ObservedJournal(tmp_path / "jobs.sqlite")
+    providers = (CoolingProvider(), SlowProvider())
+    scan = DiscoveryRun("scan", ReportingInterval.at_start(1, NOW))
+    await journal.attach(
+        scan,
+        plan_collection(scan.interval, providers, observed_at=NOW),
+        now=NOW,
+        budget=2,
+    )
+    previous = await journal.claim(
+        "search", "seed", now=NOW, provider=Provider.source_id
+    )
+    assert previous is not None
+    retry = NOW + timedelta(milliseconds=50)
+    assert await journal.fail(
+        previous, outcome="rate_limited", detail="HTTP 429", now=NOW, retry_at=retry
+    )
+    service = ResumableDiscovery(
+        providers, Reader(), journal, clock=lambda: now[0], page_budget=2
+    )
+    try:
+        await service.recover()
+        await asyncio.wait_for(slow_started.wait(), 2)
+        await asyncio.wait_for(cooldown_observed.wait(), 2)
+        assert not resumed.is_set()
+        now[0] = retry
+        await asyncio.wait_for(resumed.wait(), 2)
+        assert not slow_release.is_set()
+        slow_release.set()
+        await service.wait(scan.scan_id)
+    finally:
+        await service.aclose()
 
 
 async def test_budget_continue_and_restart_resume_same_cursor(tmp_path):

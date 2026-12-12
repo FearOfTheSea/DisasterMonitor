@@ -11,6 +11,10 @@ from disaster_monitor.application.incidents.indexed_reporting import (
     MAX_QUERY_LENGTH,
     IndexedReportingQueries,
 )
+from disaster_monitor.presentation.http.common_response_serialization import (
+    project_response,
+)
+from disaster_monitor.presentation.http.error_handlers import lookup_errors
 
 router = APIRouter()
 
@@ -47,7 +51,6 @@ def service(request: Request) -> IndexedReportingQueries:
 
 @router.get(
     "/discovery-scans/{scan_id}/indexed-reporting",
-    response_model=IndexedReportingResponse,
     tags=["discovery"],
 )
 async def indexed_reporting(
@@ -56,24 +59,16 @@ async def indexed_reporting(
     query: Annotated[str, Query(max_length=MAX_QUERY_LENGTH)] = "",
     cursor: Annotated[str | None, Query(max_length=2048)] = None,
 ) -> IndexedReportingResponse:
-    try:
+    with lookup_errors():
         page = await queries.read(str(scan_id), query=query, cursor=cursor)
-    except LookupError as error:
-        raise HTTPException(404, str(error)) from error
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
     return IndexedReportingResponse(
         items=[
-            IndexedReportingItemResponse(
+            project_response(
+                IndexedReportingItemResponse,
+                observation.item,
                 observation_id=observation.observation_id,
                 provider=observation.provider,
                 observed_at=observation.observed_at,
-                publisher=observation.item.publisher,
-                title=observation.item.title,
-                canonical_url=observation.item.canonical_url,
-                published_at=observation.item.published_at,
-                updated_at=observation.item.updated_at,
-                indexed_at=observation.item.indexed_at,
                 index_excerpt=observation.item.discovery_hint,
                 search_wording=observation.item.search_title,
             )

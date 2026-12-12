@@ -1,4 +1,4 @@
-import { matchesApiSchema } from '@/shared/api/generated/assistant';
+import { readApiResponse } from '@/shared/api/readApiResponse';
 import type {
   CollectedReportingResponse,
   RetainedReportingPageResponse,
@@ -23,10 +23,11 @@ export async function fetchCollectedReporting(
     `${API_BASE_URL}/discovery-scans/${encodeURIComponent(scanId)}/reporting?${query}`,
     { signal },
   );
-  const body = await readJsonResponse<unknown>(response);
-  if (!matchesApiSchema('CollectedReportingResponse', body))
-    throw new Error('Received invalid collected reporting.');
-  const page = body as CollectedReportingResponse;
+  const page = await readApiResponse(
+    response,
+    'CollectedReportingResponse',
+    'Received invalid collected reporting.',
+  );
   const end = offset + page.items.length;
   if (
     page.offset !== offset ||

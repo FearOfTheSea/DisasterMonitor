@@ -25,7 +25,7 @@ from disaster_monitor.domain.disaster import (
     SituationReport,
     SourceReference,
 )
-from disaster_monitor.infrastructure.composition import build_current_disaster_report
+from disaster_monitor.infrastructure.composition import build_investigation_resources
 from disaster_monitor.infrastructure.configuration import Settings
 from disaster_monitor.infrastructure.disaster.composite import (
     CompositeDisasterEventProvider,
@@ -236,9 +236,9 @@ async def test_capabilities_include_japan_providers_and_exclude_them_abroad() ->
 async def test_configured_registry_routes_only_physical_event_discovery_sources() -> (
     None
 ):
-    service = build_current_disaster_report(Settings(), country_catalog=CATALOG)
+    service = build_investigation_resources(Settings(), country_catalog=CATALOG)
     try:
-        registry = service.provider_registry
+        registry = service.dependencies.provider_registry
         assert set(EXPECTED_EVENT_DISCOVERY_AUTHORITIES) == set(Disaster)
         for disaster in Disaster:
             expected = EXPECTED_EVENT_DISCOVERY_AUTHORITIES[disaster]
@@ -270,7 +270,7 @@ async def test_configured_registry_routes_only_physical_event_discovery_sources(
                 for registration in worldwide.registrations
             )
     finally:
-        await service.aclose()
+        await service.lifecycle.shutdown()
 
 
 def test_disabled_global_reports_is_a_configuration_limitation() -> None:
@@ -285,9 +285,9 @@ def test_disabled_global_reports_is_a_configuration_limitation() -> None:
 
 @pytest.mark.asyncio
 async def test_gfm_and_gdacs_floods_are_routable_for_every_catalog_country() -> None:
-    service = build_current_disaster_report(Settings(), country_catalog=CATALOG)
+    service = build_investigation_resources(Settings(), country_catalog=CATALOG)
     try:
-        registry = service.provider_registry
+        registry = service.dependencies.provider_registry
         for country in CATALOG.countries():
             selection = registry.select(
                 _query(Disaster.FLOOD, country), ProviderRole.EVENT_DISCOVERY
@@ -297,16 +297,16 @@ async def test_gfm_and_gdacs_floods_are_routable_for_every_catalog_country() -> 
                 "GDACS floods",
             ]
     finally:
-        await service.aclose()
+        await service.lifecycle.shutdown()
 
 
 @pytest.mark.asyncio
 async def test_firms_is_optional_wildfire_observation_evidence_not_discovery() -> None:
-    disabled = build_current_disaster_report(
+    disabled = build_investigation_resources(
         Settings(_env_file=None, nasa_firms_map_key=None), country_catalog=CATALOG
     )
     try:
-        registry = disabled.provider_registry
+        registry = disabled.dependencies.provider_registry
         situation = registry.select(
             _query(Disaster.WILDFIRE), ProviderRole.SITUATION_EVIDENCE
         )
@@ -324,18 +324,18 @@ async def test_firms_is_optional_wildfire_observation_evidence_not_discovery() -
                 _query(Disaster.WILDFIRE), ProviderRole.EVENT_DISCOVERY
             ).registrations
         )
-        descriptor = disabled.source_catalog.get("nasa-firms-observations")
+        descriptor = disabled.dependencies.source_catalog.get("nasa-firms-observations")
         assert descriptor is not None
         assert descriptor.configured is False
     finally:
-        await disabled.aclose()
+        await disabled.lifecycle.shutdown()
 
-    enabled = build_current_disaster_report(
+    enabled = build_investigation_resources(
         Settings(_env_file=None, nasa_firms_map_key="configured-test-key"),
         country_catalog=CATALOG,
     )
     try:
-        registry = enabled.provider_registry
+        registry = enabled.dependencies.provider_registry
         situation = registry.select(
             _query(Disaster.WILDFIRE), ProviderRole.SITUATION_EVIDENCE
         )
@@ -365,20 +365,25 @@ async def test_firms_is_optional_wildfire_observation_evidence_not_discovery() -
         assert registration.capabilities.situation_scopes == frozenset(
             {GeographicScope.COUNTRY, GeographicScope.WORLDWIDE}
         )
-        assert enabled.source_catalog.get("nasa-firms-observations").configured is True
+        assert (
+            enabled.dependencies.source_catalog.get(
+                "nasa-firms-observations"
+            ).configured
+            is True
+        )
     finally:
-        await enabled.aclose()
+        await enabled.lifecycle.shutdown()
 
 
 @pytest.mark.asyncio
 async def test_copernicus_rapid_mapping_is_map_evidence_for_supported_disasters() -> (
     None
 ):
-    service = build_current_disaster_report(
+    service = build_investigation_resources(
         Settings(_env_file=None), country_catalog=CATALOG
     )
     try:
-        registry = service.provider_registry
+        registry = service.dependencies.provider_registry
         for disaster in set(Disaster) - {Disaster.DROUGHT}:
             source_id = {
                 Disaster.EARTHQUAKE: "copernicus-rapid-mapping-earthquakes",
@@ -414,16 +419,16 @@ async def test_copernicus_rapid_mapping_is_map_evidence_for_supported_disasters(
             for item in drought.registrations
         )
     finally:
-        await service.aclose()
+        await service.lifecycle.shutdown()
 
 
 @pytest.mark.asyncio
 async def test_cyclone_map_sources_are_situation_context_not_discovery() -> None:
-    service = build_current_disaster_report(
+    service = build_investigation_resources(
         Settings(_env_file=None), country_catalog=CATALOG
     )
     try:
-        registry = service.provider_registry
+        registry = service.dependencies.provider_registry
         country = registry.select(
             _query(Disaster.TROPICAL_CYCLONE), ProviderRole.SITUATION_EVIDENCE
         )
@@ -472,4 +477,4 @@ async def test_cyclone_map_sources_are_situation_context_not_discovery() -> None
         assert "NOAA NHC/CPHC cyclone forecasts" not in discovery_names
         assert "NOAA IBTrACS track reconciliation" not in discovery_names
     finally:
-        await service.aclose()
+        await service.lifecycle.shutdown()

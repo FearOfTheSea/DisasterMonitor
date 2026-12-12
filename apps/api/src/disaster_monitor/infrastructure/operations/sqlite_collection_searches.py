@@ -3,14 +3,14 @@
 import sqlite3
 from dataclasses import replace
 
-from pydantic import TypeAdapter
-
 from disaster_monitor.domain.collection import (
     CollectionPartition,
     search_acquisition_priority,
 )
+from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
+    SEARCH_PARTITION,
+)
 
-_PARTITION = TypeAdapter(CollectionPartition)
 _SEARCH_PRIORITY_VERSION = 3
 
 
@@ -25,15 +25,17 @@ def _scheduled(partition: CollectionPartition) -> CollectionPartition:
 
 
 def initialize_search_priorities(db: sqlite3.Connection) -> None:
-    columns = {row[1] for row in db.execute("PRAGMA table_info(work)")}
-    version = int(db.execute("PRAGMA user_version").fetchone()[0])
-    if "priority" in columns and version >= _SEARCH_PRIORITY_VERSION:
+    has_priority, version = _search_priority_schema(db)
+    if has_priority and version >= _SEARCH_PRIORITY_VERSION:
         return
     db.execute("BEGIN IMMEDIATE")
-    try:
+    with db:
+        has_priority, version = _search_priority_schema(db)
+        if has_priority and version >= _SEARCH_PRIORITY_VERSION:
+            return
         # Search scheduling precedes retrieval ranking migrations, so later
         # versions cannot skip the initial-versus-follow-up policy on old files.
-        if "priority" not in columns:
+        if not has_priority:
             db.execute(
                 "ALTER TABLE work ADD COLUMN priority INTEGER NOT NULL DEFAULT 0"
             )
@@ -41,16 +43,19 @@ def initialize_search_priorities(db: sqlite3.Connection) -> None:
             "SELECT id,payload FROM work WHERE kind='search' "
             "AND state IN ('pending','leased','capacity')"
         ).fetchall():
-            partition = _scheduled(_PARTITION.validate_json(row["payload"]))
+            partition = _scheduled(SEARCH_PARTITION.validate_json(row["payload"]))
             db.execute(
                 "UPDATE work SET priority=?,payload=? WHERE id=?",
-                (partition.priority, _PARTITION.dump_json(partition), row["id"]),
+                (partition.priority, SEARCH_PARTITION.dump_json(partition), row["id"]),
             )
         db.execute(f"PRAGMA user_version={max(version, _SEARCH_PRIORITY_VERSION)}")
-        db.commit()
-    except BaseException:
-        db.rollback()
-        raise
+
+
+def _search_priority_schema(db: sqlite3.Connection) -> tuple[bool, int]:
+    has_priority = any(
+        row[1] == "priority" for row in db.execute("PRAGMA table_info(work)")
+    )
+    return has_priority, int(db.execute("PRAGMA user_version").fetchone()[0])
 
 
 def enqueue_search_partition(
@@ -61,11 +66,19 @@ def enqueue_search_partition(
         "SELECT payload,state FROM work WHERE id=?", (partition.key,)
     ).fetchone()
     if existing is not None and existing["state"] in ("pending", "leased", "capacity"):
-        retained = _PARTITION.validate_json(existing["payload"])
+        retained = SEARCH_PARTITION.validate_json(existing["payload"])
+        rank = retained.window_query_rank
+        if (
+            existing["state"] == "pending"
+            and not retained.cursor
+            and partition.window_query_rank is not None
+        ):
+            rank = partition.window_query_rank
         partition = replace(
             retained,
             retrieval_generation=partition.retrieval_generation
             or retained.retrieval_generation,
+            window_query_rank=rank,
         )
     db.execute(
         "INSERT INTO work(id,kind,provider,payload,priority,sequence) "
@@ -76,7 +89,7 @@ def enqueue_search_partition(
         (
             partition.key,
             partition.provider,
-            _PARTITION.dump_json(partition),
+            SEARCH_PARTITION.dump_json(partition),
             partition.priority,
         ),
     )

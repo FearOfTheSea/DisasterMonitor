@@ -4,14 +4,12 @@ from dataclasses import dataclass, field
 import pytest
 
 from disaster_monitor.application.agent.models import (
-    TaskKind,
-    ValidatedDisasterTask,
-)
-from disaster_monitor.application.agent.sufficiency import (
     EvidenceGapCode,
     EvidenceSufficiencyAssessment,
     EvidenceSufficiencyState,
     FollowUpOption,
+    TaskKind,
+    ValidatedDisasterTask,
 )
 from disaster_monitor.application.dto import (
     ModelReadiness,

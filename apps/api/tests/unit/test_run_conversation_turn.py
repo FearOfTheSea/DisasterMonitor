@@ -14,7 +14,7 @@ from disaster_monitor.application.media import (
     MediaCreditKind,
     MediaRightsStatus,
 )
-from disaster_monitor.domain.errors import ConversationNotFoundError
+from disaster_monitor.domain.errors import ConversationNotFoundError, ModelRuntimeError
 from disaster_monitor.infrastructure.conversations.memory_repository import (
     InMemoryConversationRepository,
 )
@@ -147,6 +147,32 @@ async def test_unknown_id_fails_without_creating_caller_selected_state() -> None
         await use_case.execute("Question", conversation_id="deleted-conversation")
 
     assert await repository.get("deleted-conversation") is None
+
+
+@pytest.mark.parametrize("has_existing_transcript", [False, True])
+async def test_failed_turn_preserves_the_last_completed_transcript(
+    has_existing_transcript: bool,
+) -> None:
+    class FailingAssistant(FakeAssistant):
+        async def execute(self, question: str, *, conversation_id: str, **kwargs):
+            raise ModelRuntimeError("Fixture inference failed.")
+
+    repository = InMemoryConversationRepository()
+    conversation_id = None
+    if has_existing_transcript:
+        result = await RunConversationTurn(FakeAssistant(), repository).execute("First")
+        conversation_id = result.conversation_id
+    original = await repository.get(conversation_id) if conversation_id else None
+    original_summaries = await repository.list()
+
+    with pytest.raises(ModelRuntimeError):
+        await RunConversationTurn(FailingAssistant(), repository).execute(
+            "Unanswered question", conversation_id
+        )
+
+    assert await repository.list() == original_summaries
+    if conversation_id:
+        assert await repository.get(conversation_id) == original
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from investigation_fixtures import fixture_capabilities, fixture_investigation
 
 from disaster_monitor.application.disaster import (
     DisasterQuery,
@@ -11,19 +12,12 @@ from disaster_monitor.application.evidence.event_resolution import resolve_recen
 from disaster_monitor.application.evidence.evidence_reconciliation import (
     build_evidence_packet,
 )
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
 from disaster_monitor.application.investigation.disaster_query_parser import (
     DisasterQueryParser,
 )
 from disaster_monitor.application.ports.provider_text import sanitize_provider_text
 from disaster_monitor.application.ports.temporal_normalization import (
     normalize_timestamp,
-)
-from disaster_monitor.application.sources.provider_registry import (
-    ProviderCapabilities,
-    ProviderRole,
 )
 from disaster_monitor.domain.disaster import (
     Disaster,
@@ -48,26 +42,6 @@ TARGET = (
     "information about the damages in Japan."
 )
 CATALOG = StaticCountryCatalog()
-
-
-def _injected_capabilities() -> tuple[ProviderCapabilities, ProviderCapabilities]:
-    return (
-        ProviderCapabilities(
-            frozenset({ProviderRole.EVENT_DISCOVERY}),
-            frozenset({Disaster.EARTHQUAKE}),
-            None,
-        ),
-        ProviderCapabilities(
-            frozenset({ProviderRole.SITUATION_EVIDENCE}),
-            frozenset({Disaster.EARTHQUAKE}),
-            None,
-        ),
-    )
-
-
-def test_direct_provider_injection_requires_declared_capabilities() -> None:
-    with pytest.raises(ValueError, match="explicit provider capabilities"):
-        CurrentDisasterReportService(FakeEventProvider(()), FakeSituationProvider(()))
 
 
 PARSER = DisasterQueryParser(CATALOG)
@@ -315,7 +289,7 @@ def test_duplicate_syndicated_narratives_are_collapsed_and_stale_data_is_labelle
 @pytest.mark.asyncio
 async def test_service_returns_source_backed_fallback() -> None:
     report_source = source("Global Reports", "Damage update")
-    service = CurrentDisasterReportService(
+    service = fixture_investigation(
         FakeEventProvider((event("mainshock"),)),
         FakeSituationProvider(
             (
@@ -329,11 +303,11 @@ async def test_service_returns_source_backed_fallback() -> None:
                 ),
             )
         ),
-        provider_capabilities=_injected_capabilities(),
+        provider_capabilities=fixture_capabilities(frozenset({Disaster.EARTHQUAKE})),
         clock=lambda: NOW,
     )
 
-    result = await service.execute(query())
+    result = await service.workflow.execute(query())
 
     assert result.response_type == "current_disaster"
     assert result.selected_event is not None
@@ -345,14 +319,14 @@ async def test_service_returns_source_backed_fallback() -> None:
 
 @pytest.mark.asyncio
 async def test_service_keeps_partial_result_and_surfaces_provider_failure() -> None:
-    service = CurrentDisasterReportService(
+    service = fixture_investigation(
         FakeEventProvider((event("mainshock"),)),
         FakeSituationProvider(error=TimeoutError()),
-        provider_capabilities=_injected_capabilities(),
+        provider_capabilities=fixture_capabilities(frozenset({Disaster.EARTHQUAKE})),
         clock=lambda: NOW,
     )
 
-    result = await service.execute(query())
+    result = await service.workflow.execute(query())
 
     assert result.selected_event is not None
     assert result.partial is True

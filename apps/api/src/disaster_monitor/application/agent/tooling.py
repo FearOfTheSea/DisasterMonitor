@@ -1,8 +1,8 @@
-"""Compatibility facade and composition for bounded disaster-agent tools."""
+"""Composition for bounded disaster-agent tools."""
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 
 from disaster_monitor.application.agent.tools import (
     AgentTool,
@@ -40,7 +40,10 @@ from disaster_monitor.application.decision.hypothesis_reasoning import (
     HypothesisGenerator,
 )
 from disaster_monitor.application.decision.triage_autonomy import TriageAutonomyPolicy
-from disaster_monitor.application.evidence.event_resolution import EventPolicyRegistry
+from disaster_monitor.application.evidence.event_resolution import (
+    EventPolicyRegistry,
+    default_event_policy_registry,
+)
 from disaster_monitor.application.evidence.evidence_reconciliation import (
     EvidenceReconciler,
 )
@@ -72,16 +75,18 @@ from disaster_monitor.application.sources.provider_registry import ProviderRegis
 
 @dataclass(frozen=True, slots=True)
 class DisasterToolDependencies:
-    """Compatibility aggregate accepted only at the tool composition boundary."""
+    """Inputs used to assemble the capability-specific investigation tools."""
 
     provider_registry: ProviderRegistry
     source_catalog: SourceCatalog
     event_provider: DisasterEventProvider
     situation_provider: SituationReportProvider
-    event_policies: EventPolicyRegistry
-    evidence_reconciler: EvidenceReconciler
-    renderer: DisasterReportRenderer
-    clock: Callable[[], datetime]
+    event_policies: EventPolicyRegistry = field(
+        default_factory=default_event_policy_registry
+    )
+    evidence_reconciler: EvidenceReconciler = field(default_factory=EvidenceReconciler)
+    renderer: DisasterReportRenderer = field(default_factory=DisasterReportRenderer)
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     hypothesis_generator: HypothesisGenerator = field(
         default_factory=HypothesisGenerator
     )

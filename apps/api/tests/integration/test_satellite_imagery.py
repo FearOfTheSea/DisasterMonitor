@@ -5,9 +5,11 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from disaster_monitor.application.ports.satellite_imagery import SatelliteTileRequest
-from disaster_monitor.application.satellite_imagery import (
+from disaster_monitor.application.ports.satellite_imagery import (
     SatelliteImageryInputError,
+    SatelliteTileRequest,
+)
+from disaster_monitor.application.satellite_imagery import (
     SatelliteImageryService,
 )
 from disaster_monitor.infrastructure.composition import AppDependencyOverrides

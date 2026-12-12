@@ -12,10 +12,9 @@ from threading import Event, Thread
 import uvicorn
 from system_test_backend import (
     NOW,
-    FakeSystemEventProvider,
     FakeSystemModel,
-    FakeSystemSituationProvider,
     build_system_active_incidents_service,
+    build_system_investigation,
 )
 from system_test_discovery import build_system_discovery
 
@@ -33,19 +32,8 @@ from disaster_monitor.application.ingestion.operational_ingestion import (
     IncidentWatchScheduler,
     IncidentWatchWorker,
 )
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
-from disaster_monitor.application.sources.provider_registry import (
-    ProviderCapabilities,
-    ProviderRole,
-)
-from disaster_monitor.domain.disaster import Disaster
 from disaster_monitor.infrastructure.composition import AppDependencyOverrides
 from disaster_monitor.infrastructure.configuration import Settings
-from disaster_monitor.infrastructure.disaster.composite import (
-    CompositeDisasterEventProvider,
-)
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
 )
@@ -132,23 +120,7 @@ def main() -> int:
                 fake_model,
                 operator_action_ids=tuple(sorted(OPERATOR_ACTION_IDS)),
             ),
-            current_disaster_report=CurrentDisasterReportService(
-                CompositeDisasterEventProvider((FakeSystemEventProvider(),)),
-                FakeSystemSituationProvider(),
-                provider_capabilities=(
-                    ProviderCapabilities(
-                        frozenset({ProviderRole.EVENT_DISCOVERY}),
-                        frozenset({Disaster.EARTHQUAKE, Disaster.FLOOD}),
-                        None,
-                    ),
-                    ProviderCapabilities(
-                        frozenset({ProviderRole.SITUATION_EVIDENCE}),
-                        frozenset({Disaster.EARTHQUAKE, Disaster.FLOOD}),
-                        None,
-                    ),
-                ),
-                clock=lambda: NOW,
-            ),
+            investigation=build_system_investigation(),
             active_incidents_service=active_incidents,
             operational_repository=repository,
         ),

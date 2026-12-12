@@ -24,7 +24,7 @@ from disaster_monitor.application.agent.models import (
     ValidatedDisasterTask,
 )
 from disaster_monitor.application.agent.planning import DEFAULT_TOOL_ORDER
-from disaster_monitor.application.agent.trace import ExecutionTrace, TraceEventKind
+from disaster_monitor.application.agent.trace import TraceEventKind
 from disaster_monitor.application.investigation.investigation_report_renderer import (
     InvestigationReportRenderer,
 )
@@ -63,17 +63,14 @@ class InvestigationRuntime:
             ),
             conversation_id=conversation_id,
             model_call_count=model_call_count,
-            trace=ExecutionTrace(),
         )
         self._runtime._record_task_and_models(parent, model_events)
         estimated_tool_calls = len(DEFAULT_TOOL_ORDER) * len(task.investigation_targets)
         if estimated_tool_calls > self.MAXIMUM_TOOL_CALLS:
-            parent.final_status = AgentStatus.FAILED
             parent.capability_gaps.append(
                 "The bounded investigation exceeds the request-wide tool-call budget."
             )
-            self._terminate(parent, "tool_call_budget_exhausted")
-            return parent
+            return parent.finish(AgentStatus.FAILED, "tool_call_budget_exhausted")
 
         used_tool_calls = 0
         results: list[InvestigationTargetResult] = []
@@ -125,17 +122,10 @@ class InvestigationRuntime:
         parent.capability_gaps.extend(
             gap for result in results for gap in result.capability_gaps
         )
-        parent.final_status = AgentStatus.PARTIAL if partial else AgentStatus.COMPLETED
-        self._terminate(
-            parent,
+        return parent.finish(
+            AgentStatus.PARTIAL if partial else AgentStatus.COMPLETED,
             "investigation_case_partial" if partial else "investigation_case_completed",
         )
-        return parent
-
-    @staticmethod
-    def _terminate(state: AgentExecutionState, reason: str) -> None:
-        state.termination_reason = reason
-        state.trace.record(TraceEventKind.TERMINATION, reason=reason)
 
 
 def _branch_task(

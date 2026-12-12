@@ -7,15 +7,13 @@ from disaster_monitor.application.agent.models import (
     AgentExecutionState,
     AgentReview,
     DisasterTaskDraft,
+    EvidenceSufficiencyState,
     InvestigationPlan,
     ReviewDecision,
     TaskKind,
 )
 from disaster_monitor.application.agent.planning import default_investigation_plan
 from disaster_monitor.application.agent.runtime import DisasterAgentRuntime
-from disaster_monitor.application.agent.sufficiency import (
-    EvidenceSufficiencyState,
-)
 from disaster_monitor.application.agent.tooling import ToolDescription, ToolRegistry
 from disaster_monitor.application.agent.trace import (
     TraceEvent,

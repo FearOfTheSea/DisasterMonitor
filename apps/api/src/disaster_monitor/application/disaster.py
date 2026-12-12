@@ -234,6 +234,17 @@ class ProviderBatch[T]:
     scan_complete: bool = True
     records_seen: int | None = None
 
+    def records_of_type[Record](
+        self, record_type: type[Record]
+    ) -> "ProviderBatch[Record]":
+        """Keep matching records and preserve the original provider diagnostics."""
+        return ProviderBatch(
+            tuple(record for record in self.records if isinstance(record, record_type)),
+            self.issues,
+            scan_complete=self.scan_complete,
+            records_seen=self.records_seen,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class EvidencePacket:
@@ -280,6 +291,30 @@ class SelectedEventSummary:
     lineage_ids: tuple[str, ...] = ()
     supplemental_geometry: tuple[CycloneMapLayer, ...] = ()
     location_source: SourceReference | None = None
+
+    @classmethod
+    def from_event(
+        cls,
+        event: DisasterEvent | WorldwideDisasterEvent,
+        supplemental_geometry: tuple[CycloneMapLayer, ...] = (),
+    ) -> "SelectedEventSummary":
+        country_event = event if isinstance(event, DisasterEvent) else None
+        return cls(
+            event_id=event.event_id,
+            disaster=event.disaster,
+            location=event.location,
+            event_time=event.event_time,
+            geometry=event.geometry,
+            measurements=event.measurements,
+            source=event.source,
+            provider_ids=event.provider_ids,
+            lineage_ids=event.lineage_ids,
+            geography_status=country_event.geography_status
+            if country_event
+            else EventGeographyStatus.WORLDWIDE,
+            location_source=country_event.location_source if country_event else None,
+            supplemental_geometry=supplemental_geometry,
+        )
 
 
 @dataclass(frozen=True, slots=True)

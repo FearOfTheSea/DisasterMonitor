@@ -1,7 +1,6 @@
 """Capability-selected orchestration for bounded worldwide disaster lookups."""
 
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -13,6 +12,9 @@ from disaster_monitor.application.disaster import (
     WorldwideDisasterEvent,
     WorldwideDisasterQuery,
 )
+from disaster_monitor.application.evidence.evidence_reconciliation import (
+    supplemental_geometry,
+)
 from disaster_monitor.application.evidence.source_evidence_policy import (
     validate_worldwide_event_evidence,
     validate_worldwide_situation_evidence,
@@ -21,6 +23,10 @@ from disaster_monitor.application.incidents.models import (
     ActiveIncident,
     ActiveIncidentsQuery,
     ActiveIncidentsSnapshot,
+)
+from disaster_monitor.application.investigation.disaster_report_renderer import (
+    render_sections,
+    utc_text,
 )
 from disaster_monitor.application.investigation.worldwide_disaster_policy import (
     WorldwideDisasterPolicyRegistry,
@@ -34,8 +40,6 @@ from disaster_monitor.application.sources.provider_registry import (
     ProviderRole,
 )
 from disaster_monitor.domain.disaster import (
-    CycloneMapLayer,
-    EventGeographyStatus,
     ProviderTier,
     SituationReport,
 )
@@ -161,18 +165,6 @@ class WorldwideDisasterReportService:
                 now,
                 warnings,
             )
-        summary = SelectedEventSummary(
-            event_id=selected.event_id,
-            disaster=selected.disaster,
-            location=selected.location,
-            event_time=selected.event_time,
-            geometry=selected.geometry,
-            measurements=selected.measurements,
-            source=selected.source,
-            provider_ids=selected.provider_ids,
-            lineage_ids=selected.lineage_ids,
-            geography_status=EventGeographyStatus.WORLDWIDE,
-        )
         detail = policy.describe_selection(selected, query)
         situation_selection = self._provider_registry.select(
             query, ProviderRole.SITUATION_EVIDENCE
@@ -233,9 +225,9 @@ class WorldwideDisasterReportService:
                 "Configured worldwide situation sources returned no usable evidence."
             )
         complete = bool(situation_reports) and not capability_gaps
-        summary = replace(
-            summary,
-            supplemental_geometry=_supplemental_geometry(tuple(situation_reports)),
+        summary = SelectedEventSummary.from_event(
+            selected,
+            supplemental_geometry=supplemental_geometry(tuple(situation_reports)),
         )
         limitation = (
             "Worldwide event and situation evidence were obtained from configured "
@@ -252,12 +244,10 @@ class WorldwideDisasterReportService:
             ReportSection("Situation summary", detail),
             ReportSection("Coverage boundary", limitation),
             ReportSection("Sources", f"- {source_line}"),
-            ReportSection("Report freshness", f"Retrieved at {_utc_text(now)}."),
+            ReportSection("Report freshness", f"Retrieved at {utc_text(now)}."),
         )
         return DisasterReport(
-            message="\n\n".join(
-                f"## {section.title}\n{section.content}" for section in sections
-            ),
+            message=render_sections(sections),
             response_type=policy.response_type(query),
             selected_event=summary,
             retrieval_time=now,
@@ -321,18 +311,7 @@ def _projected_report(
     policies: WorldwideDisasterPolicyRegistry,
 ) -> DisasterReport:
     event = _worldwide_event(incident)
-    summary = SelectedEventSummary(
-        event_id=event.event_id,
-        disaster=event.disaster,
-        location=event.location,
-        event_time=event.event_time,
-        geometry=event.geometry,
-        measurements=event.measurements,
-        source=event.source,
-        provider_ids=event.provider_ids,
-        lineage_ids=event.lineage_ids,
-        geography_status=EventGeographyStatus.WORLDWIDE,
-    )
+    summary = SelectedEventSummary.from_event(event)
     provisional = (
         incident.verification_status
         is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
@@ -352,12 +331,10 @@ def _projected_report(
         ReportSection("Verification status", status),
         ReportSection("Situation summary", detail),
         ReportSection("Sources", source_lines),
-        ReportSection("Projection freshness", f"Retrieved at {_utc_text(now)}."),
+        ReportSection("Projection freshness", f"Retrieved at {utc_text(now)}."),
     )
     return DisasterReport(
-        message="\n\n".join(
-            f"## {section.title}\n{section.content}" for section in sections
-        ),
+        message=render_sections(sections),
         response_type=(
             "current_disaster_worldwide_provisional"
             if provisional
@@ -377,18 +354,3 @@ def _projected_report(
             "provisional_news_detected" if provisional else "projected_incident_found"
         ),
     )
-
-
-def _supplemental_geometry(
-    reports: tuple[SituationReport, ...],
-) -> tuple[CycloneMapLayer, ...]:
-    layers = {
-        layer.layer_id: layer
-        for report in reports
-        for layer in report.supplemental_geometry
-    }
-    return tuple(layers[layer_id] for layer_id in sorted(layers))
-
-
-def _utc_text(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")

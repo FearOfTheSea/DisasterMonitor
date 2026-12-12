@@ -9,7 +9,7 @@ import {
 } from 'react';
 
 import type { useAssistantConversation } from '@/features/assistant/hooks/useAssistantConversation';
-import { executeAutomaticOperatorActions } from '@/features/assistant/model/operatorActions';
+import { planAutomaticOperatorActions } from '@/features/assistant/model/operatorActions';
 import {
   buildCommandRegistry,
   type CommandRegistryContext,
@@ -89,26 +89,16 @@ export function useWorkspaceActions({
     async (question: string) => {
       const response = await submit(question, mapView);
       if (!response) return false;
-      const execution = executeAutomaticOperatorActions(
-        response.operator_actions ?? [],
-        mapLayerState,
-      );
-      setMapLayerState(execution.mapLayerState);
-      for (const panel of execution.openPanels) {
+      const plan = planAutomaticOperatorActions(response.operator_actions ?? []);
+      if (plan.updateMapLayers) setMapLayerState(plan.updateMapLayers);
+      for (const panel of plan.openPanels) {
         if (panel === 'sources') openSourceCatalog();
         else if (panel === 'findings') openOperationsAt('findings-center-heading');
         else openOperationsAt();
       }
       return true;
     },
-    [
-      submit,
-      mapView,
-      mapLayerState,
-      setMapLayerState,
-      openSourceCatalog,
-      openOperationsAt,
-    ],
+    [submit, mapView, setMapLayerState, openSourceCatalog, openOperationsAt],
   );
   const commands = useMemo(
     () =>

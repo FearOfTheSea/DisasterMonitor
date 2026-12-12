@@ -10,11 +10,9 @@ from math import isfinite
 import httpx
 
 from disaster_monitor.application.disaster import (
-    DisasterQuery,
     ProviderBatch,
     ProviderIssue,
     WorldwideDisasterEvent,
-    WorldwideDisasterQuery,
 )
 from disaster_monitor.application.ports.temporal_normalization import (
     normalize_timestamp,
@@ -28,7 +26,6 @@ from disaster_monitor.domain.disaster import (
     Disaster,
     DisasterEvent,
     EventCoordinate,
-    EventGeometryKind,
     FactStatus,
     ReportedFact,
     SituationReport,
@@ -36,9 +33,15 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     geographic_distance_km,
 )
+from disaster_monitor.domain.events import geometry_point
+from disaster_monitor.infrastructure.disaster.cyclone_supplement import (
+    GdacsCycloneSupplement,
+    normalized_storm_name,
+    storm_name_tokens,
+)
 from disaster_monitor.infrastructure.disaster.http import (
     SourcePayloadRecorder,
-    build_snapshot_capture,
+    captured_snapshot_id,
     get_text,
 )
 
@@ -47,7 +50,6 @@ _ACTIVE_CSV_URL = (
     "international-best-track-archive-for-climate-stewardship-ibtracs/"
     "v04r01/access/csv/ibtracs.ACTIVE.list.v04r01.csv"
 )
-_GDACS_SOURCE_ID = "gdacs-tropical-cyclones"
 _MAX_START_DIFFERENCE = timedelta(hours=36)
 _MAX_TRACK_DISTANCE_KM = 500.0
 _MAX_ROWS = 5_000
@@ -81,7 +83,7 @@ class _Track:
         return self.points[-1].observed_at
 
 
-class IbtracsTrackAdapter:
+class IbtracsTrackAdapter(GdacsCycloneSupplement):
     """Reconcile an active IBTrACS track with a selected GDACS cyclone."""
 
     provider_name = "NOAA IBTrACS track reconciliation"
@@ -96,43 +98,11 @@ class IbtracsTrackAdapter:
         timeout_seconds: float = 10.0,
         max_response_bytes: int = 2_000_000,
     ) -> None:
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._snapshot_recorder = snapshot_recorder
-        self._max_response_bytes = max_response_bytes
-
-    async def get_situation_reports(
-        self,
-        event: DisasterEvent,
-        query: DisasterQuery,
-        *,
-        now: datetime,
-    ) -> ProviderBatch[SituationReport]:
-        if not _eligible(event, query.disaster):
-            return ProviderBatch()
-        if event.country.alpha3_code != query.country.alpha3_code:
-            return ProviderBatch()
-        return await self._get_reports(
-            event,
-            now=now,
-            countries=(query.country.canonical_name,),
-            country_codes=(query.country.alpha3_code,),
-        )
-
-    async def get_worldwide_situation_reports(
-        self,
-        event: WorldwideDisasterEvent,
-        query: WorldwideDisasterQuery,
-        *,
-        now: datetime,
-    ) -> ProviderBatch[SituationReport]:
-        if not _eligible(event, query.disaster):
-            return ProviderBatch()
-        return await self._get_reports(
-            event,
-            now=now,
-            countries=(),
-            country_codes=(),
+        super().__init__(
+            client=client,
+            snapshot_recorder=snapshot_recorder,
+            timeout_seconds=timeout_seconds,
+            max_response_bytes=max_response_bytes,
         )
 
     async def _get_reports(
@@ -143,12 +113,10 @@ class IbtracsTrackAdapter:
         countries: tuple[str, ...],
         country_codes: tuple[str, ...],
     ) -> ProviderBatch[SituationReport]:
-        point = _event_point(event)
+        point = geometry_point(event.geometry)
         if point is None:
             return ProviderBatch(issues=(_geometry_unavailable(),))
-        capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        capture = self._capture(
             parameters={"subset": "ACTIVE", "version": "v04r01"},
             rights_id="noaa-ncei-data",
             retrieved_at=now,
@@ -162,7 +130,7 @@ class IbtracsTrackAdapter:
             provider_name=self.provider_name,
         )
         tracks, issues = _parse_tracks(payload)
-        selected_name_tokens = _name_tokens(event.source.title)
+        selected_name_tokens = storm_name_tokens(event.source.title)
         selected_ids = {
             identifier.rsplit(":", 1)[-1].upper()
             for identifier in event.provider_ids
@@ -179,7 +147,7 @@ class IbtracsTrackAdapter:
         }
         matches: list[tuple[_Track, float]] = []
         for track in tracks:
-            normalized_name = _normalized_name(track.name)
+            normalized_name = normalized_storm_name(track.name)
             identified = track.sid in authoritative_matches
             if (authoritative_matches and not identified) or (
                 not identified
@@ -191,7 +159,9 @@ class IbtracsTrackAdapter:
             ):
                 continue
             distance = min(
-                _distance_km(point[0], point[1], item.latitude, item.longitude)
+                geographic_distance_km(
+                    point, EventCoordinate(item.latitude, item.longitude)
+                )
                 for item in track.points
             )
             if distance <= _MAX_TRACK_DISTANCE_KM:
@@ -226,9 +196,7 @@ class IbtracsTrackAdapter:
             updated_at=track.end,
             retrieved_at=now,
             authority=SourceAuthority.SCIENTIFIC_AUTHORITY,
-            snapshot_id=capture.snapshot.snapshot_id
-            if capture and capture.snapshot
-            else None,
+            snapshot_id=captured_snapshot_id(capture),
         )
         facts = (
             ReportedFact(
@@ -315,35 +283,6 @@ class IbtracsTrackAdapter:
             ),
         )
         return ProviderBatch((report,), tuple(issues))
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
-
-
-def _eligible(
-    event: DisasterEvent | WorldwideDisasterEvent,
-    query_disaster: Disaster,
-) -> bool:
-    return (
-        query_disaster is Disaster.TROPICAL_CYCLONE
-        and event.disaster is Disaster.TROPICAL_CYCLONE
-        and event.source.source_id == _GDACS_SOURCE_ID
-    )
-
-
-def _event_point(
-    event: DisasterEvent | WorldwideDisasterEvent,
-) -> tuple[float, float] | None:
-    geometry = event.geometry
-    if (
-        geometry is None
-        or geometry.kind is not EventGeometryKind.POINT
-        or len(geometry.coordinates) != 1
-    ):
-        return None
-    point = geometry.coordinates[0]
-    return point.latitude, point.longitude
 
 
 def _parse_tracks(payload: str) -> tuple[tuple[_Track, ...], list[ProviderIssue]]:
@@ -461,18 +400,6 @@ def _parse_tracks(payload: str) -> tuple[tuple[_Track, ...], list[ProviderIssue]
     return tuple(sorted(tracks, key=lambda item: item.sid)), issues
 
 
-def _name_tokens(value: str) -> frozenset[str]:
-    return frozenset(
-        _normalized_name(item)
-        for item in re.findall(r"[A-Za-z][A-Za-z_-]*", value)
-        if _normalized_name(item)
-    )
-
-
-def _normalized_name(value: str) -> str:
-    return "".join(character for character in value.upper() if character.isalnum())
-
-
 def _identifier(value: object) -> str:
     text = _text(value)
     return text if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", text) else ""
@@ -480,18 +407,6 @@ def _identifier(value: object) -> str:
 
 def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
-
-
-def _distance_km(
-    first_latitude: float,
-    first_longitude: float,
-    second_latitude: float,
-    second_longitude: float,
-) -> float:
-    return geographic_distance_km(
-        EventCoordinate(first_latitude, first_longitude),
-        EventCoordinate(second_latitude, second_longitude),
-    )
 
 
 def _geometry_unavailable() -> ProviderIssue:

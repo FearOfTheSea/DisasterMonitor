@@ -6,6 +6,7 @@ from disaster_monitor.application.ports.evidence_store import EvidenceWriter
 from disaster_monitor.application.ports.incident_projection import (
     IncidentProjectionStore,
 )
+from disaster_monitor.application.ports.incident_watch_store import IncidentWatchStore
 from disaster_monitor.application.ports.ingest_jobs import (
     IngestJobQueue,
     JobStatusReader,
@@ -36,18 +37,12 @@ class OperationalRepository(
     ProviderStatusReader,
     ProviderAttemptWriter,
     IncidentProjectionStore,
+    IncidentWatchStore,
     NewsCandidateStore,
     WebCollectionStore,
     Protocol,
 ):
     """Complete persistence surface used only to assemble the runtime."""
-
-    @property
-    def durable(self) -> bool: ...
-
-
-class MonitoringReadinessReader(IncidentProjectionStore, Protocol):
-    """Narrow read surface used to report monitoring topology."""
 
     @property
     def durable(self) -> bool: ...

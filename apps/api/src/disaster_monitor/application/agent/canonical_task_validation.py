@@ -47,12 +47,9 @@ def _validate_canonical_task(
     query_parser: DisasterQueryParser,
 ) -> ValidatedDisasterTask:
     """Validate model semantics, repairing only incomplete trusted date metadata."""
-    if draft.requested_response_language is not None and (
-        not isinstance(draft.requested_response_language, str)
-        or not re.fullmatch(
-            r"[A-Za-z]{2,12}(?:[-_][A-Za-z0-9]{2,12})?",
-            draft.requested_response_language,
-        )
+    if (
+        draft.requested_response_language is not None
+        and _safe_response_language(draft.requested_response_language) is None
     ):
         return _canonical_invalid(
             question, "The model returned an invalid response language tag."
@@ -78,8 +75,7 @@ def _validate_canonical_task(
             response_language_explicit=draft.response_language_explicit,
         )
 
-    needs, modalities, detail = _canonical_needs_and_modalities(draft)
-    if detail is not None:
+    def clarify(detail: str) -> ValidatedDisasterTask:
         return _canonical_invalid(
             question,
             detail,
@@ -87,6 +83,10 @@ def _validate_canonical_task(
             response_language=draft.requested_response_language,
             response_language_explicit=draft.response_language_explicit,
         )
+
+    needs, modalities, detail = _canonical_needs_and_modalities(draft)
+    if detail is not None:
+        return clarify(detail)
 
     if draft.task_kind is TaskKind.GENERAL_KNOWLEDGE:
         return ValidatedDisasterTask(
@@ -101,13 +101,9 @@ def _validate_canonical_task(
         )
 
     if not draft.current_or_event_specific:
-        return _canonical_invalid(
-            question,
+        return clarify(
             draft.clarification_question
-            or "The model did not establish a current or event-specific request.",
-            disaster=draft.disaster,
-            response_language=draft.requested_response_language,
-            response_language_explicit=draft.response_language_explicit,
+            or "The model did not establish a current or event-specific request."
         )
     scope = draft.geographic_scope or GeographicScope.COUNTRY
     if scope is GeographicScope.WORLDWIDE and not _WORLDWIDE_MARKERS.search(question):
@@ -142,11 +138,8 @@ def _validate_canonical_task(
             unresolved = draft.country_name or draft.country_code
             return _limited_task(
                 question,
-                True,
                 ValidationStatus.CATALOG_LIMITATION,
-                f"{unresolved or 'The requested place'} is not in the maintained "
-                "geographic and source catalog. I cannot create trusted country "
-                "metadata.",
+                _catalog_detail(unresolved),
                 disaster=draft.disaster,
                 unresolved_place=unresolved,
                 information_needs=needs,
@@ -177,13 +170,7 @@ def _validate_canonical_task(
         .discriminators(question)
     )
     if scope is GeographicScope.WORLDWIDE and discriminator_requested:
-        return _canonical_invalid(
-            question,
-            "The model proposed an unsupported event discriminator.",
-            disaster=draft.disaster,
-            response_language=draft.requested_response_language,
-            response_language_explicit=draft.response_language_explicit,
-        )
+        return clarify("The model proposed an unsupported event discriminator.")
     explicit_date_requested = has_explicit_date(question)
     recent_window_requested = (
         bool(_CURRENT_EVENT_MARKERS.search(question)) and not explicit_date_requested
@@ -224,30 +211,14 @@ def _validate_canonical_task(
             dates = calendar.date_range
             date_detail = None
     if date_detail is not None:
-        return _canonical_invalid(
-            question,
-            date_detail,
-            disaster=draft.disaster,
-            response_language=draft.requested_response_language,
-            response_language_explicit=draft.response_language_explicit,
-        )
+        return clarify(date_detail)
     if deterministic_date_requested and dates == (None, None):
-        return _canonical_invalid(
-            question,
-            "The explicit event date could not be normalized safely.",
-            disaster=draft.disaster,
-            response_language=draft.requested_response_language,
-            response_language_explicit=draft.response_language_explicit,
-        )
+        return clarify("The explicit event date could not be normalized safely.")
     if discriminator_requested and (
         matched_query is None or not matched_query.event_discriminators
     ):
-        return _canonical_invalid(
-            question,
-            "The explicit event discriminator could not be normalized safely.",
-            disaster=draft.disaster,
-            response_language=draft.requested_response_language,
-            response_language_explicit=draft.response_language_explicit,
+        return clarify(
+            "The explicit event discriminator could not be normalized safely."
         )
     date_from, date_to = dates
     if scope is GeographicScope.WORLDWIDE:
@@ -257,13 +228,9 @@ def _validate_canonical_task(
             or draft.place_mentions
             or date_from is not None
         ):
-            return _canonical_invalid(
-                question,
+            return clarify(
                 "The model returned conflicting country and worldwide geography "
-                "metadata; no trusted scope was created.",
-                disaster=draft.disaster,
-                response_language=draft.requested_response_language,
-                response_language_explicit=draft.response_language_explicit,
+                "metadata; no trusted scope was created."
             )
         selection = draft.worldwide_selection or WorldwideSelectionIntent.LATEST.value
         try:
@@ -455,9 +422,15 @@ def _canonical_invalid(
     )
 
 
+def _catalog_detail(unresolved: str | None) -> str:
+    return (
+        f"{unresolved or 'The requested place'} is not in the maintained "
+        "geographic and source catalog. I cannot create trusted country metadata."
+    )
+
+
 def _limited_task(
     question: str,
-    requires_evidence: bool,
     status: ValidationStatus,
     detail: str,
     *,
@@ -471,7 +444,7 @@ def _limited_task(
     return ValidatedDisasterTask(
         question=question,
         kind=TaskKind.INVESTIGATION,
-        requires_evidence=requires_evidence,
+        requires_evidence=True,
         disaster=disaster,
         unresolved_place=unresolved_place,
         validation_status=status,
@@ -483,3 +456,13 @@ def _limited_task(
         response_language=response_language,
         response_language_explicit=response_language_explicit,
     )
+
+
+def _safe_response_language(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[A-Za-z]{2,12}(?:[-_][A-Za-z0-9]{2,12})?", value
+    ):
+        return None
+    return value

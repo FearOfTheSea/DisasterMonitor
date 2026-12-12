@@ -3,13 +3,10 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from time import perf_counter
 
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.middleware.base import RequestResponseEndpoint
-from starlette.responses import Response
 
 from disaster_monitor.infrastructure.app_dependencies import AppDependencies
 from disaster_monitor.infrastructure.composition import (
@@ -18,7 +15,10 @@ from disaster_monitor.infrastructure.composition import (
 )
 from disaster_monitor.infrastructure.configuration import Settings
 from disaster_monitor.presentation.http.api import create_http_app
-from disaster_monitor.presentation.http.metrics import OperationalMetrics
+from disaster_monitor.presentation.http.metrics import (
+    HttpMetricsMiddleware,
+    OperationalMetrics,
+)
 from disaster_monitor.presentation.http.routes import get_operational_metrics
 
 
@@ -69,29 +69,7 @@ def create_app(
         lifespan=lifespan,
     )
 
-    @app.middleware("http")
-    async def record_http_metrics(
-        request: Request, call_next: RequestResponseEndpoint
-    ) -> Response:
-        path = request.url.path
-        started = perf_counter()
-        metrics.in_progress.inc()
-        try:
-            response = await call_next(request)
-        except Exception:
-            metrics.requests.labels(request.method, path, "500").inc()
-            raise
-        else:
-            metrics.requests.labels(
-                request.method, path, str(response.status_code)
-            ).inc()
-            return response
-        finally:
-            metrics.request_duration.labels(request.method, path).observe(
-                perf_counter() - started
-            )
-            metrics.in_progress.dec()
-
+    app.add_middleware(HttpMetricsMiddleware, metrics=metrics)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=app_settings.cors_origins,

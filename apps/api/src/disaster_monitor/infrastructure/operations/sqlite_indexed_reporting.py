@@ -6,17 +6,15 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pydantic import TypeAdapter
-
 from disaster_monitor.application.ports.indexed_reporting import (
     IndexedReportingObservation,
     IndexedReportingPage,
     IndexReportingPosition,
     IndexReportingSnapshot,
 )
-from disaster_monitor.domain.news import NewsFeedItem
-
-_LEAD = TypeAdapter(NewsFeedItem)
+from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
+    NEWS_FEED_ITEM,
+)
 
 
 class SQLiteIndexedReportingReader:
@@ -110,7 +108,7 @@ class SQLiteIndexedReportingReader:
                         f"{row[1]}:{row[4]}",
                         row[3],
                         datetime.fromtimestamp(row[2], UTC),
-                        _LEAD.validate_json(row[5]),
+                        NEWS_FEED_ITEM.validate_json(row[5]),
                     )
                     for row in selected
                 ),

@@ -1,6 +1,5 @@
 import type {
   AssistantResponse as ApiAssistantResponse,
-  ConversationResponse as ApiConversationResponse,
   DecisionSupportResponse,
   CycloneMapLayerResponse,
   DisasterMediaGalleryResponse,
@@ -9,6 +8,7 @@ import type {
   InvestigationCaseResponse,
   InvestigationTargetResponse,
   MultimodalStateResponse,
+  SelectedEventResponse,
 } from '@/shared/api/generated/assistant';
 import { matchesApiSchema } from '@/shared/api/generated/assistant';
 import type {
@@ -21,6 +21,7 @@ import type {
   MultimodalEvidenceState,
   PersistedConversation,
   PersistedConversationMessage,
+  SelectedEvent,
 } from '@/shared/types/assistant';
 import { operatorActionsAreConsistent } from '@/features/assistant/model/operatorActions';
 import { isMapNavigationAction } from '@/shared/validation/mapNavigation';
@@ -34,7 +35,7 @@ export function validatedAssistantResponse(
   value: unknown,
 ): AssistantResponse | undefined {
   if (!matchesApiSchema('AssistantResponse', value)) return undefined;
-  const response = normalizeAssistantResponse(value as ApiAssistantResponse);
+  const response = normalizeAssistantResponse(value);
   return assistantSemanticsAreValid(response) ? response : undefined;
 }
 
@@ -47,14 +48,14 @@ export function validatedConversationSummaries(
   ) {
     return undefined;
   }
-  return value as ConversationSummary[];
+  return value;
 }
 
 export function validatedConversation(
   value: unknown,
 ): PersistedConversation | undefined {
   if (!matchesApiSchema('ConversationResponse', value)) return undefined;
-  const conversation = value as ApiConversationResponse;
+  const conversation = value;
   const messages: PersistedConversationMessage[] = [];
   for (const message of conversation.messages ?? []) {
     const rawAssistantResponse = message.assistant_response;
@@ -257,6 +258,21 @@ function mediaGalleryIsConsistent(
   );
 }
 
+function normalizeSelectedEvent(value: SelectedEventResponse): SelectedEvent {
+  return {
+    ...value,
+    geometry: value.geometry
+      ? { ...value.geometry, coordinates: value.geometry.coordinates ?? [] }
+      : value.geometry,
+    measurements: value.measurements ?? [],
+    provider_ids: value.provider_ids ?? [],
+    supplemental_geometry: (value.supplemental_geometry ?? []).map((layer) => ({
+      ...layer,
+      coordinates: layer.coordinates ?? [],
+    })),
+  };
+}
+
 function normalizeAssistantResponse(value: ApiAssistantResponse): AssistantResponse {
   return {
     ...value,
@@ -268,23 +284,7 @@ function normalizeAssistantResponse(value: ApiAssistantResponse): AssistantRespo
         }
       : value.map_action,
     selected_event: value.selected_event
-      ? {
-          ...value.selected_event,
-          geometry: value.selected_event.geometry
-            ? {
-                ...value.selected_event.geometry,
-                coordinates: value.selected_event.geometry.coordinates ?? [],
-              }
-            : value.selected_event.geometry,
-          measurements: value.selected_event.measurements ?? [],
-          provider_ids: value.selected_event.provider_ids ?? [],
-          supplemental_geometry: (value.selected_event.supplemental_geometry ?? []).map(
-            (layer) => ({
-              ...layer,
-              coordinates: layer.coordinates ?? [],
-            }),
-          ),
-        }
+      ? normalizeSelectedEvent(value.selected_event)
       : value.selected_event,
     investigation: value.investigation
       ? normalizeInvestigation(value.investigation)
@@ -385,20 +385,7 @@ function normalizeInvestigationTarget(
   return {
     ...value,
     selected_event: value.selected_event
-      ? {
-          ...value.selected_event,
-          geometry: value.selected_event.geometry
-            ? {
-                ...value.selected_event.geometry,
-                coordinates: value.selected_event.geometry.coordinates ?? [],
-              }
-            : value.selected_event.geometry,
-          measurements: value.selected_event.measurements ?? [],
-          provider_ids: value.selected_event.provider_ids ?? [],
-          supplemental_geometry: (value.selected_event.supplemental_geometry ?? []).map(
-            (layer) => ({ ...layer, coordinates: layer.coordinates ?? [] }),
-          ),
-        }
+      ? normalizeSelectedEvent(value.selected_event)
       : value.selected_event,
     sources: value.sources ?? [],
     warnings: value.warnings ?? [],

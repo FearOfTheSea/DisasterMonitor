@@ -7,6 +7,8 @@ import type {
   IncidentMapRecord,
 } from '@/features/incidents/model/activeIncidents';
 
+import { SPARSE_INCIDENT_RESPONSE } from './fixtures/incidents';
+
 vi.mock('@/features/incidents/api/incidentsClient', () => ({
   fetchActiveIncident: vi.fn(),
 }));
@@ -19,6 +21,7 @@ it('resolves a provider alias even when no loaded page contains the event', asyn
   const incident = {
     event_id: 'new-provider:1',
     physical_event_id: 'physical:1',
+    source: SPARSE_INCIDENT_RESPONSE.source,
     provider_ids: ['old-provider:1', 'new-provider:1'],
   } as ActiveIncident;
   vi.mocked(fetchActiveIncident).mockResolvedValue(incident);

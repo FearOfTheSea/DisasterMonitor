@@ -10,11 +10,13 @@ from disaster_monitor.application.ground_imagery.catalog_search import (
     CatalogSearchResult,
     GroundImageryCatalogSearcher,
 )
+from disaster_monitor.application.ground_imagery.models import (
+    TemporalPlan,
+)
 from disaster_monitor.application.ground_imagery.request_limits import (
     GroundImageryRateLimitExceeded,
     GroundImageryRequestLimiter,
 )
-from disaster_monitor.application.ground_imagery.temporal_policy import TemporalPlan
 from disaster_monitor.domain.imagery.observations import Sensor
 from disaster_monitor.domain.imagery.regions import MultiPolygon
 

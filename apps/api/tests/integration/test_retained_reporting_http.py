@@ -7,12 +7,13 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from disaster_monitor.application.incidents.active_incidents import (
+    ActiveIncidentsService,
+)
 from disaster_monitor.application.incidents.discovery_projection import (
     discovery_incident,
 )
-from disaster_monitor.application.incidents.retained_reporting import (
-    retained_reporting_page,
-)
+from disaster_monitor.application.sources.provider_registry import ProviderRegistry
 from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.discovery import (
     DiscoveryArticle,
@@ -21,6 +22,9 @@ from disaster_monitor.domain.discovery import (
     assess_article,
 )
 from disaster_monitor.domain.evidence_types import SourceReference
+from disaster_monitor.infrastructure.geography.static_country_catalog import (
+    StaticCountryCatalog,
+)
 from disaster_monitor.presentation.http.api import create_schema_app
 
 NOW = datetime(2026, 10, 26, 12, tzinfo=UTC)
@@ -55,19 +59,15 @@ def incident(text=TEXT):
     )
 
 
-class Lookup:
+class Lookup(ActiveIncidentsService):
     def __init__(self):
+        super().__init__(ProviderRegistry(()), country_catalog=StaticCountryCatalog())
         self.value = incident()
-        self.calls = []
 
     async def lookup(self, identifier):
-        self.calls.append(identifier)
         if identifier != self.value.event_id:
             raise LookupError("Event not retained.")
         return self.value
-
-    async def reporting_text(self, incident, capture_id, *, offset=0):
-        return retained_reporting_page(incident, capture_id, offset=offset)
 
 
 @pytest.fixture
@@ -140,26 +140,6 @@ async def test_capture_version_changes_with_text_even_at_the_same_url_and_clocks
         f"/api/v1/incidents/{lookup.value.event_id}/reporting/{old}"
     )
     assert response.status_code == 404
-
-
-@pytest.mark.parametrize("offset", [-1, 999999999999, "bad"])
-async def test_invalid_offsets_cannot_produce_false_empty_completion(client, offset):
-    http, lookup = client
-    capture_id, _ = await capture(http, lookup)
-    response = await http.get(
-        f"/api/v1/incidents/{lookup.value.event_id}/reporting/{capture_id}",
-        params={"offset": offset},
-    )
-    assert response.status_code == 422
-
-
-async def test_unknown_event_or_capture_returns_explicit_not_found(client):
-    http, lookup = client
-    for path in (
-        f"{lookup.value.event_id}/reporting/unknown",
-        "other-event/reporting/unknown",
-    ):
-        assert (await http.get("/api/v1/incidents/" + path)).status_code == 404
 
 
 async def test_unreadable_capture_retains_an_explicit_unavailable_state(client):

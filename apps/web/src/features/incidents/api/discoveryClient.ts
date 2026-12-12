@@ -1,28 +1,40 @@
-import type { DiscoveryScanResponse } from '@/shared/api/generated/assistant';
-import { matchesApiSchema } from '@/shared/api/generated/assistant';
-import { readJsonResponse } from '@/shared/api/http';
+import { readApiResponse } from '@/shared/api/readApiResponse';
+import type { ActiveIncidentsSnapshot } from '@/features/incidents/model/activeIncidents';
+import {
+  matchesApiSchema,
+  type DiscoveryScanRequest,
+  type DiscoveryScanResponse,
+} from '@/shared/api/generated/assistant';
+import { jsonRequest } from '@/shared/api/http';
 import { API_BASE_URL } from '@/shared/config/runtime';
+import { toActiveIncidentsSnapshot } from './incidentResponse';
 
-export type ReportingDays = 1 | 3 | 7 | 14 | 30;
+export type ReportingDays = NonNullable<DiscoveryScanRequest['reporting_days']>;
+
+export type DiscoveryScan = Omit<
+  DiscoveryScanResponse,
+  'snapshot' | 'reporting_days'
+> & {
+  snapshot: ActiveIncidentsSnapshot;
+  reporting_days: ReportingDays;
+};
 
 export async function requestDiscoveryScan(
   days: ReportingDays,
   signal?: AbortSignal,
-): Promise<DiscoveryScanResponse> {
+): Promise<DiscoveryScan> {
   return readScan(
-    await fetch(`${API_BASE_URL}/discovery-scans?reporting_detail=on_selection`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reporting_days: days }),
-      signal,
-    }),
+    await fetch(
+      `${API_BASE_URL}/discovery-scans?reporting_detail=on_selection`,
+      jsonRequest({ reporting_days: days }, { signal }),
+    ),
   );
 }
 
 export async function fetchDiscoveryScan(
   id: string,
   signal?: AbortSignal,
-): Promise<DiscoveryScanResponse> {
+): Promise<DiscoveryScan> {
   return readScan(
     await fetch(
       `${API_BASE_URL}/discovery-scans/${encodeURIComponent(id)}?reporting_detail=on_selection`,
@@ -36,7 +48,7 @@ export async function fetchDiscoveryScan(
 export async function reprocessDiscoveryScan(
   id: string,
   signal?: AbortSignal,
-): Promise<DiscoveryScanResponse> {
+): Promise<DiscoveryScan> {
   return readScan(
     await fetch(
       `${API_BASE_URL}/discovery-scans/${encodeURIComponent(id)}/reprocess?reporting_detail=on_selection`,
@@ -51,7 +63,7 @@ export async function reprocessDiscoveryScan(
 export async function continueDiscoveryScan(
   id: string,
   signal?: AbortSignal,
-): Promise<DiscoveryScanResponse> {
+): Promise<DiscoveryScan> {
   return readScan(
     await fetch(
       `${API_BASE_URL}/discovery-scans/${encodeURIComponent(id)}/continue?reporting_detail=on_selection`,
@@ -63,24 +75,24 @@ export async function continueDiscoveryScan(
   );
 }
 
-async function readScan(response: Response): Promise<DiscoveryScanResponse> {
-  const body = await readJsonResponse<unknown>(response);
-  if (!matchesApiSchema('DiscoveryScanResponse', body))
-    throw new Error('Discovery returned an invalid scan response.');
-  const run = body as DiscoveryScanResponse;
+async function readScan(response: Response): Promise<DiscoveryScan> {
+  const body = await readApiResponse(
+    response,
+    'DiscoveryScanResponse',
+    'Discovery returned an invalid scan response.',
+  );
+  const { interval_start, interval_end, reporting_days, snapshot } = body;
+  const period = { reporting_days };
   if (
-    Date.parse(run.interval_end) - Date.parse(run.interval_start) !==
-    run.reporting_days * 86_400_000
+    !matchesApiSchema('DiscoveryScanRequest', period) ||
+    Date.parse(interval_end) - Date.parse(interval_start) !==
+      reporting_days * 86_400_000
   ) {
     throw new Error('Discovery returned an invalid reporting interval.');
   }
   return {
-    ...run,
-    snapshot: {
-      ...run.snapshot,
-      incidents: run.snapshot.incidents ?? [],
-      coverage: run.snapshot.coverage ?? [],
-      warnings: run.snapshot.warnings ?? [],
-    },
+    ...body,
+    reporting_days: period.reporting_days,
+    snapshot: toActiveIncidentsSnapshot(snapshot),
   };
 }

@@ -1,29 +1,30 @@
 """FastAPI routes for the MVP."""
 
-from typing import Annotated, Literal, cast
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel
 
 from disaster_monitor.application.ports.event_media import MediaAssetStore
 from disaster_monitor.application.ports.satellite_imagery import (
+    SatelliteImageryInputError,
     SatelliteProductAvailability,
     SatelliteTileRequest,
 )
 from disaster_monitor.application.satellite_imagery import (
-    SatelliteImageryInputError,
     SatelliteImageryService,
     SatelliteImageryUnavailableError,
     SatelliteImageryUpstreamError,
 )
-from disaster_monitor.application.source_catalog import SourceCatalogService
-from disaster_monitor.application.weather_alerts import WeatherAlertsService
+from disaster_monitor.application.sources.catalog_projection import SourceCatalogService
+from disaster_monitor.application.warnings.service import WeatherAlertsService
+from disaster_monitor.presentation.http.common_response_serialization import (
+    project_response,
+)
 from disaster_monitor.presentation.http.schemas import (
     SatelliteImageryCatalogResponse,
     SatelliteImageryProductResponse,
-    SourceCatalogItemResponse,
     SourceCatalogResponse,
-    SourceOperationalStateResponse,
     WeatherAlertCoordinateResponse,
     WeatherAlertCoverageResponse,
     WeatherAlertGeometryResponse,
@@ -56,7 +57,6 @@ def get_media_asset_store(request: Request) -> MediaAssetStore:
 
 @router.get(
     "/satellite-imagery",
-    response_model=SatelliteImageryCatalogResponse,
     tags=["satellite-imagery"],
 )
 async def satellite_imagery_catalog(
@@ -65,20 +65,8 @@ async def satellite_imagery_catalog(
     """Return product capabilities and configuration availability without secrets."""
     return SatelliteImageryCatalogResponse(
         products=[
-            SatelliteImageryProductResponse(
-                source_id=product.source_id,
-                display_name=product.display_name,
-                provider_id=product.provider_id,
-                provider_name=product.provider_name,
-                temporal_mode=product.temporal_mode,
-                temporal_step_minutes=product.temporal_step_minutes,
-                attribution=product.attribution,
-                maximum_useful_zoom=product.maximum_useful_zoom,
-                access_mode=product.access_mode,
-                available=product.available,
-                rights_id=product.rights_id,
-                access_model=product.access_model,
-                license_name=product.license_name,
+            SatelliteImageryProductResponse.model_validate(
+                product, from_attributes=True
             )
             for product in service.catalog()
         ]
@@ -91,7 +79,6 @@ class SatelliteAvailabilityResponse(BaseModel):
 
 @router.get(
     "/satellite-imagery/availability",
-    response_model=SatelliteAvailabilityResponse,
     tags=["satellite-imagery"],
 )
 async def satellite_availability(
@@ -102,7 +89,6 @@ async def satellite_availability(
 
 @router.get(
     "/sources",
-    response_model=SourceCatalogResponse,
     tags=["sources"],
 )
 async def source_catalog(
@@ -110,50 +96,11 @@ async def source_catalog(
 ) -> SourceCatalogResponse:
     """Return maintained source metadata plus separately labelled runtime state."""
     snapshot = service.read()
-    return SourceCatalogResponse(
-        catalog_version=snapshot.catalog_version,
-        sources=[
-            SourceCatalogItemResponse(
-                source_id=item.source_id,
-                provider=item.provider,
-                publisher=item.publisher,
-                authority=item.authority,
-                information_roles=list(item.information_roles),
-                supported_disasters=list(item.supported_disasters),
-                geographic_scopes=list(item.geographic_scopes),
-                country_codes=(
-                    list(item.country_codes) if item.country_codes is not None else None
-                ),
-                coverage_description=item.coverage_description,
-                documentation_path=item.documentation_path,
-                freshness_semantics=item.freshness_semantics,
-                stale_threshold_seconds=item.stale_threshold_seconds,
-                attribution=item.attribution,
-                limitations=list(item.limitations),
-                operational_state=SourceOperationalStateResponse(
-                    registered=item.operational_state.registered,
-                    configured=item.operational_state.configured,
-                    availability=item.operational_state.availability,
-                    availability_detail=item.operational_state.availability_detail,
-                    provider_tier=item.operational_state.provider_tier,
-                    execution_roles=list(item.operational_state.execution_roles),
-                ),
-                rights_id=item.rights_id,
-                access_model=cast(
-                    Literal["public", "free_account", "self_hosted", "paid"] | None,
-                    item.access_model,
-                ),
-                license_name=item.license_name,
-                rights_reviewed_at=item.rights_reviewed_at,
-            )
-            for item in snapshot.sources
-        ],
-    )
+    return SourceCatalogResponse.model_validate(snapshot, from_attributes=True)
 
 
 @router.get(
     "/weather-alerts",
-    response_model=WeatherAlertsSnapshotResponse,
     tags=["weather-alerts"],
 )
 async def weather_alerts(
@@ -164,21 +111,12 @@ async def weather_alerts(
     return WeatherAlertsSnapshotResponse(
         retrieved_at=snapshot.retrieved_at,
         alerts=[
-            WeatherAlertResponse(
-                provider_alert_id=alert.provider_alert_id,
-                source_id=alert.source_id,
-                publisher=alert.publisher,
-                sender=alert.sender,
-                event=alert.event,
-                headline=alert.headline,
+            project_response(
+                WeatherAlertResponse,
+                alert,
                 severity=alert.severity.value,
                 urgency=alert.urgency.value,
                 certainty=alert.certainty.value,
-                sent=alert.sent,
-                effective=alert.effective,
-                onset=alert.onset,
-                expires=alert.expires,
-                affected_area=alert.affected_area,
                 geometry=(
                     WeatherAlertGeometryResponse(
                         rings=[
@@ -195,38 +133,15 @@ async def weather_alerts(
                     if alert.geometry is not None
                     else None
                 ),
-                canonical_url=alert.canonical_url,
-                retrieved_at=alert.retrieved_at,
-                attribution=alert.attribution,
-                limitations=list(alert.limitations),
-                status=alert.status,
-                message_type=alert.message_type,
-                scope=alert.scope,
                 lifecycle_state=alert.lifecycle_state.value,
-                languages=list(alert.languages),
-                event_codes=[list(item) for item in alert.event_codes],
-                superseded_identifiers=list(alert.superseded_identifiers),
-                profile=alert.profile,
-                signature_present=alert.signature_present,
-                signature_verified=alert.signature_verified,
             )
             for alert in snapshot.alerts
         ],
-        coverage=WeatherAlertCoverageResponse(
-            source_id=snapshot.coverage.source_id,
-            publisher=snapshot.coverage.publisher,
-            state=snapshot.coverage.state.value,
-            detail=snapshot.coverage.detail,
-            geographic_scope=snapshot.coverage.geographic_scope,
-            limitations=list(snapshot.coverage.limitations),
+        coverage=WeatherAlertCoverageResponse.model_validate(
+            snapshot.coverage, from_attributes=True
         ),
         warnings=[
-            WeatherAlertWarningResponse(
-                reason_code=warning.reason_code,
-                detail=warning.detail,
-                retryable=warning.retryable,
-                partial=warning.partial,
-            )
+            WeatherAlertWarningResponse.model_validate(warning, from_attributes=True)
             for warning in snapshot.warnings
         ],
     )

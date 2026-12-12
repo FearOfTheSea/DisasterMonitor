@@ -6,22 +6,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from disaster_monitor.application.ground_imagery.resolve_region import RegionResolution
-from disaster_monitor.application.ground_imagery.select_observations import (
-    SelectionResult,
-)
-from disaster_monitor.application.ground_imagery.temporal_policy import (
-    ImpactOnset,
-    TemporalPlan,
-)
 from disaster_monitor.application.ports.ground_imagery.rendering import ImageryGrid
 from disaster_monitor.domain.disaster import Disaster
 from disaster_monitor.domain.imagery.observations import (
+    ImpactOnset,
     Observation,
     Sensor,
     TemporalRole,
 )
-from disaster_monitor.domain.imagery.regions import MultiPolygon
+from disaster_monitor.domain.imagery.regions import (
+    ImageryRegionVersion,
+    MultiPolygon,
+    RegionEvidence,
+)
 
 
 class GroundImageryRequestState(StrEnum):
@@ -36,6 +33,206 @@ class GroundImageryRequestState(StrEnum):
     NEEDS_REGION = "needs_region"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class RegionResolutionState(StrEnum):
+    """Outcome of selecting a geographic subject for imagery."""
+
+    RESOLVED = "resolved"
+    AMBIGUOUS = "ambiguous"
+    NEEDS_REGION = "needs_region"
+
+
+@dataclass(frozen=True, slots=True)
+class RegionResolution:
+    """Region result plus selectable alternatives and honest diagnostics."""
+
+    state: RegionResolutionState
+    region: ImageryRegionVersion | None
+    alternatives: tuple[RegionEvidence, ...] = ()
+    warnings: tuple[str, ...] = ()
+    reason_code: str | None = None
+
+
+class AgeClass(StrEnum):
+    """Operator-facing freshness class, always accompanied by exact age."""
+
+    RECENT = "recent"
+    AGING = "aging"
+    OLDER_CONTEXT = "older_context"
+    HISTORICAL = "historical"
+
+
+@dataclass(frozen=True, slots=True)
+class RoleWindow:
+    """Initial and bounded expansion window for one sensor role."""
+
+    role: TemporalRole
+    sensor: Sensor
+    start: datetime
+    end: datetime
+    expanded_start: datetime
+    expanded_end: datetime
+
+    def __post_init__(self) -> None:
+        timestamps = (
+            self.start,
+            self.end,
+            self.expanded_start,
+            self.expanded_end,
+        )
+        if any(
+            value.tzinfo is None or value.utcoffset() is None for value in timestamps
+        ):
+            raise ValueError("Imagery role windows must use timezone-aware timestamps.")
+        if self.expanded_start > self.start or self.expanded_end < self.end:
+            raise ValueError(
+                "An expanded imagery window must contain its initial window."
+            )
+
+    @property
+    def is_empty(self) -> bool:
+        return self.end < self.start
+
+
+@dataclass(frozen=True, slots=True)
+class TemporalPlan:
+    """Immutable temporal plan bound to a reference time and policy version."""
+
+    reference_time: datetime
+    onset: ImpactOnset | None
+    impact_end: datetime | None
+    policy_version: str
+    windows: tuple[RoleWindow, ...]
+    recovery_anchor: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            self.reference_time.tzinfo is None
+            or self.reference_time.utcoffset() is None
+        ):
+            raise ValueError("The imagery reference time must be timezone-aware.")
+        if self.impact_end is not None and (
+            self.impact_end.tzinfo is None or self.impact_end.utcoffset() is None
+        ):
+            raise ValueError("The imagery impact end must be timezone-aware.")
+        if not self.policy_version.strip():
+            raise ValueError("A temporal plan requires a policy version.")
+
+    def window_for(
+        self,
+        role: TemporalRole,
+        *,
+        sensor: Sensor | None = None,
+        expanded: bool = False,
+    ) -> RoleWindow:
+        matches = [
+            window
+            for window in self.windows
+            if window.role is role and (sensor is None or window.sensor is sensor)
+        ]
+        if not matches:
+            raise KeyError(f"No temporal window exists for {role.value}.")
+        window = matches[0]
+        if not expanded:
+            return window
+        return RoleWindow(
+            role=window.role,
+            sensor=window.sensor,
+            start=window.expanded_start,
+            end=window.expanded_end,
+            expanded_start=window.expanded_start,
+            expanded_end=window.expanded_end,
+        )
+
+    def label_for(self, role: TemporalRole) -> str:
+        if self.onset is None and role in {
+            TemporalRole.LATEST_USEFUL,
+            TemporalRole.EARLIER_REFERENCE,
+        }:
+            return (
+                "Latest observation"
+                if role is TemporalRole.LATEST_USEFUL
+                else "Earlier observation"
+            )
+        return {
+            TemporalRole.PRE_EVENT_REFERENCE: "Before event",
+            TemporalRole.FIRST_USEFUL_AFTER_ONSET: "First observation after impact",
+            TemporalRole.LATEST_USEFUL: "Latest useful observation",
+            TemporalRole.EARLIER_REFERENCE: "Earlier observation",
+            TemporalRole.RECOVERY_CHECKPOINT: "Recovery checkpoint",
+        }[role]
+
+
+class SelectionReason(StrEnum):
+    """Stable reason codes for selection and availability gaps."""
+
+    SELECTED = "selected"
+    OPERATOR_SELECTED = "operator_selected"
+    NO_ACQUISITION = "no_acquisition"
+    NO_RECENT_OBSERVATION = "no_recent_observation"
+    OBSCURED = "obscured"
+    PARTIAL_COVERAGE = "partial_coverage"
+    CATALOG_SCAN_TRUNCATED = "catalog_scan_truncated"
+    QUALITY_SEARCH_INCOMPLETE = "quality_search_incomplete"
+    QUALITY_UNASSESSED = "quality_unassessed"
+    NOT_RENDERABLE_YET = "not_renderable_yet"
+    NO_COMPARABLE_BASELINE = "no_comparable_baseline"
+    ONSET_UNKNOWN = "onset_unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class GroundImagerySelection:
+    """One role outcome, including an explicit missing/limited reason."""
+
+    role: TemporalRole
+    observation: Observation | None
+    reason: SelectionReason
+    explanation: str
+    age_class: AgeClass | None = None
+    alternatives: tuple[Observation, ...] = ()
+
+    @property
+    def has_observation(self) -> bool:
+        return self.observation is not None
+
+
+@dataclass(frozen=True, slots=True)
+class SensorSelection:
+    """All selected roles for one sensor, independent of the other sensor."""
+
+    sensor: Sensor
+    selections: tuple[GroundImagerySelection, ...]
+
+    def for_role(self, role: TemporalRole | str) -> GroundImagerySelection:
+        role_value = TemporalRole(role)
+        for selection in self.selections:
+            if selection.role is role_value:
+                return selection
+        raise KeyError(role_value.value)
+
+    @property
+    def has_observation(self) -> bool:
+        return any(item.has_observation for item in self.selections)
+
+    @property
+    def partial_failure_reason(self) -> SelectionReason | None:
+        reasons = [item.reason for item in self.selections if not item.has_observation]
+        return reasons[0] if reasons else None
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionResult:
+    """Independent S1/S2 outcomes bound to one temporal plan."""
+
+    plan: TemporalPlan
+    sensors: tuple[SensorSelection, ...]
+
+    def for_sensor(self, sensor: Sensor) -> SensorSelection:
+        for selection in self.sensors:
+            if selection.sensor is sensor:
+                return selection
+        raise KeyError(sensor.value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,12 +383,6 @@ class GroundImageryRequest:
         if sensor is None:
             return self.candidates
         return tuple(item for item in self.candidates if item.sensor is sensor)
-
-    def sensor_search(self, sensor: Sensor) -> SensorSearchStatus:
-        for status in self.search_status:
-            if status.sensor is sensor:
-                return status
-        raise KeyError(sensor.value)
 
     def selected_observation(
         self, sensor: Sensor, role: TemporalRole

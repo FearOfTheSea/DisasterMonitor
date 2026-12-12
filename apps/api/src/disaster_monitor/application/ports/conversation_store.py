@@ -1,11 +1,12 @@
 """Application port for durable assistant transcript storage."""
 
+from datetime import datetime
 from typing import Protocol
 
 from disaster_monitor.domain.conversation import (
     Conversation,
-    ConversationMessage,
     ConversationSummary,
+    ConversationTurn,
 )
 
 
@@ -16,8 +17,8 @@ class ConversationReader(Protocol):
 
 
 class ConversationStore(ConversationReader, Protocol):
-    async def create(self, conversation: Conversation) -> None: ...
-
-    async def append(self, message: ConversationMessage) -> None: ...
-
-    async def delete(self, conversation_id: str) -> bool: ...
+    async def save_turn(
+        self, turn: ConversationTurn, *, expected_updated_at: datetime | None
+    ) -> None:
+        """Commit both messages. A missing expected revision creates the transcript."""
+        ...

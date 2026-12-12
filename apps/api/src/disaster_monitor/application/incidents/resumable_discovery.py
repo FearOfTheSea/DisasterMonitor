@@ -37,6 +37,10 @@ from disaster_monitor.domain.discovery import (
 )
 
 logger = logging.getLogger(__name__)
+_PUBLISHER_WORKERS = 4
+_COLLECTION_INTERRUPTED = (
+    "Collection paused after an internal error. Remaining work can be retried."
+)
 
 
 class ResumableDiscovery:
@@ -66,7 +70,6 @@ class ResumableDiscovery:
         self._projection_lock = asyncio.Lock()
         self._lifecycle_lock = asyncio.Lock()
         self._dirty = asyncio.Event()
-        self._capacity_reached = asyncio.Event()
 
     async def start(self, days: int = 7) -> DiscoveryRun:
         now = self._clock()
@@ -130,40 +133,9 @@ class ResumableDiscovery:
                 return
 
     async def _pump(self) -> None:
-        began = monotonic()
         finishing_ids: tuple[str, ...] = ()
-        self._capacity_reached.clear()
-        projector = asyncio.create_task(self._project_periodically())
         try:
-            while monotonic() - began < self._pass_seconds:
-                searches_done = asyncio.Event()
-                retrievals = [
-                    asyncio.create_task(self._article_worker(searches_done, str(i)))
-                    for i in range(2)
-                ]
-                searches = [
-                    asyncio.create_task(self._search_worker(p.source_id))
-                    for p in self._providers
-                ]
-                try:
-                    await asyncio.gather(*searches)
-                    searches_done.set()
-                    await asyncio.gather(*retrievals)
-                finally:
-                    searches_done.set()
-                    for task in (*searches, *retrievals):
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(*searches, *retrievals, return_exceptions=True)
-                if self._capacity_reached.is_set():
-                    raise DiscoveryCapacityError()
-                retry = await self._journal.next_retry(now=self._clock())
-                if retry is None:
-                    break
-                wait = max(0, (retry - self._clock()).total_seconds())
-                if monotonic() - began + wait >= self._pass_seconds:
-                    break
-                await asyncio.sleep(min(max(wait, 0.05), 1))
+            await self._collect_with_projection()
             async with self._lifecycle_lock:
                 ids = await self._journal.active_scans()
                 finishing_ids = ids
@@ -174,8 +146,6 @@ class ResumableDiscovery:
                 # request must start another pump after this one's cleanup.
                 self._restart_requested = False
         except DiscoveryCapacityError:
-            projector.cancel()
-            await asyncio.gather(projector, return_exceptions=True)
             async with self._lifecycle_lock:
                 self._restart_requested = False
                 await self._journal.suspend_at_capacity(
@@ -187,8 +157,6 @@ class ResumableDiscovery:
             raise
         except Exception:
             logger.exception("Durable discovery worker failed; journal retained")
-            projector.cancel()
-            await asyncio.gather(projector, return_exceptions=True)
             # A stopped worker must not leave a live pass and disable Continue.
             # Finish only the pass: work, leases, attempts and cooldowns survive.
             try:
@@ -197,21 +165,76 @@ class ResumableDiscovery:
                     ids = await self._journal.active_scans()
                     await self._journal.finish_pass(now=self._clock())
                     for scan_id in ids:
-                        await self._project(scan_id)
+                        await self._project(scan_id, interrupted=True)
             except Exception:
                 logger.exception("Failed to persist paused discovery state")
             raise
-        finally:
-            projector.cancel()
-            await asyncio.gather(projector, return_exceptions=True)
 
-    async def _search_worker(self, worker: str) -> None:
-        while not self._capacity_reached.is_set():
+    async def _collect_with_projection(self) -> None:
+        collecting = asyncio.create_task(self._collect_pass())
+        projector = asyncio.create_task(self._project_periodically())
+        try:
+            done, _ = await asyncio.wait(
+                (collecting, projector), return_when=asyncio.FIRST_COMPLETED
+            )
+            if projector in done:
+                await projector
+            await collecting
+        finally:
+            collecting.cancel()
+            projector.cancel()
+            await asyncio.gather(collecting, projector, return_exceptions=True)
+
+    async def _collect_pass(self) -> None:
+        deadline = monotonic() + self._pass_seconds
+        while monotonic() < deadline:
+            await self._collect_batch(deadline)
+            retry = await self._journal.next_retry(now=self._clock())
+            if retry is None:
+                break
+            wait = max(0, (retry - self._clock()).total_seconds())
+            if monotonic() + wait >= deadline:
+                break
+            await asyncio.sleep(min(max(wait, 0.05), 1))
+
+    async def _collect_batch(self, deadline: float) -> None:
+        searches_done = asyncio.Event()
+        retrievals = [
+            asyncio.create_task(self._article_worker(searches_done, str(index)))
+            for index in range(_PUBLISHER_WORKERS)
+        ]
+        searches = [
+            asyncio.create_task(self._search_worker(provider.source_id, deadline))
+            for provider in self._providers
+        ]
+        search_group = asyncio.gather(*searches)
+        search_group.add_done_callback(lambda _: searches_done.set())
+        try:
+            await asyncio.gather(search_group, *retrievals)
+        finally:
+            for task in (*searches, *retrievals):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*searches, *retrievals, return_exceptions=True)
+
+    async def _search_worker(self, worker: str, deadline: float) -> None:
+        while monotonic() < deadline:
             work = await self._journal.claim(
                 "search", "search:" + worker, now=self._clock(), provider=worker
             )
             if work is None:
-                return
+                retry = await self._journal.next_retry(
+                    now=self._clock(), search_provider=worker
+                )
+                if retry is None:
+                    return
+                delay = max(0.05, (retry - self._clock()).total_seconds())
+                if monotonic() + delay >= deadline:
+                    return
+                # A provider with an expiring cooldown can resume while a
+                # different provider still has an in-flight page.
+                await asyncio.sleep(min(delay, 1))
+                continue
             try:
                 if work.partition is None or work.provider not in self._by_provider:
                     raise CollectionProviderError(
@@ -219,7 +242,6 @@ class ResumableDiscovery:
                         "Configured discovery provider is unavailable.",
                     )
                 page = await self._by_provider[work.provider].fetch_page(work.partition)
-                await self._journal.commit_page(work, page, now=self._clock())
             except DiscoveryCapacityError:
                 raise
             except CollectionProviderError as error:
@@ -231,6 +253,8 @@ class ResumableDiscovery:
                         "transport_failed", "News service attempt failed."
                     ),
                 )
+            else:
+                await self._journal.commit_page(work, page, now=self._clock())
             self._dirty.set()
 
     async def _record_error(
@@ -262,7 +286,7 @@ class ResumableDiscovery:
         )
 
     async def _article_worker(self, searches_done: asyncio.Event, worker: str) -> None:
-        while not self._capacity_reached.is_set():
+        while True:
             work = await self._journal.claim(
                 "retrieve", "article:" + worker, now=self._clock()
             )
@@ -271,19 +295,10 @@ class ResumableDiscovery:
                     return
                 await asyncio.sleep(0.05)
                 continue
+            assert work.lead is not None
             try:
-                assert work.lead is not None
                 async with asyncio.timeout(self._article_timeout):
                     article = await self._reader.retrieve(work.lead)
-                now = self._clock()
-                await self._journal.commit_article(
-                    work,
-                    article,
-                    now=now,
-                    alternates=plan_alternate_reports(
-                        work, self._providers, observed_at=now, article=article
-                    ),
-                )
             except DiscoveryCapacityError:
                 raise
             except Exception as error:
@@ -296,15 +311,29 @@ class ResumableDiscovery:
                     continue
                 # A bounded outcome retains the lead and actual provider attribution.
                 # Do not retain exception messages that may contain sensitive URLs.
+                now = self._clock()
                 await self._journal.fail(
                     work,
                     outcome="article_unavailable",
                     detail=error.detail
                     if isinstance(error, CollectionProviderError)
                     else f"Publisher article unavailable ({type(error).__name__}).",
-                    now=self._clock(),
+                    now=now,
                     alternates=plan_alternate_reports(
-                        work, self._providers, observed_at=self._clock()
+                        work,
+                        self._providers,
+                        observed_at=now,
+                        publisher_unavailable=True,
+                    ),
+                )
+            else:
+                now = self._clock()
+                await self._journal.commit_article(
+                    work,
+                    article,
+                    now=now,
+                    alternates=plan_alternate_reports(
+                        work, self._providers, observed_at=now, article=article
                     ),
                 )
             self._dirty.set()
@@ -313,15 +342,11 @@ class ResumableDiscovery:
         while True:
             await self._dirty.wait()
             self._dirty.clear()
-            try:
-                for scan_id in await self._journal.active_scans():
-                    await self._project(scan_id)
-            except DiscoveryCapacityError:
-                self._capacity_reached.set()
-                return
+            for scan_id in await self._journal.active_scans():
+                await self._project(scan_id)
             await asyncio.sleep(1)
 
-    async def _project(self, scan_id: str) -> None:
+    async def _project(self, scan_id: str, *, interrupted: bool = False) -> None:
         async with self._projection_lock:
             snapshot = await self._journal.snapshot(scan_id, now=self._clock())
             run = snapshot.run
@@ -344,6 +369,8 @@ class ResumableDiscovery:
                 else "incomplete"
             )
             notices = progress.notices
+            if interrupted and progress.can_continue:
+                notices = (*notices, _COLLECTION_INTERRUPTED)
             if progress.searches_pending or progress.articles_pending:
                 notices = (
                     *notices,

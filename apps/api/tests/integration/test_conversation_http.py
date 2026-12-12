@@ -1,4 +1,6 @@
+import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import pytest
@@ -63,6 +65,17 @@ from disaster_monitor.presentation.http.routes import get_conversation_turn
 NOW = datetime(2026, 8, 21, 10, tzinfo=UTC)
 
 
+@pytest.fixture
+def local_settings(tmp_path: Path) -> Settings:
+    return Settings(
+        _env_file=None,
+        operational_database_url=None,
+        operational_blob_root=tmp_path / "blobs",
+        discovery_collection_path=tmp_path / "collection.sqlite",
+        discovery_scan_store_path=tmp_path / "scans",
+    )
+
+
 def _investigation_case() -> InvestigationCaseArtifact:
     country = StaticCountryCatalog().get_by_alpha3("JPN")
     assert country is not None
@@ -117,9 +130,9 @@ def _investigation_case() -> InvestigationCaseArtifact:
 
 
 @pytest.mark.asyncio
-async def test_assistant_http_exposes_and_persists_a_bounded_investigation_case() -> (
-    None
-):
+async def test_assistant_http_exposes_and_persists_a_bounded_investigation_case(
+    local_settings: Settings,
+) -> None:
     repository = InMemoryConversationRepository()
 
     class Assistant:
@@ -134,10 +147,11 @@ async def test_assistant_http_exposes_and_persists_a_bounded_investigation_case(
             )
 
     app = create_app(
+        settings=local_settings,
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
             conversation_repository=repository,
-        )
+        ),
     )
     app.dependency_overrides[get_conversation_turn] = lambda: RunConversationTurn(
         Assistant(), repository
@@ -167,7 +181,9 @@ async def test_assistant_http_exposes_and_persists_a_bounded_investigation_case(
 
 
 @pytest.mark.asyncio
-async def test_assistant_http_exposes_and_persists_typed_operator_actions() -> None:
+async def test_assistant_http_exposes_and_persists_typed_operator_actions(
+    local_settings: Settings,
+) -> None:
     repository = InMemoryConversationRepository()
 
     class Assistant:
@@ -201,6 +217,7 @@ async def test_assistant_http_exposes_and_persists_typed_operator_actions() -> N
             )
 
     app = create_app(
+        settings=local_settings,
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
             conversation_repository=repository,
@@ -251,7 +268,9 @@ async def test_assistant_http_exposes_and_persists_typed_operator_actions() -> N
 
 
 @pytest.mark.asyncio
-async def test_conversation_turn_persists_typed_memory_and_deletion_hides_it() -> None:
+async def test_conversation_turn_persists_typed_memory_and_deletion_hides_it(
+    local_settings: Settings,
+) -> None:
     conversations = InMemoryConversationRepository()
     memories = InMemoryMemoryRepository()
 
@@ -279,10 +298,8 @@ async def test_conversation_turn_persists_typed_memory_and_deletion_hides_it() -
             )
 
     app = create_app(
-        settings=Settings(
-            _env_file=None,
-            long_term_memory_enabled=True,
-            event_media_enabled=False,
+        settings=local_settings.model_copy(
+            update={"long_term_memory_enabled": True, "event_media_enabled": False},
         ),
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
@@ -319,9 +336,12 @@ async def test_conversation_turn_persists_typed_memory_and_deletion_hides_it() -
 
 
 @pytest.mark.asyncio
-async def test_conversation_http_lifecycle_and_assistant_persistence() -> None:
+async def test_conversation_http_lifecycle_and_assistant_persistence(
+    local_settings: Settings,
+) -> None:
     model = FakeLanguageModel(response_text="A persisted answer.")
     app = create_app(
+        settings=local_settings,
         overrides=AppDependencyOverrides(
             model=model,
             conversation_repository=InMemoryConversationRepository(),
@@ -372,8 +392,69 @@ async def test_conversation_http_lifecycle_and_assistant_persistence() -> None:
 
 
 @pytest.mark.asyncio
-async def test_conversation_http_rejects_unknown_and_deletes_cascade() -> None:
+async def test_overlapping_turn_returns_conflict_for_superseded_context(
+    local_settings: Settings,
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class Assistant:
+        async def execute(self, question, *, conversation_id, **_):
+            if question == "Slow follow-up":
+                started.set()
+                await release.wait()
+            return AssistantAnswer(
+                message=f"Answer to {question}",
+                conversation_id=conversation_id,
+                model="fixture",
+            )
+
+    repository = InMemoryConversationRepository()
     app = create_app(
+        settings=local_settings,
+        overrides=AppDependencyOverrides(conversation_repository=repository),
+    )
+    use_case = RunConversationTurn(Assistant(), repository, clock=lambda: NOW)
+    app.dependency_overrides[get_conversation_turn] = lambda: use_case
+    first = await use_case.execute("First")
+    conversation_id = first.conversation_id
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        slow = asyncio.create_task(
+            client.post(
+                "/api/v1/assistant",
+                json={"question": "Slow follow-up", "conversation_id": conversation_id},
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            fast = await client.post(
+                "/api/v1/assistant",
+                json={"question": "Fast follow-up", "conversation_id": conversation_id},
+            )
+        finally:
+            release.set()
+            superseded = await slow
+        loaded = await client.get(f"/api/v1/conversations/{conversation_id}")
+
+    assert fast.status_code == 200
+    assert superseded.status_code == 409
+    assert [item["content"] for item in loaded.json()["messages"]] == [
+        "First",
+        "Answer to First",
+        "Fast follow-up",
+        "Answer to Fast follow-up",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_conversation_http_rejects_unknown_and_deletes_cascade(
+    local_settings: Settings,
+) -> None:
+    app = create_app(
+        settings=local_settings,
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
             conversation_repository=InMemoryConversationRepository(),
@@ -400,9 +481,9 @@ async def test_conversation_http_rejects_unknown_and_deletes_cascade() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reloaded_conversation_reconstructs_media_report_and_legacy_text() -> (
-    None
-):
+async def test_reloaded_conversation_reconstructs_media_report_and_legacy_text(
+    local_settings: Settings,
+) -> None:
     repository = InMemoryConversationRepository()
     media_id = "media:" + "a" * 64 + ":png"
     media_bytes = b"persisted-image"
@@ -464,6 +545,7 @@ async def test_reloaded_conversation_reconstructs_media_report_and_legacy_text()
             return None
 
     app = create_app(
+        settings=local_settings,
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
             conversation_repository=repository,

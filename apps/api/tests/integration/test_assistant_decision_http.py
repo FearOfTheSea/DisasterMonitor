@@ -29,7 +29,7 @@ async def test_fatality_request_is_focused_and_missing_is_not_zero() -> None:
     app = create_app(
         overrides=AppDependencyOverrides(
             model=model,
-            current_disaster_report=build_current_service(
+            investigation=build_current_service(
                 fact_category="fatalities",
                 fact_label="Fatalities",
                 fact_value="2",
@@ -73,7 +73,7 @@ async def test_decision_support_request_returns_advisory_evidence_bounded_option
     app = create_app(
         overrides=AppDependencyOverrides(
             model=model,
-            current_disaster_report=build_current_service(),
+            investigation=build_current_service(),
         )
     )
     async with httpx.AsyncClient(
@@ -185,7 +185,7 @@ async def test_decision_support_api_preserves_uncertain_source_status(
     app = create_app(
         overrides=AppDependencyOverrides(
             model=model,
-            current_disaster_report=build_current_service(
+            investigation=build_current_service(
                 fact_category="injuries",
                 fact_label="Injuries",
                 fact_value="12",
@@ -235,7 +235,7 @@ async def test_image_request_runs_supported_text_path_and_reports_capability_gap
     app = create_app(
         overrides=AppDependencyOverrides(
             model=model,
-            current_disaster_report=build_current_service(),
+            investigation=build_current_service(),
         )
     )
     async with httpx.AsyncClient(
@@ -286,7 +286,7 @@ async def test_invalid_agent_model_output_uses_default_plan_not_general_model() 
         overrides=AppDependencyOverrides(
             model=general,
             agent_model=agent_model,
-            current_disaster_report=build_current_service(),
+            investigation=build_current_service(),
         ),
     )
     async with httpx.AsyncClient(
@@ -355,7 +355,7 @@ async def test_operator_image_crosses_real_http_boundary_into_typed_cop() -> Non
     app = create_app(
         overrides=AppDependencyOverrides(
             model=model,
-            current_disaster_report=build_current_service(),
+            investigation=build_current_service(),
             visual_analyzer=visual,
         ),
     )
@@ -425,7 +425,7 @@ async def test_invalid_inline_image_encoding_is_rejected_before_investigation() 
     app = create_app(
         overrides=AppDependencyOverrides(
             model=model,
-            current_disaster_report=build_current_service(),
+            investigation=build_current_service(),
         )
     )
     async with httpx.AsyncClient(

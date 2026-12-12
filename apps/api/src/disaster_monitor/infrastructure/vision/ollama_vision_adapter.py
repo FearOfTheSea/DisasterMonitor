@@ -16,11 +16,12 @@ from disaster_monitor.application.prompts.visual_analysis import (
     VISUAL_ANALYSIS_SYSTEM_PROMPT,
     visual_analysis_prompt,
 )
-from disaster_monitor.domain.errors import ModelResponseError, ModelRuntimeError
+from disaster_monitor.domain.errors import ModelResponseError
 from disaster_monitor.domain.multimodal import (
     DamageLevel,
     VisualAnalysisConfiguration,
 )
+from disaster_monitor.infrastructure.chat_transport import OLLAMA, ChatAdapter
 
 ADAPTER_VERSION = "ollama-vision-adapter-v2"
 ANALYSIS_VERSION = "bounded-damage-vqa-v1"
@@ -67,8 +68,10 @@ _OUTPUT_SCHEMA: dict[str, Any] = {
 }
 
 
-class OllamaVisionAdapter:
+class OllamaVisionAdapter(ChatAdapter):
     """Use one configured local VLM without exposing model choice to the agent."""
+
+    _protocol = OLLAMA
 
     def __init__(
         self,
@@ -80,94 +83,60 @@ class OllamaVisionAdapter:
         client: httpx.AsyncClient | None = None,
         adapter_version: str = ADAPTER_VERSION,
     ) -> None:
-        self._model_name = model_name
-        self._base_url = base_url.rstrip("/")
-        self._max_tokens = max_tokens
+        super().__init__(model_name, base_url, timeout_seconds, max_tokens, client)
         self._adapter_version = adapter_version
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
         self._model_digest: str | None = None
 
     async def analyze(self, request: VisualAnalysisRequest) -> VisualModelPrediction:
         encoded = base64.b64encode(request.asset.content).decode("ascii")
-        try:
-            response = await self._client.post(
-                f"{self._base_url}/api/chat",
-                json={
-                    "model": self._model_name,
-                    "messages": [
-                        {"role": "system", "content": VISUAL_ANALYSIS_SYSTEM_PROMPT},
-                        {
-                            "role": "user",
-                            "content": visual_analysis_prompt(request.question),
-                            "images": [encoded],
-                        },
-                    ],
-                    "format": _OUTPUT_SCHEMA,
-                    "stream": False,
-                    "think": False,
-                    "options": {
-                        "num_predict": self._max_tokens,
-                        "temperature": TEMPERATURE,
-                        "seed": SEED,
+        payload = await self._chat(
+            {
+                "model": self._model_name,
+                "messages": [
+                    {"role": "system", "content": VISUAL_ANALYSIS_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": visual_analysis_prompt(request.question),
+                        "images": [encoded],
                     },
+                ],
+                "format": _OUTPUT_SCHEMA,
+                "stream": False,
+                "think": False,
+                "options": {
+                    "num_predict": self._max_tokens,
+                    "temperature": TEMPERATURE,
+                    "seed": SEED,
                 },
-            )
-            response.raise_for_status()
-        except httpx.HTTPError as error:
-            raise ModelRuntimeError(
-                "The configured local visual model is unavailable."
-            ) from error
-        payload = _payload(response)
+            },
+            unavailable="The configured local visual model is unavailable.",
+        )
         if payload.get("model") not in {None, self._model_name}:
             raise ModelResponseError("Ollama returned an unexpected visual model ID.")
-        message = payload.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        thinking = message.get("thinking") if isinstance(message, dict) else None
-        structured_content = (
-            content
-            if isinstance(content, str) and content.strip()
-            else thinking
-            if isinstance(thinking, str) and thinking.strip()
-            else None
-        )
-        if structured_content is None:
-            raise ModelResponseError("Ollama returned no visual JSON content.")
+        message = self._protocol.message(payload) or {}
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            content = message.get("thinking")
+        return self._predict_json(content)
+
+    def _predict_json(self, content: object) -> VisualModelPrediction:
+        provider = self._protocol.response_name
+        if not isinstance(content, str) or not content.strip():
+            raise ModelResponseError(f"{provider} returned no visual JSON content.")
         try:
-            item = json.loads(structured_content)
+            item = json.loads(content)
         except json.JSONDecodeError as error:
-            raise ModelResponseError("Ollama returned invalid visual JSON.") from error
+            raise ModelResponseError(
+                f"{provider} returned invalid visual JSON."
+            ) from error
         return self._prediction(item)
 
     async def check_readiness(self) -> VisualModelReadiness:
-        try:
-            response = await self._client.get(f"{self._base_url}/api/tags")
-            response.raise_for_status()
-            payload = _payload(response)
-        except (httpx.HTTPError, ModelResponseError):
-            return self._readiness(False, False)
-        models = payload.get("models")
-        match = (
-            next(
-                (
-                    item
-                    for item in models
-                    if isinstance(models, list)
-                    and isinstance(item, dict)
-                    and item.get("name") == self._model_name
-                ),
-                None,
-            )
-            if isinstance(models, list)
-            else None
-        )
-        digest = match.get("digest") if isinstance(match, dict) else None
-        self._model_digest = digest if isinstance(digest, str) else None
-        return self._readiness(True, match is not None)
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
+        available, model = await self._model_status()
+        if available and self._protocol is OLLAMA:
+            digest = model.get("digest") if model is not None else None
+            self._model_digest = digest if isinstance(digest, str) else None
+        return self._readiness(available, model is not None)
 
     def _readiness(
         self, runtime_available: bool, model_available: bool
@@ -219,16 +188,6 @@ class OllamaVisionAdapter:
                 seed=SEED,
             ),
         )
-
-
-def _payload(response: httpx.Response) -> dict[str, Any]:
-    try:
-        payload = response.json()
-    except ValueError as error:
-        raise ModelResponseError("Ollama returned invalid JSON.") from error
-    if not isinstance(payload, dict):
-        raise ModelResponseError("Ollama returned an invalid response payload.")
-    return payload
 
 
 def _confidence(value: object) -> float | None:

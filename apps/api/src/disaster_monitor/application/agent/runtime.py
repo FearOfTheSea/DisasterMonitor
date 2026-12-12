@@ -26,7 +26,7 @@ from disaster_monitor.application.agent.task_normalization import (
 )
 from disaster_monitor.application.agent.tooling import ToolRegistry, execute_plan
 from disaster_monitor.application.agent.tools import MAX_TOOL_CALLS
-from disaster_monitor.application.agent.trace import ExecutionTrace, TraceEventKind
+from disaster_monitor.application.agent.trace import TraceEventKind
 from disaster_monitor.application.disaster import GeographicScope
 from disaster_monitor.application.investigation.disaster_query_parser import (
     DisasterQueryParser,
@@ -63,7 +63,6 @@ class DisasterAgentRuntime:
         conversation_id: str | None = None,
         multimodal_assets: tuple[MultimodalAsset, ...] = (),
     ) -> AgentExecutionState:
-        trace = ExecutionTrace()
         pending_model_events: list[tuple[TraceEventKind, str, bool]] = []
         model_calls = 0
         interpretation_failed = False
@@ -125,90 +124,69 @@ class DisasterAgentRuntime:
                     model_events=pending_model_events,
                 )
 
-        if task.kind in {TaskKind.NON_DISASTER, TaskKind.GENERAL_KNOWLEDGE}:
-            state = self._state(
+        def start(plan: InvestigationPlan) -> AgentExecutionState:
+            state = AgentExecutionState(
                 task,
-                empty_plan,
+                plan,
                 conversation_id=conversation_id,
                 model_call_count=model_calls,
-                trace=trace,
             )
             self._record_task_and_models(state, pending_model_events)
-            state.final_status = AgentStatus.DELEGATED
-            self._terminate(state, task.kind.value)
             return state
+
+        if task.kind in {TaskKind.NON_DISASTER, TaskKind.GENERAL_KNOWLEDGE}:
+            state = start(empty_plan)
+            return state.finish(AgentStatus.DELEGATED, task.kind.value)
         if task.validation_status != ValidationStatus.VALID:
-            state = self._state(
-                task,
-                empty_plan,
-                conversation_id=conversation_id,
-                model_call_count=model_calls,
-                trace=trace,
-            )
-            self._record_task_and_models(state, pending_model_events)
-            state.final_status = AgentStatus.CLARIFICATION_REQUIRED
-            if task.validation_status == ValidationStatus.CATALOG_LIMITATION:
-                state.final_status = AgentStatus.COVERAGE_UNAVAILABLE
+            state = start(empty_plan)
             state.capability_gaps.append(
                 task.detail or "Task validation is incomplete."
             )
-            self._terminate(state, task.validation_status.value)
-            return state
+            status = (
+                AgentStatus.COVERAGE_UNAVAILABLE
+                if task.validation_status == ValidationStatus.CATALOG_LIMITATION
+                else AgentStatus.CLARIFICATION_REQUIRED
+            )
+            return state.finish(status, task.validation_status.value)
 
         if task.geographic_scope is GeographicScope.WORLDWIDE:
-            state = self._state(
-                task,
-                empty_plan,
-                conversation_id=conversation_id,
-                model_call_count=model_calls,
-                trace=trace,
-            )
-            self._record_task_and_models(state, pending_model_events)
+            state = start(empty_plan)
             if self._worldwide_report is None or task.worldwide_query is None:
-                state.final_status = AgentStatus.COVERAGE_UNAVAILABLE
                 state.capability_gaps.append(
                     "No worldwide event-reporting capability is configured."
                 )
-                self._terminate(state, "coverage_unavailable")
-                return state
+                return state.finish(
+                    AgentStatus.COVERAGE_UNAVAILABLE, "coverage_unavailable"
+                )
             try:
                 state.workspace.report = await self._worldwide_report.execute(
                     task.worldwide_query,
                 )
             except Exception:
-                state.final_status = AgentStatus.FAILED
                 state.warnings.append(
                     "The bounded worldwide investigation stopped safely."
                 )
-                self._terminate(state, "worldwide_execution_failed")
-                return state
+                return state.finish(AgentStatus.FAILED, "worldwide_execution_failed")
+            report = state.workspace.report
             state.actions.extend(
                 InvestigationAction("worldwide", action)
-                for action in state.workspace.report.investigation_actions
+                for action in report.investigation_actions
             )
-            state.capability_gaps.extend(state.workspace.report.capability_gaps)
+            state.capability_gaps.extend(report.capability_gaps)
             state.workspace.source_ids.extend(
-                source.source_id for source in state.workspace.report.sources
+                source.source_id for source in report.sources
             )
-            if state.workspace.report.selected_event is None:
-                state.final_status = AgentStatus.COVERAGE_UNAVAILABLE
-                termination_reason = (
-                    state.workspace.report.termination_reason or "coverage_unavailable"
-                )
-            elif state.workspace.report.partial:
-                state.final_status = AgentStatus.PARTIAL
-                termination_reason = (
-                    state.workspace.report.termination_reason
-                    or "partial_event_evidence"
-                )
+            if report.selected_event is None:
+                status = AgentStatus.COVERAGE_UNAVAILABLE
+                fallback = "coverage_unavailable"
+            elif report.partial:
+                status = AgentStatus.PARTIAL
+                fallback = "partial_event_evidence"
             else:
-                state.final_status = AgentStatus.COMPLETED
-                termination_reason = (
-                    state.workspace.report.termination_reason or "completed"
-                )
-            state.warnings.extend(state.workspace.report.warnings)
-            self._terminate(state, termination_reason)
-            return state
+                status = AgentStatus.COMPLETED
+                fallback = "completed"
+            state.warnings.extend(report.warnings)
+            return state.finish(status, report.termination_reason or fallback)
 
         plan = default_investigation_plan(
             task, multimodal_assets_available=bool(multimodal_assets)
@@ -220,33 +198,18 @@ class DisasterAgentRuntime:
                     task,
                     tuple(item.planning_text() for item in self._tools.descriptions),
                 )
-                model_calls += 1
-                pending_model_events.append(
-                    (TraceEventKind.MODEL_COMPLETED, "propose_plan", True)
-                )
                 plan = validate_plan(
                     proposed,
                     allowed_tools=self._tools.names,
                     requires_multimodal=bool(multimodal_assets),
                 )
                 plan_validated = True
+                proposal_event = TraceEventKind.MODEL_COMPLETED
             except Exception:
-                if not pending_model_events or pending_model_events[-1][1] != (
-                    "propose_plan"
-                ):
-                    pending_model_events.append(
-                        (TraceEventKind.MODEL_FAILED, "propose_plan", True)
-                    )
-                    model_calls += 1
-                else:
-                    pending_model_events[-1] = (
-                        TraceEventKind.MODEL_FAILED,
-                        "propose_plan",
-                        True,
-                    )
-                plan = default_investigation_plan(
-                    task, multimodal_assets_available=bool(multimodal_assets)
-                )
+                # A rejected proposal consumes the same budget as a failed call.
+                proposal_event = TraceEventKind.MODEL_FAILED
+            model_calls += 1
+            pending_model_events.append((proposal_event, "propose_plan", True))
         if not plan_validated:
             try:
                 plan = validate_plan(
@@ -260,85 +223,15 @@ class DisasterAgentRuntime:
                 # fail closed if a required allowlisted tool is absent.
                 pass
 
-        state = self._state(
-            task,
-            plan,
-            conversation_id=conversation_id,
-            model_call_count=model_calls,
-            trace=trace,
-        )
-        self._record_task_and_models(state, pending_model_events)
+        state = start(plan)
         state.workspace.multimodal_assets = multimodal_assets
         state.capability_gaps.extend(plan.capability_gaps)
-        if plan_validated:
-            state.trace.record(
-                TraceEventKind.INITIAL_PLAN_VALIDATED,
-                step_count=len(plan.steps),
-                tools=tuple(step.tool_name for step in plan.steps),
-            )
-        try:
-            await execute_plan(
-                state,
-                self._tools,
-                stop_before_composition=True,
-                trace_phase="initial",
-            )
-        except Exception as error:
-            state.final_status = AgentStatus.FAILED
-            state.termination_reason = _safe_termination(error)
-            state.warnings.append("The bounded investigation stopped safely.")
-            self._terminate(state, state.termination_reason)
-            return state
-
-        assessment = self._reviews.assess(state, "initial")
-        review = await self._reviews.review(
+        return await self._execute_investigation(
             state,
-            assessment,
+            plan_validated=plan_validated,
             interpretation_failed=interpretation_failed,
+            multimodal_assets=multimodal_assets,
         )
-        if review is not None:
-            await self._reviews.maybe_follow_up(
-                state, assessment, review, multimodal_assets
-            )
-
-        try:
-            composition_step = next(
-                step
-                for step in state.plan.steps
-                if step.tool_name == "compose_disaster_answer"
-            )
-            await execute_plan(
-                state,
-                self._tools,
-                step_ids=(composition_step.step_id,),
-                trace_phase="composition",
-            )
-            state.trace.record(
-                TraceEventKind.COMPOSITION,
-                step_id=composition_step.step_id,
-            )
-        except Exception as error:
-            state.final_status = AgentStatus.FAILED
-            state.termination_reason = _safe_termination(error)
-            state.warnings.append("The bounded investigation stopped safely.")
-            self._terminate(state, state.termination_reason)
-            return state
-
-        report = state.workspace.report
-        if report is None:
-            state.final_status = AgentStatus.FAILED
-            state.termination_reason = "no_grounded_response"
-        elif report.response_type.endswith("coverage_unavailable"):
-            state.final_status = AgentStatus.COVERAGE_UNAVAILABLE
-            state.termination_reason = "coverage_unavailable"
-        elif report.partial:
-            state.final_status = AgentStatus.PARTIAL
-            state.termination_reason = "partial_evidence"
-        else:
-            state.final_status = AgentStatus.COMPLETED
-            state.termination_reason = "grounded_answer_composed"
-        self._terminate(state, state.termination_reason)
-        return state
 
     async def run_validated_task(
         self,
@@ -363,13 +256,7 @@ class DisasterAgentRuntime:
         ):
             raise ValueError("A validated single-hazard task is required.")
         plan = default_investigation_plan(task)
-        state = self._state(
-            task,
-            plan,
-            conversation_id=conversation_id,
-            model_call_count=0,
-            trace=ExecutionTrace(),
-        )
+        state = AgentExecutionState(task, plan, conversation_id=conversation_id)
         state.tool_call_count = initial_tool_call_count
         state.allow_model_backed_specialists = allow_model_backed_specialists
         self._record_task_and_models(state, [])
@@ -380,36 +267,72 @@ class DisasterAgentRuntime:
                 requires_multimodal=False,
             )
         except Exception as error:
-            state.final_status = AgentStatus.FAILED
             state.capability_gaps.append(
                 "The deterministic investigation plan is unavailable."
             )
-            self._terminate(state, _safe_termination(error))
-            return state
-        state.trace.record(
-            TraceEventKind.INITIAL_PLAN_VALIDATED,
-            step_count=len(plan.steps),
-            tools=tuple(step.tool_name for step in plan.steps),
+            return state.finish(AgentStatus.FAILED, _safe_termination(error))
+        return await self._execute_investigation(
+            state,
+            plan_validated=True,
+            branch=True,
+            maximum_tool_calls=maximum_tool_calls,
         )
+
+    async def _execute_investigation(
+        self,
+        state: AgentExecutionState,
+        *,
+        plan_validated: bool,
+        branch: bool = False,
+        maximum_tool_calls: int = MAX_TOOL_CALLS,
+        interpretation_failed: bool = False,
+        multimodal_assets: tuple[MultimodalAsset, ...] = (),
+    ) -> AgentExecutionState:
+        """Run the evidence prefix, review it and compose exactly once on success."""
+        plan = state.plan
+        if plan_validated:
+            state.trace.record(
+                TraceEventKind.INITIAL_PLAN_VALIDATED,
+                step_count=len(plan.steps),
+                tools=tuple(step.tool_name for step in plan.steps),
+            )
+
+        def stop(error: Exception) -> AgentExecutionState:
+            state.warnings.append(
+                "The bounded investigation branch stopped safely."
+                if branch
+                else "The bounded investigation stopped safely."
+            )
+            return state.finish(AgentStatus.FAILED, _safe_termination(error))
+
         try:
             await execute_plan(
                 state,
                 self._tools,
                 stop_before_composition=True,
-                trace_phase="investigation_branch",
+                trace_phase="investigation_branch" if branch else "initial",
                 maximum_tool_calls=maximum_tool_calls,
             )
         except Exception as error:
-            state.final_status = AgentStatus.FAILED
-            state.warnings.append("The bounded investigation branch stopped safely.")
-            self._terminate(state, _safe_termination(error))
-            return state
-        self._reviews.assess(state, "initial")
-        state.trace.record(
-            TraceEventKind.REVIEW_DECISION,
-            decision=ReviewDecision.FINISH.value,
-            source="investigation_default_plan",
-        )
+            return stop(error)
+
+        assessment = self._reviews.assess(state, "initial")
+        if branch:
+            state.trace.record(
+                TraceEventKind.REVIEW_DECISION,
+                decision=ReviewDecision.FINISH.value,
+                source="investigation_default_plan",
+            )
+        else:
+            review = await self._reviews.review(
+                state, assessment, interpretation_failed=interpretation_failed
+            )
+            if review is not None:
+                await self._reviews.maybe_follow_up(
+                    state, assessment, review, multimodal_assets
+                )
+            plan = state.plan
+
         try:
             composition_step = next(
                 step
@@ -420,53 +343,26 @@ class DisasterAgentRuntime:
                 state,
                 self._tools,
                 step_ids=(composition_step.step_id,),
-                trace_phase="investigation_branch_composition",
+                trace_phase="investigation_branch_composition"
+                if branch
+                else "composition",
                 maximum_tool_calls=maximum_tool_calls,
             )
             state.trace.record(
                 TraceEventKind.COMPOSITION, step_id=composition_step.step_id
             )
         except Exception as error:
-            state.final_status = AgentStatus.FAILED
-            state.warnings.append("The bounded investigation branch stopped safely.")
-            self._terminate(state, _safe_termination(error))
-            return state
-        self._set_final_status_from_report(state)
-        self._terminate(state, state.termination_reason)
-        return state
-
-    @staticmethod
-    def _state(
-        task: ValidatedDisasterTask,
-        plan: InvestigationPlan,
-        *,
-        conversation_id: str | None,
-        model_call_count: int,
-        trace: ExecutionTrace,
-    ) -> AgentExecutionState:
-        return AgentExecutionState(
-            task,
-            plan,
-            conversation_id=conversation_id,
-            model_call_count=model_call_count,
-            trace=trace,
-        )
-
-    @staticmethod
-    def _set_final_status_from_report(state: AgentExecutionState) -> None:
+            return stop(error)
         report = state.workspace.report
         if report is None:
-            state.final_status = AgentStatus.FAILED
-            state.termination_reason = "no_grounded_response"
-        elif report.response_type.endswith("coverage_unavailable"):
-            state.final_status = AgentStatus.COVERAGE_UNAVAILABLE
-            state.termination_reason = "coverage_unavailable"
-        elif report.partial:
-            state.final_status = AgentStatus.PARTIAL
-            state.termination_reason = "partial_evidence"
-        else:
-            state.final_status = AgentStatus.COMPLETED
-            state.termination_reason = "grounded_answer_composed"
+            return state.finish(AgentStatus.FAILED, "no_grounded_response")
+        if report.response_type.endswith("coverage_unavailable"):
+            return state.finish(
+                AgentStatus.COVERAGE_UNAVAILABLE, "coverage_unavailable"
+            )
+        if report.partial:
+            return state.finish(AgentStatus.PARTIAL, "partial_evidence")
+        return state.finish(AgentStatus.COMPLETED, "grounded_answer_composed")
 
     @staticmethod
     def _record_task_and_models(
@@ -484,11 +380,6 @@ class DisasterAgentRuntime:
                 operation=operation,
                 counted=counted,
             )
-
-    @staticmethod
-    def _terminate(state: AgentExecutionState, reason: str) -> None:
-        state.termination_reason = reason
-        state.trace.record(TraceEventKind.TERMINATION, reason=reason)
 
 
 def _safe_termination(error: Exception) -> str:

@@ -31,9 +31,6 @@ from disaster_monitor.application.humanitarian.context import (
 from disaster_monitor.application.operator_workspace.service import (
     OperatorWorkspaceService,
 )
-from disaster_monitor.application.ports.operator_identity import (
-    TrustedOperatorIdentityPolicy,
-)
 from disaster_monitor.domain.field_reports import (
     FieldCoordinate,
     FieldMediaLineage,
@@ -48,7 +45,7 @@ from disaster_monitor.presentation.http.field_report_schemas import (
     FieldReviewCapabilityResponse,
 )
 from disaster_monitor.presentation.http.operator_identity import (
-    get_trusted_operator_identity_policy,
+    OperatorPolicy,
     trusted_operator_id,
 )
 
@@ -72,15 +69,17 @@ def get_humanitarian_context_service(request: Request) -> HumanitarianContextSer
     )
 
 
-@router.post(
-    "/field-reports",
-    tags=["field-reports"],
-    status_code=status.HTTP_201_CREATED,
-)
+FieldReportsDep = Annotated[FieldReportService, Depends(get_field_report_service)]
+
+
+reports = APIRouter(prefix="/field-reports", tags=["field-reports"])
+
+
+@reports.post("", status_code=status.HTTP_201_CREATED)
 async def submit_field_report(
     body: FieldReportCreateRequest,
     response: Response,
-    service: Annotated[FieldReportService, Depends(get_field_report_service)],
+    service: FieldReportsDep,
 ) -> dict[str, object]:
     try:
         prepared_media = tuple(
@@ -113,9 +112,9 @@ async def submit_field_report(
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.get("/field-reports", tags=["field-reports"])
+@reports.get("")
 async def list_field_reports(
-    service: Annotated[FieldReportService, Depends(get_field_report_service)],
+    service: FieldReportsDep,
     review_state: Annotated[FieldReportReviewState | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[dict[str, object]]:
@@ -123,25 +122,18 @@ async def list_field_reports(
     return [asdict(report) for report in reports]
 
 
-@router.get("/field-reports/duplicate-candidates", tags=["field-reports"])
+@reports.get("/duplicate-candidates")
 async def field_report_duplicate_candidates(
-    service: Annotated[FieldReportService, Depends(get_field_report_service)],
+    service: FieldReportsDep,
 ) -> list[dict[str, object]]:
     reports = await service.list_queue(limit=500)
     return [asdict(item) for item in FieldReportDuplicateDetector().detect(reports)]
 
 
-@router.get(
-    "/field-reports/review-capability",
-    response_model=FieldReviewCapabilityResponse,
-    tags=["field-reports"],
-)
+@reports.get("/review-capability")
 async def field_review_capability(
     request: Request,
-    policy: Annotated[
-        TrustedOperatorIdentityPolicy,
-        Depends(get_trusted_operator_identity_policy),
-    ],
+    policy: OperatorPolicy,
 ) -> FieldReviewCapabilityResponse:
     if not policy.enabled:
         return FieldReviewCapabilityResponse(available=False, reason="not_configured")
@@ -151,16 +143,13 @@ async def field_review_capability(
     return FieldReviewCapabilityResponse(available=True, reason=None)
 
 
-@router.post("/field-reports/{report_id}/reviews", tags=["field-reports"])
+@reports.post("/{report_id}/reviews")
 async def review_field_report(
     report_id: str,
     body: FieldReportReviewRequest,
     request: Request,
-    policy: Annotated[
-        TrustedOperatorIdentityPolicy,
-        Depends(get_trusted_operator_identity_policy),
-    ],
-    service: Annotated[FieldReportService, Depends(get_field_report_service)],
+    policy: OperatorPolicy,
+    service: FieldReportsDep,
 ) -> dict[str, object]:
     reviewer_id = trusted_operator_id(request, policy)
     try:
@@ -186,19 +175,12 @@ async def review_field_report(
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.post(
-    "/field-reports/imports",
-    tags=["field-reports"],
-    status_code=status.HTTP_201_CREATED,
-)
+@reports.post("/imports", status_code=status.HTTP_201_CREATED)
 async def import_field_reports(
     body: FieldReportImportRequest,
     request: Request,
-    policy: Annotated[
-        TrustedOperatorIdentityPolicy,
-        Depends(get_trusted_operator_identity_policy),
-    ],
-    service: Annotated[FieldReportService, Depends(get_field_report_service)],
+    policy: OperatorPolicy,
+    service: FieldReportsDep,
 ) -> dict[str, object]:
     reviewer_id = trusted_operator_id(request, policy)
     importer = FieldReportImportService()
@@ -271,13 +253,16 @@ async def import_field_reports(
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.get("/field-reports/ushahidi-export", tags=["field-reports"])
+@reports.get("/ushahidi-export")
 async def export_field_reports_for_ushahidi(
-    service: Annotated[FieldReportService, Depends(get_field_report_service)],
+    service: FieldReportsDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 500,
 ) -> dict[str, object]:
     reports = await service.list_queue(limit=limit)
     return UshahidiMapper().export_posts(reports)
+
+
+router.include_router(reports)
 
 
 @router.get("/humanitarian-context/{country_code}", tags=["humanitarian-context"])

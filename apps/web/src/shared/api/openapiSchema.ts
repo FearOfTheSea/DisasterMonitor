@@ -6,6 +6,7 @@ export function matchesOpenApiSchema(
   schema: unknown,
   catalog: SchemaCatalog,
 ): boolean {
+  if (schema === false) return false;
   if (!isObject(schema)) return true;
 
   const reference = schema.$ref;
@@ -79,11 +80,14 @@ function numberConstraints(value: number, schema: JsonObject): boolean {
 }
 
 function stringConstraints(value: string, schema: JsonObject): boolean {
-  if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
-    return false;
-  }
-  if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) {
-    return false;
+  if (typeof schema.minLength === 'number' || typeof schema.maxLength === 'number') {
+    const length = [...value].length;
+    if (typeof schema.minLength === 'number' && length < schema.minLength) {
+      return false;
+    }
+    if (typeof schema.maxLength === 'number' && length > schema.maxLength) {
+      return false;
+    }
   }
   if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern).test(value)) {
     return false;
@@ -107,23 +111,11 @@ function arrayConstraints(
   if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
     return false;
   }
-  if (
-    Array.isArray(schema.prefixItems) &&
-    schema.prefixItems.some(
-      (item, index) =>
-        index >= value.length || !matchesOpenApiSchema(value[index], item, catalog),
-    )
-  ) {
-    return false;
-  }
-  if (schema.items === false) {
-    return (
-      !Array.isArray(schema.prefixItems) || value.length <= schema.prefixItems.length
-    );
-  }
-  return (
-    schema.items === undefined ||
-    value.every((item) => matchesOpenApiSchema(item, schema.items, catalog))
+  const prefixItems: unknown[] = Array.isArray(schema.prefixItems)
+    ? schema.prefixItems
+    : [];
+  return value.every((item, index) =>
+    matchesOpenApiSchema(item, prefixItems[index] ?? schema.items, catalog),
   );
 }
 

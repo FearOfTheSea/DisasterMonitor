@@ -5,6 +5,7 @@ import { fetchActiveIncidents } from '@/features/incidents/api/incidentsClient';
 import { useActiveIncidents } from '@/features/incidents/hooks/useActiveIncidents';
 import type { ActiveIncidentsSnapshot } from '@/features/incidents/model/activeIncidents';
 import { HttpResponseError } from '@/shared/api/http';
+import { SPARSE_INCIDENT_RESPONSE } from './fixtures/incidents';
 
 vi.mock('@/features/incidents/api/incidentsClient', () => ({
   fetchActiveIncidents: vi.fn(),
@@ -118,6 +119,31 @@ describe('useActiveIncidents', () => {
     await waitFor(() => expect(result.current.status).toBe('offline'));
     expect(result.current.snapshot?.availability).toBe('offline-cache');
     expect(result.current.error).toContain('stale');
+  });
+
+  it('normalizes schema-valid sparse snapshots restored from local storage', async () => {
+    const retrievedAt = SPARSE_INCIDENT_RESPONSE.source.retrieved_at;
+    window.localStorage.setItem(
+      'disaster-monitor:last-snapshot:v1:recent:all:',
+      JSON.stringify({
+        retrieved_at: retrievedAt,
+        cached_at: retrievedAt,
+        incidents: [SPARSE_INCIDENT_RESPONSE],
+      }),
+    );
+    vi.mocked(fetchActiveIncidents).mockRejectedValue(new TypeError('offline'));
+    const { result } = renderHook(() => useActiveIncidents());
+
+    await waitFor(() => expect(result.current.status).toBe('offline'));
+    expect(result.current.snapshot).toMatchObject({
+      availability: 'offline-cache',
+      cached_at: retrievedAt,
+      coverage: [],
+      warnings: [],
+      incidents: [
+        { country: null, geometry: null, measurements: [], provider_ids: [] },
+      ],
+    });
   });
 
   it('does not merge a late page into a different query', async () => {

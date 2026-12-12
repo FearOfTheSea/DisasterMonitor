@@ -3,6 +3,7 @@ import {
   fetchDiscoveryScan,
   requestDiscoveryScan,
 } from '@/features/incidents/api/discoveryClient';
+import { SPARSE_INCIDENT_RESPONSE } from './fixtures/incidents';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -68,6 +69,41 @@ it('rejects a shifted or inconsistent reporting interval', async () => {
   await expect(fetchDiscoveryScan(run.scan_id)).rejects.toThrow(
     'invalid reporting interval',
   );
+});
+
+it('rejects a fixed reporting interval outside the supported choices', async () => {
+  const invalid = { ...run, reporting_days: 5, interval_start: '2026-10-12T12:00:00Z' };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(new Response(JSON.stringify(invalid))),
+  );
+  await expect(fetchDiscoveryScan(run.scan_id)).rejects.toThrow(
+    'invalid reporting interval',
+  );
+});
+
+it('supplies view defaults for retained discovery incidents', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ...run,
+          snapshot: {
+            retrieved_at: run.interval_end,
+            incidents: [SPARSE_INCIDENT_RESPONSE],
+          },
+        }),
+      ),
+    ),
+  );
+  const result = await fetchDiscoveryScan(run.scan_id);
+  expect(result.snapshot.incidents?.[0]).toMatchObject({
+    country: null,
+    geometry: null,
+    measurements: [],
+    provider_ids: [],
+  });
 });
 
 it('requests source details on selection when restoring a retained result index', async () => {

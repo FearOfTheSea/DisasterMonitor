@@ -10,7 +10,7 @@ import type {
   DisasterType,
   IncidentGeometry,
 } from '@/features/incidents/model/activeIncidents';
-import { TEST_INCIDENT_COUNTRY } from './fixtures/incidents';
+import { SPARSE_INCIDENT_RESPONSE, TEST_INCIDENT_COUNTRY } from './fixtures/incidents';
 
 const DISASTERS: DisasterType[] = [
   'earthquake',
@@ -48,6 +48,67 @@ function incident(disaster: DisasterType, geometry: IncidentGeometry): ActiveInc
 
 describe('incidentsClient', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('applies wire defaults to live incidents, coverage, and source evidence', async () => {
+    const observation = {
+      ...SPARSE_INCIDENT_RESPONSE,
+      country: { code: 'JPN', name: 'Japan', association_basis: 'nearby_boundary' },
+      geometry: { kind: 'descriptive', source_id: 'fixture' },
+      measurements: [{ kind: 'maximum_wind_speed', source_id: 'fixture', value: 12 }],
+      evidence_sources: [SPARSE_INCIDENT_RESPONSE.source],
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            retrieved_at: SPARSE_INCIDENT_RESPONSE.source.retrieved_at,
+            incidents: [SPARSE_INCIDENT_RESPONSE],
+            observations: [observation],
+            coverage: [
+              {
+                disaster: 'flood',
+                state: 'degraded',
+                incident_count: 1,
+                detail: 'Fixture flood coverage was limited.',
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+    const result = await fetchActiveIncidents();
+
+    expect(result.warnings).toEqual([]);
+    expect(result.correlations).toEqual([]);
+    expect(result.incidents[0]).toMatchObject({
+      country: null,
+      geometry: null,
+      measurements: [],
+      provider_ids: [],
+      source: { published_at: null, updated_at: null, snapshot_id: null },
+    });
+    expect(result.observations?.[0]).toMatchObject({
+      country: { distance_km: null },
+      geometry: { coordinates: [], description: null, estimated: false },
+      measurements: [{ kind: 'maximum_wind_speed', unit: null }],
+      evidence_sources: [{ published_at: null, updated_at: null, snapshot_id: null }],
+    });
+    expect(result.coverage[0]).toMatchObject({ state: 'degraded', providers: [] });
+  });
+
+  it('normalizes full incident detail before opening the selected event', async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify(SPARSE_INCIDENT_RESPONSE)));
+    vi.stubGlobal('fetch', fetcher);
+    const incident = await fetchActiveIncident(SPARSE_INCIDENT_RESPONSE.event_id);
+    expect(incident).toMatchObject({
+      measurements: [],
+      provider_ids: [],
+      geometry: null,
+    });
+  });
 
   it('constructs a bounded Active Incidents request', async () => {
     const responseBody = {

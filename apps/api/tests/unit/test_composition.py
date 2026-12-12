@@ -11,6 +11,7 @@ from disaster_monitor.application.agent.diagnostics import (
     AgentCapabilityFailure,
     AgentDiagnostics,
 )
+from disaster_monitor.domain.operations import IngestJobStatus
 from disaster_monitor.infrastructure.app_dependencies import AppLifecycle
 from disaster_monitor.infrastructure.composition import (
     AppDependencyOverrides,
@@ -50,6 +51,11 @@ class ClosableLanguageModel(FakeLanguageModel):
         self.close_count += 1
 
 
+class RepositoryWithQueuedJobs(InMemoryOperationalRepository):
+    async def job_status_counts(self) -> dict[IngestJobStatus, int]:
+        return {IngestJobStatus.QUEUED: 2}
+
+
 def _settings(tmp_path: Path) -> Settings:
     return Settings(
         country_catalog_root=tmp_path / "geography",
@@ -59,9 +65,11 @@ def _settings(tmp_path: Path) -> Settings:
     )
 
 
-def test_typed_overrides_construct_the_requested_dependencies(tmp_path: Path) -> None:
+async def test_typed_overrides_construct_the_requested_dependencies(
+    tmp_path: Path,
+) -> None:
     model = FakeLanguageModel()
-    repository = InMemoryOperationalRepository()
+    repository = RepositoryWithQueuedJobs()
     overrides = AppDependencyOverrides(
         model=model,
         operational_repository=repository,
@@ -70,7 +78,7 @@ def test_typed_overrides_construct_the_requested_dependencies(tmp_path: Path) ->
     dependencies = build_app_dependencies(_settings(tmp_path), overrides=overrides)
 
     assert dependencies.language_model is model
-    assert dependencies.operational_repository is repository
+    assert await dependencies.queue_status.execute() == {IngestJobStatus.QUEUED: 2}
 
 
 def test_mixed_persistence_requires_an_explicit_deletion_store(
@@ -131,8 +139,8 @@ def test_create_app_accepts_prebuilt_dependencies(
     assert app.state.dependencies is dependencies
 
 
-def test_create_app_accepts_typed_dependency_overrides(tmp_path: Path) -> None:
-    repository = InMemoryOperationalRepository()
+async def test_create_app_accepts_typed_dependency_overrides(tmp_path: Path) -> None:
+    repository = RepositoryWithQueuedJobs()
     model = FakeLanguageModel()
 
     app = create_app(
@@ -144,7 +152,9 @@ def test_create_app_accepts_typed_dependency_overrides(tmp_path: Path) -> None:
     )
 
     assert app.state.dependencies.language_model is model
-    assert app.state.dependencies.operational_repository is repository
+    assert await app.state.dependencies.queue_status.execute() == {
+        IngestJobStatus.QUEUED: 2
+    }
 
 
 def test_create_app_dependency_customization_surface_is_typed() -> None:

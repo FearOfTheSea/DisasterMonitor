@@ -1,3 +1,4 @@
+import { jsonRequest } from '@/shared/api/http';
 import {
   validatedAssistantResponse,
   validatedConversation,
@@ -42,11 +43,7 @@ export class AssistantClient {
 
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}/assistant`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      response = await fetch(`${this.baseUrl}/assistant`, jsonRequest(payload));
     } catch {
       throw unreachableApiError();
     }
@@ -65,8 +62,13 @@ export class AssistantClient {
     return validated;
   }
 
-  async listConversations(): Promise<ConversationSummary[]> {
-    const body = await this.request('/conversations', 'GET', 'conversation list');
+  async listConversations(signal?: AbortSignal): Promise<ConversationSummary[]> {
+    const body = await this.request(
+      '/conversations',
+      'GET',
+      'conversation list',
+      signal,
+    );
     const validated = validatedConversationSummaries(body);
     if (!validated) {
       throw new AssistantApiError(
@@ -77,11 +79,15 @@ export class AssistantClient {
     return validated;
   }
 
-  async getConversation(conversationId: string): Promise<PersistedConversation> {
+  async getConversation(
+    conversationId: string,
+    signal?: AbortSignal,
+  ): Promise<PersistedConversation> {
     const body = await this.request(
       `/conversations/${encodeURIComponent(conversationId)}`,
       'GET',
       'conversation',
+      signal,
     );
     const validated = validatedConversation(body);
     if (!validated) {
@@ -102,14 +108,17 @@ export class AssistantClient {
     path: string,
     method: 'GET' | 'DELETE',
     resource: string,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
         method,
         headers: method === 'GET' ? undefined : { 'Content-Type': 'application/json' },
+        signal,
       });
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw error;
       throw unreachableApiError();
     }
 

@@ -17,9 +17,7 @@ from disaster_monitor.infrastructure.disaster.reliefweb_adapter import (
 def build(context: RegistrationContext) -> tuple[ProviderRegistration, ...]:
     adapter = ReliefWebSituationAdapter(
         app_name=context.settings.reliefweb_app_name,
-        snapshot_recorder=context.snapshot_recorder,
-        timeout_seconds=context.settings.disaster_provider_timeout_seconds,
-        max_response_bytes=context.settings.disaster_provider_max_response_bytes,
+        **context.http_options(),
     )
     return (
         ProviderRegistration(

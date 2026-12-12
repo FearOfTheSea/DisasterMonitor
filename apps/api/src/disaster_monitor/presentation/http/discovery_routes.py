@@ -1,5 +1,7 @@
 """Start and inspect independently running publication-window scans."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Annotated, Literal, cast
 from uuid import UUID
@@ -28,7 +30,7 @@ from disaster_monitor.presentation.http.schemas import (
     DisasterIncidentCoverageResponse,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["discovery"])
 
 
 class DiscoveryScanRequest(BaseModel):
@@ -184,15 +186,25 @@ def _checked_providers(run: DiscoveryRun) -> list[str]:
     return ["open-news"] if run.successful_operations or run.failed_operations else []
 
 
-@router.post(
-    "/discovery-scans",
-    response_model=DiscoveryScanResponse,
-    status_code=202,
-    tags=["discovery"],
-)
+@contextmanager
+def _scan_update_errors() -> Iterator[None]:
+    try:
+        yield
+    except DiscoveryCapacityError as error:
+        raise HTTPException(507, str(error)) from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+DiscoveryScansDep = Annotated[DiscoveryScanService, Depends(service)]
+
+
+@router.post("/discovery-scans", status_code=202)
 async def start_scan(
     body: DiscoveryScanRequest,
-    scans: Annotated[DiscoveryScanService, Depends(service)],
+    scans: DiscoveryScansDep,
     reporting_detail: ReportingDetail = "full",
 ) -> DiscoveryScanResponse:
     try:
@@ -205,14 +217,10 @@ async def start_scan(
         raise HTTPException(429, str(error)) from error
 
 
-@router.get(
-    "/discovery-scans/{scan_id}",
-    response_model=DiscoveryScanResponse,
-    tags=["discovery"],
-)
+@router.get("/discovery-scans/{scan_id}")
 async def get_scan(
     scan_id: UUID,
-    scans: Annotated[DiscoveryScanService, Depends(service)],
+    scans: DiscoveryScansDep,
     reporting_detail: ReportingDetail = "full",
 ) -> DiscoveryScanResponse:
     try:
@@ -223,48 +231,26 @@ async def get_scan(
         raise HTTPException(404, str(error)) from error
 
 
-@router.post(
-    "/discovery-scans/{scan_id}/reprocess",
-    response_model=DiscoveryScanResponse,
-    status_code=202,
-    tags=["discovery"],
-)
+@router.post("/discovery-scans/{scan_id}/reprocess", status_code=202)
 async def reprocess_scan(
     scan_id: UUID,
-    scans: Annotated[DiscoveryScanService, Depends(service)],
+    scans: DiscoveryScansDep,
     reporting_detail: ReportingDetail = "full",
 ) -> DiscoveryScanResponse:
-    try:
+    with _scan_update_errors():
         return scan_response(
             await scans.reprocess(str(scan_id)), reporting_detail=reporting_detail
         )
-    except DiscoveryCapacityError as error:
-        raise HTTPException(507, str(error)) from error
-    except LookupError as error:
-        raise HTTPException(404, str(error)) from error
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from error
 
 
-@router.post(
-    "/discovery-scans/{scan_id}/continue",
-    response_model=DiscoveryScanResponse,
-    status_code=202,
-    tags=["discovery"],
-)
+@router.post("/discovery-scans/{scan_id}/continue", status_code=202)
 async def continue_scan(
     scan_id: UUID,
-    scans: Annotated[DiscoveryScanService, Depends(service)],
+    scans: DiscoveryScansDep,
     reporting_detail: ReportingDetail = "full",
 ) -> DiscoveryScanResponse:
-    try:
+    with _scan_update_errors():
         return scan_response(
             await scans.continue_collection(str(scan_id)),
             reporting_detail=reporting_detail,
         )
-    except DiscoveryCapacityError as error:
-        raise HTTPException(507, str(error)) from error
-    except LookupError as error:
-        raise HTTPException(404, str(error)) from error
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from error

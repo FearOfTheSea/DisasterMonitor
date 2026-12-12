@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from investigation_fixtures import fixture_capabilities, fixture_investigation
 
 from disaster_monitor.application.disaster import (
     DisasterQuery,
@@ -18,18 +19,11 @@ from disaster_monitor.application.evidence.evidence_reconciliation import (
     build_evidence_packet,
     correlate_situation_report,
 )
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
 from disaster_monitor.application.investigation.disaster_query_parser import (
     DisasterQueryParser,
 )
 from disaster_monitor.application.investigation.disaster_report_renderer import (
     render_source_backed_report,
-)
-from disaster_monitor.application.sources.provider_registry import (
-    ProviderCapabilities,
-    ProviderRole,
 )
 from disaster_monitor.domain.disaster import (
     CorrelationStatus,
@@ -422,23 +416,12 @@ async def test_event_without_situation_records_is_explicitly_partial() -> None:
         async def get_situation_reports(self, _event, _query, *, now):
             return ()
 
-    result = await CurrentDisasterReportService(
+    result = await fixture_investigation(
         Events(),
         NoSituation(),
-        provider_capabilities=(
-            ProviderCapabilities(
-                frozenset({ProviderRole.EVENT_DISCOVERY}),
-                frozenset({Disaster.EARTHQUAKE}),
-                None,
-            ),
-            ProviderCapabilities(
-                frozenset({ProviderRole.SITUATION_EVIDENCE}),
-                frozenset({Disaster.EARTHQUAKE}),
-                None,
-            ),
-        ),
+        provider_capabilities=fixture_capabilities(frozenset({Disaster.EARTHQUAKE})),
         clock=lambda: NOW,
-    ).execute(_query())
+    ).workflow.execute(_query())
     assert result.selected_event is not None
     assert result.partial is True
     assert any("does not mean" in warning for warning in result.warnings)

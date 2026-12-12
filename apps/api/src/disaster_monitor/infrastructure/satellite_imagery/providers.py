@@ -5,13 +5,13 @@ from __future__ import annotations
 import httpx
 
 from disaster_monitor.application.ports.satellite_imagery import (
+    SatelliteImageryInputError,
     SatelliteImageryProduct,
     SatelliteProductAvailability,
     SatelliteRasterTile,
     SatelliteTemporalMode,
     SatelliteTileRequest,
 )
-from disaster_monitor.application.satellite_imagery import SatelliteImageryInputError
 from disaster_monitor.infrastructure.satellite_imagery.availability import (
     GibsAvailability,
 )

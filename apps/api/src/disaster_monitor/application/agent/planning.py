@@ -3,23 +3,34 @@
 from uuid import NAMESPACE_URL, uuid5
 
 from disaster_monitor.application.agent.models import (
+    FollowUpOptionId,
     InvestigationPlan,
     PlanStep,
     ValidatedDisasterTask,
 )
-from disaster_monitor.application.agent.sufficiency import FollowUpOptionId
 
-DEFAULT_TOOL_ORDER = (
-    "list_sources_for_task",
-    "find_disaster_event",
-    "retrieve_situation_evidence",
-    "reconcile_disaster_evidence",
-    "compose_disaster_answer",
+_DEFAULT_STEPS: tuple[tuple[str, str], ...] = (
+    ("list_sources_for_task", "List suitable maintained sources and coverage gaps."),
+    ("find_disaster_event", "Find and resolve the requested disaster event."),
+    ("retrieve_situation_evidence", "Retrieve event-correlated situation evidence."),
+    (
+        "reconcile_disaster_evidence",
+        "Reconcile normalized evidence and preserve conflicts.",
+    ),
+    ("compose_disaster_answer", "Compose the requested evidence-backed answer."),
 )
-MULTIMODAL_TOOL_ORDER = (
-    "analyze_multimodal_assets",
-    "build_common_operational_picture",
+_MULTIMODAL_STEPS = (
+    (
+        "analyze_multimodal_assets",
+        "Associate and analyze already-admitted multimodal assets.",
+    ),
+    (
+        "build_common_operational_picture",
+        "Build a validated provenance-bearing operational picture.",
+    ),
 )
+DEFAULT_TOOL_ORDER = tuple(name for name, _ in _DEFAULT_STEPS)
+MULTIMODAL_TOOL_ORDER = tuple(name for name, _ in _MULTIMODAL_STEPS)
 
 _BUILTIN_TOOL_PREREQUISITES = {
     "list_sources_for_task": (),
@@ -32,37 +43,30 @@ _BUILTIN_TOOL_PREREQUISITES = {
 }
 
 
+def _sequential_steps(
+    prefix: str, tools: tuple[tuple[str, str], ...]
+) -> tuple[PlanStep, ...]:
+    """Link each application-built step to its immediate predecessor."""
+    return tuple(
+        PlanStep(
+            step_id=f"{prefix}-{index}",
+            tool_name=name,
+            arguments=(),
+            purpose=purpose,
+            dependencies=() if index == 1 else (f"{prefix}-{index - 1}",),
+        )
+        for index, (name, purpose) in enumerate(tools, start=1)
+    )
+
+
 def default_investigation_plan(
     task: ValidatedDisasterTask, *, multimodal_assets_available: bool = False
 ) -> InvestigationPlan:
     plan_id = str(uuid5(NAMESPACE_URL, f"disaster-monitor:{task.question}"))
-    tools = list(DEFAULT_TOOL_ORDER[:-1])
-    purposes = [
-        "List suitable maintained sources and coverage gaps.",
-        "Find and resolve the requested disaster event.",
-        "Retrieve event-correlated situation evidence.",
-        "Reconcile normalized evidence and preserve conflicts.",
-    ]
+    tools = _DEFAULT_STEPS
     if multimodal_assets_available:
-        tools.extend(MULTIMODAL_TOOL_ORDER)
-        purposes.extend(
-            (
-                "Associate and analyze already-admitted multimodal assets.",
-                "Build a validated provenance-bearing operational picture.",
-            )
-        )
-    tools.append(DEFAULT_TOOL_ORDER[-1])
-    purposes.append("Compose the requested evidence-backed answer.")
-    steps = tuple(
-        PlanStep(
-            step_id=f"step-{index}",
-            tool_name=name,
-            arguments=(),
-            purpose=purposes[index - 1],
-            dependencies=() if index == 1 else (f"step-{index - 1}",),
-        )
-        for index, name in enumerate(tools, start=1)
-    )
+        tools = (*tools[:-1], *_MULTIMODAL_STEPS, tools[-1])
+    steps = _sequential_steps("step", tools)
     gaps = []
     if not multimodal_assets_available and any(
         item.value == "images" for item in task.output_modalities
@@ -190,39 +194,26 @@ def follow_up_plan(
         raise ValueError("Only the first follow-up plan is supported.")
 
     if option is FollowUpOptionId.RETRY_EVENT_DISCOVERY:
-        names: tuple[str, ...] = (
-            "find_disaster_event",
-            "retrieve_situation_evidence",
-            "reconcile_disaster_evidence",
-        )
-        purposes: tuple[str, ...] = (
-            "Retry the bounded event-discovery lookup.",
-            "Retrieve situation evidence for the recovered event.",
-            "Reconcile the recovered event evidence.",
+        tools: tuple[tuple[str, str], ...] = (
+            ("find_disaster_event", "Retry the bounded event-discovery lookup."),
+            (
+                "retrieve_situation_evidence",
+                "Retrieve situation evidence for the recovered event.",
+            ),
+            ("reconcile_disaster_evidence", "Reconcile the recovered event evidence."),
         )
     else:
-        names = (
-            "retrieve_situation_evidence",
-            "reconcile_disaster_evidence",
+        tools = (
+            (
+                "retrieve_situation_evidence",
+                "Retry the bounded situation-evidence lookup.",
+            ),
+            (
+                "reconcile_disaster_evidence",
+                "Reconcile the retried situation evidence.",
+            ),
         )
-        purposes = (
-            "Retry the bounded situation-evidence lookup.",
-            "Reconcile the retried situation evidence.",
-        )
-    steps = tuple(
-        PlanStep(
-            step_id=f"followup-{replan_number}-{index}",
-            tool_name=name,
-            arguments=(),
-            purpose=purpose,
-            dependencies=()
-            if index == 1
-            else (f"followup-{replan_number}-{index - 1}",),
-        )
-        for index, (name, purpose) in enumerate(
-            zip(names, purposes, strict=True), start=1
-        )
-    )
+    steps = _sequential_steps(f"followup-{replan_number}", tools)
     return InvestigationPlan(
         plan_id=f"followup-{replan_number}-{option.value}",
         objective=f"Execute the bounded {option.value} recovery path.",

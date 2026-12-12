@@ -1,3 +1,4 @@
+import { timeWithFallback } from '@/shared/model/localTime';
 import {
   ActiveIncident,
   displayActiveIncidentCountry,
@@ -9,16 +10,12 @@ import {
   severityLabel,
 } from '@/features/incidents/ui/incidentPresentation';
 
+const formatTime = timeWithFallback('Unknown');
+
 type AccessibleIncidentIndexProps = {
   incidents: ActiveIncident[];
   retrievedAt: string;
 };
-
-function formatDateTime(value: string | null): string {
-  if (!value) return 'Unknown';
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
-}
 
 export function AccessibleIncidentIndex({
   incidents,
@@ -33,7 +30,7 @@ export function AccessibleIncidentIndex({
       </p>
       <div className="incident-text-table-wrap">
         <table aria-label="Text incident representation">
-          <caption>Incident snapshot retrieved {formatDateTime(retrievedAt)}</caption>
+          <caption>Incident snapshot retrieved {formatTime(retrievedAt)}</caption>
           <thead>
             <tr>
               <th scope="col">Incident</th>
@@ -60,7 +57,7 @@ export function AccessibleIncidentIndex({
                   {incident.event_time_basis === 'unknown'
                     ? 'Event time unknown; published '
                     : ''}
-                  {formatDateTime(incident.event_time ?? incident.source.published_at)}
+                  {formatTime(incident.event_time ?? incident.source.published_at)}
                 </td>
               </tr>
             ))}

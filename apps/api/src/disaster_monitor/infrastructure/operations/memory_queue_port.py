@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+from disaster_monitor.application.ports.ingest_jobs import IngestJobLeaseLostError
 from disaster_monitor.domain.operations import (
     IngestJob,
     IngestJobStatus,
@@ -96,10 +97,9 @@ class QueueMemoryPort(MemoryState):
         completed_at: datetime,
         fencing_token: int | None = None,
     ) -> None:
-        del completed_at
-        job = self.jobs[job_id]
-        if not _fence_matches(job, fencing_token):
-            raise RuntimeError("The ingest job fencing token is no longer current.")
+        job = self.jobs.get(job_id)
+        if job is None or not _can_write_outcome(job, fencing_token, completed_at):
+            raise IngestJobLeaseLostError
         self.jobs[job_id] = replace(
             job,
             status=IngestJobStatus.SUCCEEDED,
@@ -118,9 +118,9 @@ class QueueMemoryPort(MemoryState):
         fencing_token: int | None = None,
         error_detail: str | None = None,
     ) -> IngestJobStatus:
-        job = self.jobs[job_id]
-        if not _fence_matches(job, fencing_token):
-            raise RuntimeError("The ingest job fencing token is no longer current.")
+        job = self.jobs.get(job_id)
+        if job is None or not _can_write_outcome(job, fencing_token, failed_at):
+            raise IngestJobLeaseLostError
         if retry_at is None or job.attempt_count >= job.max_attempts:
             status = IngestJobStatus.DEAD_LETTER
             next_scheduled_for = job.scheduled_for
@@ -150,6 +150,14 @@ class QueueMemoryPort(MemoryState):
 def _fence_matches(job: IngestJob, fencing_token: int | None) -> bool:
     return job.status is IngestJobStatus.RUNNING and (
         fencing_token is None or job.fencing_token == fencing_token
+    )
+
+
+def _can_write_outcome(
+    job: IngestJob, fencing_token: int | None, occurred_at: datetime
+) -> bool:
+    return _fence_matches(job, fencing_token) and (
+        job.lease_expires_at is None or job.lease_expires_at > occurred_at
     )
 
 

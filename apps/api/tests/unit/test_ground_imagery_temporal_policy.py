@@ -1,8 +1,9 @@
 from datetime import UTC, date, datetime, timedelta
 
-from disaster_monitor.application.ground_imagery.temporal_policy import (
+from disaster_monitor.application.ground_imagery.models import (
     AgeClass,
-    ImpactOnset,
+)
+from disaster_monitor.application.ground_imagery.temporal_policy import (
     build_temporal_plan,
     classify_capture,
     classify_freshness,
@@ -11,6 +12,7 @@ from disaster_monitor.application.ground_imagery.temporal_policy import (
 from disaster_monitor.domain.disaster import Disaster, IncidentActivityStatus
 from disaster_monitor.domain.imagery.observations import (
     CaptureInterval,
+    ImpactOnset,
     TemporalRole,
 )
 

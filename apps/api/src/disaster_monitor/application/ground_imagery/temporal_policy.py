@@ -2,44 +2,32 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
+from disaster_monitor.application.ground_imagery.models import (
+    AgeClass,
+    RoleWindow,
+    TemporalPlan,
+)
 from disaster_monitor.domain.disaster import Disaster, IncidentActivityStatus
 from disaster_monitor.domain.imagery.observations import (
     CaptureInterval,
     ImpactOnset,
-    OnsetPrecision,
     Sensor,
     TemporalRole,
 )
 
 __all__ = [
-    "AgeClass",
     "CaptureRelation",
-    "ImpactOnset",
-    "OnsetPrecision",
     "POLICY_VERSION",
-    "RoleWindow",
-    "TemporalPlan",
     "build_temporal_plan",
-    "capture_delay_range",
     "classify_capture",
     "classify_freshness",
     "watch_check_interval",
 ]
 
 POLICY_VERSION = "sentinel-ground-view-v1"
-
-
-class AgeClass(StrEnum):
-    """Operator-facing freshness class, always accompanied by exact age."""
-
-    RECENT = "recent"
-    AGING = "aging"
-    OLDER_CONTEXT = "older_context"
-    HISTORICAL = "historical"
 
 
 class CaptureRelation(StrEnum):
@@ -49,107 +37,6 @@ class CaptureRelation(StrEnum):
     DEFINITELY_AFTER_ONSET = "definitely_after_onset"
     ONSET_OVERLAP_OR_UNCERTAIN = "onset_overlap_or_uncertain"
     ONSET_UNKNOWN = "onset_unknown"
-
-
-@dataclass(frozen=True, slots=True)
-class RoleWindow:
-    """Initial and bounded expansion window for one sensor role."""
-
-    role: TemporalRole
-    sensor: Sensor
-    start: datetime
-    end: datetime
-    expanded_start: datetime
-    expanded_end: datetime
-
-    def __post_init__(self) -> None:
-        timestamps = (
-            self.start,
-            self.end,
-            self.expanded_start,
-            self.expanded_end,
-        )
-        if any(
-            value.tzinfo is None or value.utcoffset() is None for value in timestamps
-        ):
-            raise ValueError("Imagery role windows must use timezone-aware timestamps.")
-        if self.expanded_start > self.start or self.expanded_end < self.end:
-            raise ValueError(
-                "An expanded imagery window must contain its initial window."
-            )
-
-    @property
-    def is_empty(self) -> bool:
-        return self.end < self.start
-
-
-@dataclass(frozen=True, slots=True)
-class TemporalPlan:
-    """Immutable temporal plan bound to a reference time and policy version."""
-
-    reference_time: datetime
-    onset: ImpactOnset | None
-    impact_end: datetime | None
-    policy_version: str
-    windows: tuple[RoleWindow, ...]
-    recovery_anchor: datetime | None = None
-
-    def __post_init__(self) -> None:
-        if (
-            self.reference_time.tzinfo is None
-            or self.reference_time.utcoffset() is None
-        ):
-            raise ValueError("The imagery reference time must be timezone-aware.")
-        if self.impact_end is not None and (
-            self.impact_end.tzinfo is None or self.impact_end.utcoffset() is None
-        ):
-            raise ValueError("The imagery impact end must be timezone-aware.")
-        if not self.policy_version.strip():
-            raise ValueError("A temporal plan requires a policy version.")
-
-    def window_for(
-        self,
-        role: TemporalRole,
-        *,
-        sensor: Sensor | None = None,
-        expanded: bool = False,
-    ) -> RoleWindow:
-        matches = [
-            window
-            for window in self.windows
-            if window.role is role and (sensor is None or window.sensor is sensor)
-        ]
-        if not matches:
-            raise KeyError(f"No temporal window exists for {role.value}.")
-        window = matches[0]
-        if not expanded:
-            return window
-        return RoleWindow(
-            role=window.role,
-            sensor=window.sensor,
-            start=window.expanded_start,
-            end=window.expanded_end,
-            expanded_start=window.expanded_start,
-            expanded_end=window.expanded_end,
-        )
-
-    def label_for(self, role: TemporalRole) -> str:
-        if self.onset is None and role in {
-            TemporalRole.LATEST_USEFUL,
-            TemporalRole.EARLIER_REFERENCE,
-        }:
-            return (
-                "Latest observation"
-                if role is TemporalRole.LATEST_USEFUL
-                else "Earlier observation"
-            )
-        return {
-            TemporalRole.PRE_EVENT_REFERENCE: "Before event",
-            TemporalRole.FIRST_USEFUL_AFTER_ONSET: "First observation after impact",
-            TemporalRole.LATEST_USEFUL: "Latest useful observation",
-            TemporalRole.EARLIER_REFERENCE: "Earlier observation",
-            TemporalRole.RECOVERY_CHECKPOINT: "Recovery checkpoint",
-        }[role]
 
 
 def build_temporal_plan(
@@ -297,15 +184,6 @@ def classify_freshness(
         if age <= timedelta(days=30):
             return AgeClass.AGING
     return AgeClass.OLDER_CONTEXT
-
-
-def capture_delay_range(
-    capture: CaptureInterval, onset: ImpactOnset | None
-) -> tuple[timedelta, timedelta] | None:
-    """Return conservative onset-to-capture delay bounds for first-look copy."""
-    if onset is None:
-        return None
-    return capture.start - onset.latest, capture.end - onset.earliest
 
 
 def watch_check_interval(

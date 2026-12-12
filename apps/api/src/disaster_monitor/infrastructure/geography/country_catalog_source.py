@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Protocol
 from urllib.parse import urlparse
 
 import httpx
+
+from disaster_monitor.infrastructure.geography.country_catalog_values import (
+    json_object,
+    required_string,
+)
 
 _GITHUB_REPOSITORY = "nvkelso/natural-earth-vector"
 _LATEST_RELEASE_URL = (
@@ -67,9 +70,9 @@ class NaturalEarthCountryCatalogSource:
         self._owns_client = client is None
 
     async def fetch(self) -> CountryCatalogSourceSnapshot:
-        release = _json_object(await self._get(_LATEST_RELEASE_URL, limit=1_000_000))
-        tag = _required_string(release, "tag_name")
-        published_at = _required_string(release, "published_at")
+        release = json_object(await self._get(_LATEST_RELEASE_URL, limit=1_000_000))
+        tag = required_string(release, "tag_name")
+        published_at = required_string(release, "published_at")
         if not _RELEASE_TAG.fullmatch(tag):
             raise ValueError("Natural Earth latest release tag is not versioned.")
         revision = await self._resolve_revision(tag)
@@ -92,23 +95,23 @@ class NaturalEarthCountryCatalogSource:
         )
 
     async def _resolve_revision(self, tag: str) -> str:
-        reference = _json_object(
+        reference = json_object(
             await self._get(f"{_TAG_REFERENCE_URL}/{tag}", limit=1_000_000)
         )
-        target = _json_object(reference.get("object"))
-        revision = _required_string(target, "sha")
-        object_type = _required_string(target, "type")
+        target = json_object(reference.get("object"))
+        revision = required_string(target, "sha")
+        object_type = required_string(target, "type")
         for _ in range(2):
             if object_type == "commit":
                 break
             if object_type != "tag" or not _COMMIT_SHA.fullmatch(revision):
                 raise ValueError("Natural Earth release does not resolve to a commit.")
-            tag_object = _json_object(
+            tag_object = json_object(
                 await self._get(f"{_TAG_OBJECT_URL}/{revision}", limit=1_000_000)
             )
-            target = _json_object(tag_object.get("object"))
-            revision = _required_string(target, "sha")
-            object_type = _required_string(target, "type")
+            target = json_object(tag_object.get("object"))
+            revision = required_string(target, "sha")
+            object_type = required_string(target, "type")
         if object_type != "commit" or not _COMMIT_SHA.fullmatch(revision):
             raise ValueError("Natural Earth release commit is invalid.")
         return revision
@@ -139,21 +142,3 @@ def _validate_url(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.hostname not in _ALLOWED_HOSTS:
         raise ValueError("Country catalog source escaped its HTTPS authority.")
-
-
-def _json_object(value: object) -> Mapping[str, Any]:
-    if isinstance(value, bytes):
-        try:
-            value = json.loads(value.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise ValueError("Country catalog source returned invalid JSON.") from error
-    if not isinstance(value, Mapping):
-        raise ValueError("Country catalog source JSON must be an object.")
-    return cast(Mapping[str, Any], value)
-
-
-def _required_string(value: Mapping[str, Any], key: str) -> str:
-    item = value.get(key)
-    if not isinstance(item, str) or not item.strip():
-        raise ValueError(f"Country catalog source is missing {key}.")
-    return item.strip()

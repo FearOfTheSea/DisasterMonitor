@@ -1,4 +1,4 @@
-"""Sensor-aware raster semantic and comparison-grid quality checks."""
+"""Sensor-aware raster quality checks."""
 
 from __future__ import annotations
 
@@ -90,17 +90,6 @@ def assess_raster_quality(
     )
 
 
-def require_aligned_comparison_grid(first: Any, second: Any) -> None:
-    """Fail closed unless two datasets share exact grid semantics."""
-    if (
-        first.crs != second.crs
-        or first.transform != second.transform
-        or first.width != second.width
-        or first.height != second.height
-    ):
-        raise ValueError("Comparison rasters do not share one aligned grid.")
-
-
 def _validate_band_indexes(count: int, requirements: RasterQualityRequirements) -> None:
     indexes = (
         *(requirements.radar_bands),
@@ -118,5 +107,4 @@ __all__ = [
     "RasterQualityReport",
     "RasterQualityRequirements",
     "assess_raster_quality",
-    "require_aligned_comparison_grid",
 ]

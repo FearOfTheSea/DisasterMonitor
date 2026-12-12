@@ -1,3 +1,5 @@
+import base64
+import json
 from dataclasses import replace
 from datetime import timedelta
 
@@ -158,6 +160,55 @@ async def test_cursor_pagination_is_bound_to_one_snapshot_and_query() -> None:
                 search="different query",
             )
         )
+
+
+@pytest.mark.asyncio
+async def test_incident_cursor_requires_an_integer_offset() -> None:
+    events = tuple(
+        _event(
+            "view-source",
+            Disaster.EARTHQUAKE,
+            f"quake-{index}",
+            NOW - timedelta(hours=index),
+        )
+        for index in range(2)
+    )
+    service = _service(FakeWorldwideProvider("view-source", ProviderBatch(events)))
+    first = await service.execute(ActiveIncidentsQuery(page_size=1))
+    assert first.next_cursor is not None
+    padded = first.next_cursor + "=" * (-len(first.next_cursor) % 4)
+    payload = json.loads(base64.urlsafe_b64decode(padded))
+    payload["offset"] = True
+    cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+
+    with pytest.raises(ValueError, match="cursor is invalid"):
+        await service.execute(ActiveIncidentsQuery(page_size=1, cursor=cursor))
+
+
+@pytest.mark.asyncio
+async def test_incident_cursor_supports_the_full_multilingual_search_bound() -> None:
+    search = "🌊" * 200
+    events = tuple(
+        replace(
+            _event(
+                "view-source",
+                Disaster.EARTHQUAKE,
+                f"quake-{index}",
+                NOW - timedelta(hours=index),
+            ),
+            location=search,
+        )
+        for index in range(2)
+    )
+    service = _service(FakeWorldwideProvider("view-source", ProviderBatch(events)))
+    first = await service.execute(ActiveIncidentsQuery(page_size=1, search=search))
+    assert first.next_cursor is not None
+    assert len(first.next_cursor) <= 2_000
+
+    second = await service.execute(
+        ActiveIncidentsQuery(page_size=1, search=search, cursor=first.next_cursor)
+    )
+    assert [item.event_id for item in second.incidents] == ["quake-1"]
 
 
 @pytest.mark.asyncio

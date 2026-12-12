@@ -1,5 +1,4 @@
-import { readJsonResponse } from '@/shared/api/http';
-import { API_BASE_URL } from '@/shared/config/runtime';
+import { fetchJson, jsonRequest } from '@/shared/api/http';
 import type {
   AnalystNote,
   OperatorBookmark,
@@ -14,10 +13,7 @@ export async function fetchOperatorWorkspace(
   signal?: AbortSignal,
 ) {
   const query = incidentId ? `?incident_id=${encodeURIComponent(incidentId)}` : '';
-  const response = await fetch(`${API_BASE_URL}/operator-workspace${query}`, {
-    signal,
-  });
-  return readJsonResponse<OperatorWorkspaceState>(response);
+  return fetchJson<OperatorWorkspaceState>(`/operator-workspace${query}`, { signal });
 }
 
 export async function addAnalystNote(body: {
@@ -61,18 +57,12 @@ export async function addNotebookEntry(
   );
 }
 export async function fetchNotebookEntries(notebookId: string, signal?: AbortSignal) {
-  const response = await fetch(
-    `${API_BASE_URL}/operator-workspace/notebooks/${encodeURIComponent(notebookId)}/entries`,
+  return fetchJson<NotebookEntry[]>(
+    `/operator-workspace/notebooks/${encodeURIComponent(notebookId)}/entries`,
     { signal },
   );
-  return readJsonResponse<NotebookEntry[]>(response);
 }
 
 async function post<Result>(path: string, body: object) {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  return readJsonResponse<Result>(response);
+  return fetchJson<Result>(path, jsonRequest(body));
 }

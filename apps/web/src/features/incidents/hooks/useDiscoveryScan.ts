@@ -6,24 +6,41 @@ import {
   requestDiscoveryScan,
   reprocessDiscoveryScan,
   continueDiscoveryScan,
+  type DiscoveryScan,
   type ReportingDays,
 } from '@/features/incidents/api/discoveryClient';
-import type {
-  ActiveIncidentsSnapshot,
-  DisasterType,
-} from '@/features/incidents/model/activeIncidents';
-import type { DiscoveryScanResponse } from '@/shared/api/generated/assistant';
+import type { DisasterType } from '@/features/incidents/model/activeIncidents';
+
+type ScanSelection = {
+  signal: AbortSignal;
+  run?: DiscoveryScan;
+  submitting: boolean;
+  requestError?: string;
+  pollError?: string;
+};
+
+function withRequestTimeout(signal: AbortSignal): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+}
+
+function replaceScanInUrl(scanId?: string) {
+  const url = new URL(window.location.href);
+  if (scanId) url.searchParams.set('scan', scanId);
+  else url.searchParams.delete('scan');
+  window.history.replaceState(null, '', url);
+}
 
 export function useDiscoveryScan() {
   const [days, setDays] = useState<ReportingDays>(7);
-  const [run, setRun] = useState<DiscoveryScanResponse>();
-  const [error, setError] = useState<string>();
-  const [submitting, setSubmitting] = useState(false);
+  const [selection, setSelection] = useState<ScanSelection>();
   const [search, setSearch] = useState('');
   const [hazard, setHazard] = useState<DisasterType>();
   const controller = useRef<AbortController | undefined>(undefined);
+  const run = selection?.run;
   const id = run?.scan_id;
   const running = run?.status === 'running';
+  const selectionSignal = selection?.signal;
+  const submitting = selection?.submitting ?? false;
 
   useEffect(() => () => controller.current?.abort(), []);
 
@@ -36,43 +53,47 @@ export function useDiscoveryScan() {
       return;
     const restoring = new AbortController();
     controller.current = restoring;
-    void fetchDiscoveryScan(
-      retainedId,
-      AbortSignal.any([restoring.signal, AbortSignal.timeout(20_000)]),
-    )
+    const signal = restoring.signal;
+    void fetchDiscoveryScan(retainedId, withRequestTimeout(signal))
       .then((value) => {
-        if (restoring.signal.aborted) return;
-        setRun(value);
-        setDays(value.reporting_days as ReportingDays);
+        if (signal.aborted) return;
+        setSelection({ signal, run: value, submitting: false });
+        setDays(value.reporting_days);
       })
       .catch(() => {
-        if (!restoring.signal.aborted)
-          setError(
-            'The retained scan could not be restored. Start a new scan or browse provider catalogs.',
-          );
+        if (!signal.aborted)
+          setSelection({
+            signal,
+            submitting: false,
+            requestError:
+              'The retained scan could not be restored. Start a new scan or browse provider catalogs.',
+          });
       });
     return () => restoring.abort();
   }, []);
 
   useEffect(() => {
-    if (!id || !running) return;
+    if (!id || !running || submitting || !selectionSignal) return;
     const polling = new AbortController();
+    const signal = AbortSignal.any([selectionSignal, polling.signal]);
     let timer: ReturnType<typeof setTimeout>;
+    const updateFromPoll = (changes: Pick<ScanSelection, 'run' | 'pollError'>) => {
+      setSelection((current) =>
+        current?.signal === selectionSignal ? { ...current, ...changes } : current,
+      );
+    };
     const poll = async () => {
+      if (signal.aborted) return;
       try {
-        const next = await fetchDiscoveryScan(
-          id,
-          AbortSignal.any([polling.signal, AbortSignal.timeout(20_000)]),
-        );
-        if (polling.signal.aborted) return;
-        setRun(next);
-        setError(undefined);
+        const next = await fetchDiscoveryScan(id, withRequestTimeout(signal));
+        if (signal.aborted) return;
+        updateFromPoll({ run: next, pollError: undefined });
         if (next.status !== 'running') return;
       } catch (caught) {
-        if (polling.signal.aborted) return;
-        setError(
-          `Scan status could not be refreshed; available results retained. ${caught instanceof Error ? caught.message : ''}`,
-        );
+        if (signal.aborted) return;
+        updateFromPoll({
+          pollError: `Scan status could not be refreshed. Available results are retained. ${caught instanceof Error ? caught.message : ''}`,
+        });
       }
       timer = setTimeout(() => void poll(), 2000);
     };
@@ -81,52 +102,51 @@ export function useDiscoveryScan() {
       polling.abort();
       clearTimeout(timer);
     };
-  }, [id, running]);
+  }, [id, running, selectionSignal, submitting]);
 
   const update = useCallback(
     async (
-      request: (signal: AbortSignal) => Promise<DiscoveryScanResponse>,
+      request: (signal: AbortSignal) => Promise<DiscoveryScan>,
       continuingId?: string,
     ) => {
       controller.current?.abort();
       const nextController = new AbortController();
       controller.current = nextController;
-      setSubmitting(true);
-      setError(undefined);
+      const signal = nextController.signal;
+      setSelection((current) => ({ signal, run: current?.run, submitting: true }));
       try {
-        let next: DiscoveryScanResponse;
+        let next: DiscoveryScan;
         try {
-          next = await request(
-            AbortSignal.any([nextController.signal, AbortSignal.timeout(20_000)]),
-          );
+          next = await request(withRequestTimeout(signal));
         } catch (caught) {
           if (
             !continuingId ||
-            nextController.signal.aborted ||
+            signal.aborted ||
             !(caught instanceof Error || caught instanceof DOMException) ||
             !['TimeoutError', 'AbortError', 'TypeError'].includes(caught.name)
           )
             throw caught;
           // A lost acknowledgement does not mean the server rejected Continue.
           // Read the existing scan with a fresh deadline; never repeat the POST.
-          next = await fetchDiscoveryScan(
-            continuingId,
-            AbortSignal.any([nextController.signal, AbortSignal.timeout(20_000)]),
-          );
+          next = await fetchDiscoveryScan(continuingId, withRequestTimeout(signal));
         }
-        if (!nextController.signal.aborted) {
-          setRun(next);
-          const url = new URL(window.location.href);
-          url.searchParams.set('scan', next.scan_id);
-          window.history.replaceState(null, '', url);
-          setSearch('');
-          setHazard(undefined);
-        }
+        if (signal.aborted) return;
+        setSelection({ signal, run: next, submitting: false });
+        replaceScanInUrl(next.scan_id);
+        setSearch('');
+        setHazard(undefined);
       } catch (caught) {
-        if (!nextController.signal.aborted)
-          setError(caught instanceof Error ? caught.message : 'Scan could not start.');
-      } finally {
-        if (!nextController.signal.aborted) setSubmitting(false);
+        if (signal.aborted) return;
+        setSelection((current) =>
+          current?.signal === signal
+            ? {
+                ...current,
+                submitting: false,
+                requestError:
+                  caught instanceof Error ? caught.message : 'Scan could not start.',
+              }
+            : current,
+        );
       }
     },
     [],
@@ -142,10 +162,17 @@ export function useDiscoveryScan() {
   const continueCollection = useCallback(async () => {
     if (id) await update((signal) => continueDiscoveryScan(id, signal), id);
   }, [id, update]);
+  const clear = useCallback(() => {
+    controller.current?.abort();
+    setSelection(undefined);
+    setSearch('');
+    setHazard(undefined);
+    replaceScanInUrl();
+  }, []);
 
   const snapshot = useMemo(() => {
     if (!run) return undefined;
-    const value = run.snapshot as ActiveIncidentsSnapshot;
+    const value = run.snapshot;
     const query = search.trim().toLowerCase();
     return {
       ...value,
@@ -166,7 +193,7 @@ export function useDiscoveryScan() {
     setDays,
     run,
     snapshot,
-    error,
+    error: selection?.requestError ?? selection?.pollError,
     submitting,
     start,
     reprocess,
@@ -175,13 +202,6 @@ export function useDiscoveryScan() {
     setSearch,
     hazard,
     setHazard,
-    clear: () => {
-      controller.current?.abort();
-      setSubmitting(false);
-      setRun(undefined);
-      const url = new URL(window.location.href);
-      url.searchParams.delete('scan');
-      window.history.replaceState(null, '', url);
-    },
+    clear,
   };
 }

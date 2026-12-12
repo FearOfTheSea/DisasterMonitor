@@ -412,21 +412,6 @@ def _wfs_params(
     }
 
 
-def _feature_collection(payload: object, label: str) -> list[object]:
-    if not isinstance(payload, dict) or payload.get("type") != "FeatureCollection":
-        raise DisasterProviderResponseError(
-            f"The GVP {label} response was not a GeoJSON FeatureCollection.",
-            reason_code="malformed_json",
-        )
-    features = payload.get("features")
-    if not isinstance(features, list):
-        raise DisasterProviderResponseError(
-            f"The GVP {label} response had no feature list.",
-            reason_code="malformed_json",
-        )
-    return features
-
-
 def _source_report_url(href: str | None) -> str | None:
     if not href:
         return None

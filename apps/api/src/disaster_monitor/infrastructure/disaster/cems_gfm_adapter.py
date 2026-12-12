@@ -7,8 +7,6 @@ from datetime import UTC, datetime, timedelta
 from math import isfinite
 from urllib.parse import quote
 
-import httpx
-
 from disaster_monitor.application.disaster import (
     DisasterQuery,
     ObservationKind,
@@ -18,7 +16,6 @@ from disaster_monitor.application.disaster import (
     WorldwideDisasterQuery,
     worldwide_retrieval_time_bounds,
 )
-from disaster_monitor.application.ports.geography import CountryCatalog
 from disaster_monitor.application.ports.temporal_normalization import (
     normalize_timestamp,
 )
@@ -35,11 +32,17 @@ from disaster_monitor.domain.disaster import (
 from disaster_monitor.infrastructure.disaster.errors import (
     DisasterProviderError,
     DisasterProviderResponseError,
+    empty_result,
+)
+from disaster_monitor.infrastructure.disaster.feed_adapter import (
+    OptionalGeographyFeedAdapter,
+)
+from disaster_monitor.infrastructure.disaster.geojson import (
+    feature_list,
+    projection_issue,
 )
 from disaster_monitor.infrastructure.disaster.http import (
     SnapshotCapture,
-    SourcePayloadRecorder,
-    build_snapshot_capture,
     post_json,
     validate_network_target,
 )
@@ -161,27 +164,12 @@ def build_gfm_search_payload(
     return body
 
 
-class CemsGfmAdapter:
+class CemsGfmAdapter(OptionalGeographyFeedAdapter):
     """Discover only GFM acquisitions with nonzero country-clipped flood pixels."""
 
     provider_name = "CEMS Global Flood Monitoring (GFM)"
     source_id = "cems-gfm-floods"
     allowed_hosts = _ALLOWED_HOSTS
-
-    def __init__(
-        self,
-        *,
-        geography: CountryCatalog | None = None,
-        client: httpx.AsyncClient | None = None,
-        snapshot_recorder: SourcePayloadRecorder | None = None,
-        timeout_seconds: float = 10.0,
-        max_response_bytes: int = 1_000_000,
-    ) -> None:
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._geography = geography
-        self._snapshot_recorder = snapshot_recorder
-        self._max_response_bytes = max_response_bytes
 
     async def find_recent_events(
         self, query: DisasterQuery, *, now: datetime
@@ -200,14 +188,7 @@ class CemsGfmAdapter:
         result = await self._find(
             query, now=now, country=query.country, geometry=geometry
         )
-        return ProviderBatch(
-            records=tuple(
-                item for item in result.records if isinstance(item, DisasterEvent)
-            ),
-            issues=result.issues,
-            scan_complete=result.scan_complete,
-            records_seen=result.records_seen,
-        )
+        return result.records_of_type(DisasterEvent)
 
     async def find_worldwide_events(
         self, query: WorldwideDisasterQuery, *, now: datetime
@@ -217,16 +198,7 @@ class CemsGfmAdapter:
         if query.disaster is not Disaster.FLOOD or query.limit <= 0:
             return ProviderBatch()
         result = await self._find(query, now=now, country=None, geometry=None)
-        return ProviderBatch(
-            records=tuple(
-                item
-                for item in result.records
-                if isinstance(item, WorldwideDisasterEvent)
-            ),
-            issues=result.issues,
-            scan_complete=result.scan_complete,
-            records_seen=result.records_seen,
-        )
+        return result.records_of_type(WorldwideDisasterEvent)
 
     async def _find(
         self,
@@ -239,9 +211,7 @@ class CemsGfmAdapter:
         search_body = build_gfm_search_payload(
             query, now=now, country_geometry=geometry
         )
-        search_capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        search_capture = self._capture(
             parameters={
                 "operation": "stac-search",
                 "collection": _GFM_COLLECTION,
@@ -264,7 +234,9 @@ class CemsGfmAdapter:
         )
         features = self._features(payload)
         if not features:
-            return ProviderBatch(issues=(_empty_result(),))
+            return ProviderBatch(
+                issues=(empty_result(CemsGfmAdapter.provider_name, label="CEMS GFM"),)
+            )
         result_limit = (
             min(_MAX_STAC_ITEMS, max(1, query.limit))
             if isinstance(query, WorldwideDisasterQuery)
@@ -412,9 +384,7 @@ class CemsGfmAdapter:
             "geometry": geometry or candidate.geometry,
             "properties": {},
         }
-        stats_capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        stats_capture = self._capture(
             parameters={
                 "operation": "clipped-statistics",
                 "scope": country.alpha3_code if country else "worldwide",
@@ -464,13 +434,7 @@ class CemsGfmAdapter:
                 "The EODC STAC response was not a FeatureCollection.",
                 reason_code="invalid_schema",
             )
-        features = document.get("features")
-        if not isinstance(features, list):
-            raise DisasterProviderResponseError(
-                "The EODC STAC response had no feature list.",
-                reason_code="invalid_schema",
-            )
-        return features
+        return feature_list(document, "EODC STAC")
 
     def _candidate(
         self,
@@ -544,10 +508,6 @@ class CemsGfmAdapter:
             "https://stac.eodc.eu/api/v1/collections/GFM/items/"
             f"{quote(item_id, safe='')}"
         )
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
 
 
 def _geometry(value: object, label: str) -> dict[str, object]:
@@ -649,33 +609,16 @@ def _invalid_record(index: int, error: Exception) -> ProviderIssue:
 
 
 def _provider_failure(index: int, error: DisasterProviderError) -> ProviderIssue:
-    failure = error.failure
-    return ProviderIssue(
+    return error.as_issue(
         CemsGfmAdapter.provider_name,
         "CEMS GFM: One clipped statistics request failed.",
-        reason_code=failure.reason_code,
-        retryable=failure.retryable,
-        http_status=failure.http_status,
-        detail=f"feature[{index}]: {failure.detail or str(error)}",
+        context=f"feature[{index}]",
     )
 
 
 def _country_projection_unusable(index: int) -> ProviderIssue:
-    return ProviderIssue(
+    return projection_issue(
         CemsGfmAdapter.provider_name,
+        index,
         "CEMS GFM: The country has no usable polygon for clipped flood statistics.",
-        reason_code="country_projection_unusable",
-        detail=(
-            "country catalog projection unavailable"
-            if index < 0
-            else f"feature[{index}] has no usable country projection"
-        ),
-    )
-
-
-def _empty_result() -> ProviderIssue:
-    return ProviderIssue(
-        CemsGfmAdapter.provider_name,
-        "CEMS GFM: The provider returned no matching records.",
-        reason_code="empty_result",
     )

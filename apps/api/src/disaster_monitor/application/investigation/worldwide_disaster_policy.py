@@ -1,13 +1,15 @@
 """Disaster policies for worldwide normalization and event selection."""
 
 import re
-from datetime import UTC, datetime
 from typing import Protocol
 
 from disaster_monitor.application.disaster import (
     WorldwideDisasterEvent,
     WorldwideDisasterQuery,
     WorldwideSelectionIntent,
+)
+from disaster_monitor.application.investigation.disaster_report_renderer import (
+    utc_text,
 )
 from disaster_monitor.domain.disaster import Disaster, MeasurementKind
 
@@ -65,7 +67,7 @@ class DefaultWorldwideDisasterPolicy:
             f"{event.source.publisher} reports the latest matching worldwide "
             f"{query.disaster.value} event as "
             f"{event.event_id}: {event.location}; event time "
-            f"{_utc_text(event.event_time)}."
+            f"{utc_text(event.event_time)}."
         )
 
     def response_type(self, query: WorldwideDisasterQuery) -> str:
@@ -141,7 +143,7 @@ class EarthquakeWorldwideDisasterPolicy(DefaultWorldwideDisasterPolicy):
             f"{event.source.publisher} identifies the {label} matching worldwide "
             "earthquake as "
             f"{event.event_id}: {event.location}; event time "
-            f"{_utc_text(event.event_time)};{magnitude}."
+            f"{utc_text(event.event_time)};{magnitude}."
         )
 
     def response_type(self, query: WorldwideDisasterQuery) -> str:
@@ -163,10 +165,6 @@ def default_worldwide_disaster_policy_registry() -> WorldwideDisasterPolicyRegis
     return WorldwideDisasterPolicyRegistry(
         {Disaster.EARTHQUAKE: EarthquakeWorldwideDisasterPolicy()}
     )
-
-
-def _utc_text(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 _STRONGEST_MARKERS = re.compile(

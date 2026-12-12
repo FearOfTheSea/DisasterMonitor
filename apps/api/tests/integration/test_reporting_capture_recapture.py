@@ -16,7 +16,7 @@ from disaster_monitor.application.incidents.discovery_report_versions import (
     assess_article_versions,
 )
 from disaster_monitor.application.incidents.discovery_scan import DiscoveryScanService
-from disaster_monitor.application.incidents.retained_reporting import (
+from disaster_monitor.application.ports.reporting_captures import (
     reporting_capture_id,
 )
 from disaster_monitor.application.sources.provider_registry import ProviderRegistry
@@ -175,9 +175,8 @@ async def test_old_capture_offset_validation_and_missing_owner_remain_explicit(
     http, _, run, original, *_ = retained
     for endpoint in endpoints(run):
         url = endpoint + reporting_capture_id(original)
-        assert (
-            await http.get(url, params={"offset": len(TEXT) + 1})
-        ).status_code == 422
+        for offset in (-1, len(TEXT) + 1, "bad"):
+            assert (await http.get(url, params={"offset": offset})).status_code == 422
         assert (
             await http.get(url.replace(run.scan_id, str(uuid4())))
         ).status_code == 404

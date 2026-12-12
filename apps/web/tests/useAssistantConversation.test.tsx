@@ -10,6 +10,22 @@ function jsonResponse(value: unknown, status = 200) {
   });
 }
 
+function transcriptResponse(id: string) {
+  return jsonResponse({
+    conversation_id: id,
+    created_at: '2026-08-21T10:00:00Z',
+    updated_at: '2026-08-21T10:00:00Z',
+    messages: [
+      {
+        id: `question:${id}`,
+        role: 'user',
+        content: `Question in ${id}`,
+        created_at: '2026-08-21T10:00:00Z',
+      },
+    ],
+  });
+}
+
 function persistedAssistantResponse() {
   return {
     message: 'Previous answer',
@@ -191,6 +207,66 @@ describe('useAssistantConversation', () => {
     expect(result.current.error).toBeNull();
   });
 
+  it('finishes a turn while its conversation list refresh is still pending', async () => {
+    const refresh = Promise.withResolvers<Response>();
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(
+        jsonResponse({ message: 'Answer.', conversation_id: 'new', model: 'fixture' }),
+      )
+      .mockReturnValueOnce(refresh.promise);
+    const { result } = renderHook(() => useAssistantConversation());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    let turn: ReturnType<typeof result.current.submit> | undefined;
+    act(() => {
+      turn = result.current.submit('Question');
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)?.content).toBe('Answer.'),
+    );
+    expect(result.current.status).toBe('idle');
+
+    await act(async () => {
+      refresh.resolve(jsonResponse([]));
+      expect(await turn).toMatchObject({ conversation_id: 'new' });
+    });
+  });
+
+  it('keeps the refreshed conversation list when the initial list finishes late', async () => {
+    const initial = Promise.withResolvers<Response>();
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockReturnValueOnce(initial.promise)
+      .mockResolvedValueOnce(
+        jsonResponse({ message: 'Answer.', conversation_id: 'new', model: 'fixture' }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse([
+          {
+            conversation_id: 'new',
+            created_at: '2026-08-21T10:00:00Z',
+            updated_at: '2026-08-21T10:01:00Z',
+            preview: 'Question',
+          },
+        ]),
+      );
+    const { result } = renderHook(() => useAssistantConversation());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await result.current.submit('Question');
+    });
+    await waitFor(() =>
+      expect(result.current.conversations[0]?.conversation_id).toBe('new'),
+    );
+
+    await act(async () => {
+      initial.resolve(jsonResponse([]));
+    });
+    expect(result.current.conversations[0]?.conversation_id).toBe('new');
+  });
+
   it('ignores a late conversation load after starting a new conversation', async () => {
     let resolveLoad: ((value: Response) => void) | undefined;
     const fetchMock = vi.spyOn(globalThis, 'fetch');
@@ -220,5 +296,58 @@ describe('useAssistantConversation', () => {
     });
     expect(result.current.conversationId).toBeNull();
     expect(result.current.messages).toEqual([]);
+  });
+
+  it('keeps the current transcript when a previous deletion completes late', async () => {
+    const deletion = Promise.withResolvers<Response>();
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(transcriptResponse('first'))
+      .mockReturnValueOnce(deletion.promise)
+      .mockResolvedValueOnce(transcriptResponse('second'));
+    const { result } = renderHook(() => useAssistantConversation());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    await act(() => result.current.selectConversation('first'));
+    let pendingDeletion: Promise<void> | undefined;
+    act(() => {
+      pendingDeletion = result.current.deleteConversation('first');
+    });
+    await act(() => result.current.selectConversation('second'));
+    await act(async () => {
+      deletion.resolve(new Response(null, { status: 204 }));
+      await pendingDeletion;
+    });
+
+    expect(result.current.conversationId).toBe('second');
+    expect(result.current.messages[0]?.content).toBe('Question in second');
+  });
+
+  it('waits for the selected transcript before submitting another turn', async () => {
+    const selection = Promise.withResolvers<Response>();
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(transcriptResponse('first'))
+      .mockReturnValueOnce(selection.promise)
+      .mockResolvedValueOnce(jsonResponse({ detail: 'Unexpected submission' }, 409));
+    const { result } = renderHook(() => useAssistantConversation());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await act(() => result.current.selectConversation('first'));
+    let pendingSelection: Promise<void> | undefined;
+    act(() => {
+      pendingSelection = result.current.selectConversation('second');
+    });
+
+    await act(async () => {
+      await expect(result.current.submit('Follow-up')).resolves.toBeUndefined();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      selection.resolve(transcriptResponse('second'));
+      await pendingSelection;
+    });
+    expect(result.current.conversationId).toBe('second');
   });
 });

@@ -11,11 +11,19 @@ from disaster_monitor.application.dto import (
     ModelResponse,
     ModelToolCall,
 )
-from disaster_monitor.domain.errors import ModelResponseError, ModelRuntimeError
+from disaster_monitor.domain.errors import ModelResponseError
+from disaster_monitor.infrastructure.chat_transport import (
+    OPENAI_COMPATIBLE,
+    ChatAdapter,
+    chat_messages,
+    chat_tools,
+)
 
 
-class OpenAICompatibleAdapter:
+class OpenAICompatibleAdapter(ChatAdapter):
     """Call any configured provider exposing ``/chat/completions``."""
+
+    _protocol = OPENAI_COMPATIBLE
 
     def __init__(
         self,
@@ -27,51 +35,26 @@ class OpenAICompatibleAdapter:
         max_tokens: int = 512,
         client: httpx.AsyncClient | None = None,
     ) -> None:
-        self._model_name = model_name
-        self._base_url = base_url.rstrip("/")
-        self._max_tokens = max_tokens
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        self._client = client or httpx.AsyncClient(
-            timeout=timeout_seconds, headers=headers
+        super().__init__(
+            model_name, base_url, timeout_seconds, max_tokens, client, api_key=api_key
         )
-        self._owns_client = client is None
 
     async def generate(self, request: ModelRequest) -> ModelResponse:
         payload: dict[str, Any] = {
             "model": self._model_name,
-            "messages": [
-                {"role": item.role, "content": item.content}
-                for item in request.messages
-            ],
+            "messages": chat_messages(request.messages),
             "max_tokens": request.max_tokens or self._max_tokens,
         }
         if request.tools:
-            payload["tools"] = [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": tool.name,
-                        "description": tool.description,
-                        "parameters": tool.parameters,
-                    },
-                }
-                for tool in request.tools
-            ]
+            payload["tools"] = chat_tools(request.tools)
             payload["tool_choice"] = "auto"
-        try:
-            response = await self._client.post(
-                f"{self._base_url}/chat/completions", json=payload
-            )
-            response.raise_for_status()
-        except httpx.HTTPError as error:
-            raise ModelRuntimeError(
-                "The configured model provider is unavailable or rejected the request."
-            ) from error
-        body = self._payload(response)
-        choices = body.get("choices")
-        choice = choices[0] if isinstance(choices, list) and choices else None
-        message = choice.get("message") if isinstance(choice, dict) else None
-        if not isinstance(message, dict):
+        body = await self._chat(
+            payload,
+            unavailable="The configured model provider is unavailable or rejected "
+            "the request.",
+        )
+        message = self._protocol.message(body)
+        if message is None:
             raise ModelResponseError("The model provider returned no chat message.")
         content = message.get("content")
         text = content if isinstance(content, str) else ""
@@ -86,34 +69,8 @@ class OpenAICompatibleAdapter:
         )
 
     async def check_readiness(self) -> ModelReadiness:
-        try:
-            response = await self._client.get(f"{self._base_url}/models")
-            response.raise_for_status()
-            body = self._payload(response)
-        except (httpx.HTTPError, ModelResponseError):
-            return ModelReadiness(False, False, self._model_name)
-        items = body.get("data")
-        available = isinstance(items, list) and any(
-            isinstance(item, dict) and item.get("id") == self._model_name
-            for item in items
-        )
-        return ModelReadiness(True, available, self._model_name)
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
-
-    @staticmethod
-    def _payload(response: httpx.Response) -> dict[str, Any]:
-        try:
-            body = response.json()
-        except ValueError as error:
-            raise ModelResponseError(
-                "The model provider returned invalid JSON."
-            ) from error
-        if not isinstance(body, dict):
-            raise ModelResponseError("The model provider returned an invalid payload.")
-        return body
+        available, model = await self._model_status()
+        return ModelReadiness(available, model is not None, self._model_name)
 
     @classmethod
     def _tool_calls(cls, value: object) -> tuple[ModelToolCall, ...]:

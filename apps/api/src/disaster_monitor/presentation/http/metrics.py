@@ -1,5 +1,8 @@
 """Low-cardinality Prometheus metrics for API and durable queue operations."""
 
+from time import perf_counter
+
+from fastapi.routing import APIRoute
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     CollectorRegistry,
@@ -8,9 +11,14 @@ from prometheus_client import (
     Histogram,
     generate_latest,
 )
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from disaster_monitor.application.agent.diagnostics import AgentCapabilityDiagnostic
 from disaster_monitor.domain.operations import IngestJobStatus
+
+_HTTP_METHODS = frozenset(
+    {"CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE"}
+)
 
 
 class OperationalMetrics:
@@ -60,3 +68,44 @@ class OperationalMetrics:
 
     def render(self) -> tuple[bytes, str]:
         return generate_latest(self.registry), CONTENT_TYPE_LATEST
+
+
+class HttpMetricsMiddleware:
+    """Measure requests without using client input as metric labels."""
+
+    def __init__(self, app: ASGIApp, *, metrics: OperationalMetrics) -> None:
+        self._app = app
+        self._metrics = metrics
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        method = scope["method"]
+        if method not in _HTTP_METHODS:
+            method = "OTHER"
+        status: int | None = None
+
+        async def record_response(message: Message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
+
+        started = perf_counter()
+        with self._metrics.in_progress.track_inprogress():
+            try:
+                await self._app(scope, receive, record_response)
+            except Exception:
+                if status is None:
+                    status = 500
+                raise
+            finally:
+                route = scope.get("route")
+                path = route.path_format if isinstance(route, APIRoute) else "unmatched"
+                if status is not None:
+                    self._metrics.requests.labels(method, path, str(status)).inc()
+                self._metrics.request_duration.labels(method, path).observe(
+                    perf_counter() - started
+                )

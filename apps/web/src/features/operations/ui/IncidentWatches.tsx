@@ -1,5 +1,7 @@
 'use client';
 
+import { timeWithFallback } from '@/shared/model/localTime';
+import { HAZARD_OPTIONS, disasterLabel } from '@/shared/model/hazards';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -10,13 +12,14 @@ import {
   markIncidentWatchTimelineRead,
   setIncidentWatchEnabled,
 } from '@/features/operations/api/incidentWatches';
-import type {
-  IncidentWatch,
-  IncidentWatchChange,
-  IncidentWatchCoverageState,
-  IncidentWatchEvent,
+import {
+  type IncidentWatch,
+  type IncidentWatchChange,
+  type IncidentWatchEvent,
+  WATCH_COVERAGE_LABELS,
+  watchScopeLabel,
 } from '@/features/operations/model/incidentWatch';
-import type { DisasterType } from '@/features/incidents/public';
+import { type DisasterType, isRenderableGeometry } from '@/features/incidents/public';
 import { useMonitoringReadiness } from '@/shared/hooks/useMonitoringReadiness';
 import {
   createRefreshController,
@@ -24,54 +27,13 @@ import {
   type RefreshController,
 } from '@/shared/model/refreshPolicy';
 
+const formatTime = timeWithFallback('Never');
+
 type IncidentWatchesProps = {
   onSelectIncident: (incident: IncidentWatchEvent) => void;
   refreshToken?: number;
   onDataChange?: () => void;
 };
-
-const DISASTERS: { value: DisasterType; label: string }[] = [
-  { value: 'earthquake', label: 'Earthquake' },
-  { value: 'flood', label: 'Flood' },
-  { value: 'wildfire', label: 'Wildfire' },
-  { value: 'landslide', label: 'Landslide' },
-  { value: 'drought', label: 'Drought' },
-  { value: 'tropical_cyclone', label: 'Tropical cyclone' },
-  { value: 'volcanic_eruption', label: 'Volcanic eruption' },
-];
-
-const COVERAGE_LABELS: Record<IncidentWatchCoverageState, string> = {
-  events_found: 'Events found',
-  no_matching_records: 'No matching records',
-  stale: 'Stale evidence',
-  degraded: 'Degraded',
-  unavailable: 'Unavailable',
-};
-
-function formatTime(value: string | null): string {
-  if (!value) return 'Never';
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
-}
-
-function watchLabel(watch: IncidentWatch): string {
-  return watch.scope.country_name ?? 'Worldwide';
-}
-
-function disasterLabel(disaster: DisasterType): string {
-  return DISASTERS.find((item) => item.value === disaster)?.label ?? disaster;
-}
-
-function hasMappableGeometry(incident: IncidentWatchEvent | null): boolean {
-  if (!incident?.geometry || incident.geometry.kind === 'descriptive') return false;
-  if (incident.geometry.kind === 'point') {
-    return incident.geometry.coordinates.length === 1;
-  }
-  if (incident.geometry.kind === 'track') {
-    return incident.geometry.coordinates.length >= 2;
-  }
-  return incident.geometry.coordinates.length >= 3;
-}
 
 export function IncidentWatches({
   onSelectIncident,
@@ -249,7 +211,7 @@ export function IncidentWatches({
             value={disaster}
             onChange={(event) => setDisaster(event.target.value as DisasterType)}
           >
-            {DISASTERS.map((item) => (
+            {HAZARD_OPTIONS.map((item) => (
               <option
                 key={item.value}
                 value={item.value}
@@ -333,7 +295,7 @@ export function IncidentWatches({
       ) : null}
       <div className="incident-watch-list">
         {watches.map((watch) => {
-          const label = watchLabel(watch);
+          const label = watchScopeLabel(watch);
           return (
             <article key={watch.watch_id} className="incident-watch-card">
               <div className="incident-watch-card-heading">
@@ -348,7 +310,7 @@ export function IncidentWatches({
               <div className="incident-watch-meta">
                 <span>
                   {watch.coverage_state
-                    ? COVERAGE_LABELS[watch.coverage_state]
+                    ? WATCH_COVERAGE_LABELS[watch.coverage_state]
                     : 'Not checked'}
                 </span>
                 <span>{watch.unread_change_count} unread</span>
@@ -385,7 +347,7 @@ export function IncidentWatches({
       {selectedWatch ? (
         <section className="incident-watch-timeline" aria-label="Watch timeline">
           <div className="operations-heading">
-            <h4>{watchLabel(selectedWatch)} timeline</h4>
+            <h4>{watchScopeLabel(selectedWatch)} timeline</h4>
             <button
               type="button"
               onClick={() => void markRead()}
@@ -422,7 +384,7 @@ export function IncidentWatches({
                     {change.incident.source.publisher}
                   </a>
                 ) : null}
-                {hasMappableGeometry(change.incident) && change.incident ? (
+                {change.incident && isRenderableGeometry(change.incident.geometry) ? (
                   <button
                     type="button"
                     onClick={() =>

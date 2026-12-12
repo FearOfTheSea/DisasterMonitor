@@ -2,9 +2,7 @@
 
 import gzip
 import io
-import ipaddress
 import json
-import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -12,14 +10,14 @@ from typing import Any
 import httpx
 
 from disaster_monitor.domain.collection import (
-    CollectionPage,
-    CollectionPartition,
     CollectionProviderError,
 )
 from disaster_monitor.domain.hazards.news_classification import disasters_in_text
 from disaster_monitor.domain.news import NewsFeedItem
-from disaster_monitor.infrastructure.news.collection_http import CollectionHttp
-from disaster_monitor.infrastructure.news.public_documents import public_document_host
+from disaster_monitor.infrastructure.news.gdelt_index import (
+    GdeltIndexProvider,
+    archive_publisher,
+)
 
 _MINUTE_ORDER = (1, 2, 0, *range(3, 15))
 _NOTICE = (
@@ -33,13 +31,24 @@ _NOTICE = (
 )
 
 
-class GdeltArchiveCollectionProvider:
+class GdeltArchiveCollectionProvider(GdeltIndexProvider):
     source_id = "gdelt-archive-discovery"
-    supports_alternates = False
-    supports_time_filter = True
     index_availability_delay = timedelta(minutes=5)
     queries = ("supported-hazard-headlines",)
     endpoint = "https://data.gdeltproject.org/gdeltv5/weblegacy/ngrams/"
+
+    _step = timedelta(minutes=1)
+    _notice = _NOTICE
+    _missing_notice = (
+        "GDELT archive HTTP404: a requested index file was unavailable. "
+        "Requested minute bounds remain in the collection journal. "
+        "This does not establish absence of reporting."
+    )
+    _invalid_notice = "GDELT archive excluded {} invalid metadata rows."
+    _cursor_error = "GDELT archive continuation is invalid."
+    _decoded_limit_error = "Archive decoded byte bound must be between1000 and16000000."
+    _decoded_limit = 16_000_000
+    _download_limit = 2_000_000
 
     def __init__(
         self,
@@ -50,110 +59,33 @@ class GdeltArchiveCollectionProvider:
         maximum_decoded_bytes: int = 8_000_000,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        if not 1000 <= maximum_decoded_bytes <= 16_000_000:
-            raise ValueError(
-                "Archive decoded byte bound must be between1000 and16000000."
-            )
-        self._maximum_decoded_bytes = maximum_decoded_bytes
-        self._clock = clock or (lambda: datetime.now(UTC))
-        self._http = CollectionHttp(
+        super().__init__(
             client=client,
             timeout_seconds=timeout_seconds,
             minimum_interval=minimum_interval,
+            maximum_decoded_bytes=maximum_decoded_bytes,
+            clock=clock,
         )
 
-    async def fetch_page(self, partition: CollectionPartition) -> CollectionPage:
-        minutes, index = self._position(partition)
-        if not minutes:
-            return CollectionPage(saturated=True, notices=(_NOTICE,))
-        minute = minutes[index]
-        name = minute.strftime("%Y%m%d%H%M00")
-        response = await self._http.get_bytes(
-            self.endpoint + name + ".toc.json.gz", {}, accepted_statuses=(200, 404)
-        )
-        leads: tuple[NewsFeedItem, ...] = ()
-        notices = [_NOTICE]
-        if response.status_code == 404:
-            notices.append(
-                "GDELT archive HTTP404: a requested index file was unavailable. "
-                "Requested minute bounds remain in the collection journal. "
-                "This does not establish absence of reporting."
-            )
-        else:
-            leads, invalid = self._leads(response.body, minute, name)
-            if invalid:
-                notices.append(
-                    f"GDELT archive excluded {invalid} invalid metadata rows."
-                )
-        next_cursor = (
-            f"{max(minutes).strftime('%Y%m%d%H%M00')}:{index + 1}"
-            if index + 1 < len(minutes)
-            else None
-        )
-        return CollectionPage(
-            leads=leads,
-            next_cursor=next_cursor,
-            # Headline-only filtering and index-time bounds are not complete
-            # publication coverage, even after every archive minute is checked.
-            saturated=True,
-            notices=tuple(notices),
-            requested_start=minute,
-            requested_end=minute + timedelta(minutes=1),
-        )
+    def _floor(self, stamp: datetime) -> datetime:
+        return stamp.replace(second=0, microsecond=0)
 
-    def _position(
-        self, partition: CollectionPartition
-    ) -> tuple[tuple[datetime, ...], int]:
-        def invalid() -> CollectionProviderError:
-            return CollectionProviderError(
-                "invalid_response", "GDELT archive continuation is invalid."
-            )
+    def _select_stamp(self, start: datetime, last: datetime, offset: int) -> datetime:
+        # Visit all occurrences of each heartbeat minute, newest first.
+        heartbeat = timedelta(minutes=15)
+        for minute in _MINUTE_ORDER:
+            latest = last - timedelta(minutes=(last.minute - minute) % 15)
+            count = (latest - start) // heartbeat + 1
+            if offset < count:
+                return latest - offset * heartbeat
+            offset -= count
+        raise AssertionError("Archive position must be inside the reporting window.")
 
-        if (
-            partition.query not in self.queries
-            or partition.alternate_for
-            or partition.end - partition.start > timedelta(days=32)
-        ):
-            raise invalid()
-        lower = partition.start.astimezone(UTC)
-        if lower.second or lower.microsecond:
-            lower = lower.replace(second=0, microsecond=0) + timedelta(minutes=1)
-        safe = self._clock().astimezone(UTC) - timedelta(minutes=5)
-        upper = min(partition.end - timedelta(microseconds=1), safe).replace(
-            second=0, microsecond=0
-        )
-        index = 0
-        if partition.cursor:
-            if not re.fullmatch(r"\d{14}:\d{1,5}", partition.cursor):
-                raise invalid()
-            value, position = partition.cursor.split(":")
-            try:
-                frozen = datetime.strptime(value, "%Y%m%d%H%M%S").replace(tzinfo=UTC)
-            except ValueError as error:
-                raise invalid() from error
-            if frozen.second or not lower <= frozen <= upper:
-                raise invalid()
-            upper, index = frozen, int(position)
-        count = int((upper - lower).total_seconds() // 60) + 1
-        if count <= 0:
-            if partition.cursor:
-                raise invalid()
-            return (), 0
-        if index >= count:
-            raise invalid()
-        minutes = tuple(
-            sorted(
-                (lower + timedelta(minutes=i) for i in range(count)),
-                key=lambda minute: (
-                    _MINUTE_ORDER.index(minute.minute % 15),
-                    -minute.timestamp(),
-                ),
-            )
-        )
-        return minutes, index
+    def _filename(self, stamp: str, query: str) -> str:
+        return stamp + ".toc.json.gz"
 
     def _leads(
-        self, body: bytes, minute: datetime, name: str
+        self, body: bytes, stamp: datetime, filename: str, url: str
     ) -> tuple[tuple[NewsFeedItem, ...], int]:
         try:
             if body[:2] == b"\x1f\x8b":
@@ -177,15 +109,12 @@ class GdeltArchiveCollectionProvider:
         leads: dict[str, NewsFeedItem] = {}
         invalid = 0
         for row in rows:
-            lead = _lead(row, minute, self.endpoint + name + ".toc.json.gz")
+            lead = _lead(row, stamp, url)
             if lead is None:
                 invalid += 1
             elif disasters_in_text(lead.title):
                 leads.setdefault(lead.canonical_url, lead)
         return tuple(leads.values()), invalid
-
-    async def aclose(self) -> None:
-        await self._http.aclose()
 
 
 def _lead(
@@ -203,15 +132,9 @@ def _lead(
         or not isinstance(row.get("date"), str)
     ):
         return None
-    host = public_document_host(url)
+    host = archive_publisher(url)
     if host is None:
         return None
-    try:
-        if not ipaddress.ip_address(host).is_global:
-            return None
-    except ValueError:
-        # Domain names are resolved and pinned by the publisher reader, not here.
-        pass
     try:
         stamp = datetime.fromisoformat(row["date"].replace("Z", "+00:00"))
         if stamp.tzinfo is None or stamp.astimezone(UTC) != minute:

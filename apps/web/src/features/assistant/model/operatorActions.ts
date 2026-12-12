@@ -1,27 +1,20 @@
-import type {
-  CreateIncidentWatchOperatorActionResponse,
-  OpenPanelOperatorActionResponse,
-  SetTimeWindowOperatorActionResponse,
-  ShowLayerOperatorActionResponse,
-} from '@/shared/api/generated/assistant';
-import { MAP_LAYER_REGISTRY, type MapLayerId } from '@/features/map/public';
 import {
+  MAP_LAYER_REGISTRY,
   MAP_TIME_WINDOWS,
   setMapLayerVisibility,
   setMapTimeWindow,
+  type MapLayerId,
   type MapLayerState,
   type MapTimeWindow,
 } from '@/features/map/public';
+import type { OperatorAction } from '@/shared/types/assistant';
 
-export type OperatorAction =
-  | OpenPanelOperatorActionResponse
-  | SetTimeWindowOperatorActionResponse
-  | ShowLayerOperatorActionResponse
-  | CreateIncidentWatchOperatorActionResponse;
-export type OperatorPanelId = 'findings' | 'sources' | 'watches' | 'operations';
+type OperatorPanelId = 'findings' | 'sources' | 'watches' | 'operations';
 
-export type AutomaticOperatorActionResult = {
-  mapLayerState: MapLayerState;
+type MapLayerUpdate = (state: MapLayerState) => MapLayerState;
+
+type AutomaticOperatorActionPlan = {
+  updateMapLayers?: MapLayerUpdate;
   openPanels: OperatorPanelId[];
 };
 
@@ -38,34 +31,33 @@ const TIME_ACTIONS = new Set(
 const LAYER_IDS = new Set(MAP_LAYER_REGISTRY.map((layer) => layer.id));
 const WATCH_INTERVALS = new Set([900, 1800, 3600, 21600, 86400]);
 
-export function executeAutomaticOperatorActions(
+export function planAutomaticOperatorActions(
   actions: readonly OperatorAction[],
-  mapLayerState: MapLayerState,
-): AutomaticOperatorActionResult {
+): AutomaticOperatorActionPlan {
   if (!operatorActionsAreConsistent(actions)) {
-    return { mapLayerState, openPanels: [] };
+    return { openPanels: [] };
   }
 
-  let nextMapLayerState = mapLayerState;
+  const updates: MapLayerUpdate[] = [];
   const openPanels: OperatorPanelId[] = [];
   for (const action of actions) {
     if (action.risk !== 'automatic') continue;
     if (action.action_type === 'open_panel') {
       openPanels.push(action.value);
     } else if (action.action_type === 'set_time_window') {
-      nextMapLayerState = setMapTimeWindow(
-        nextMapLayerState,
-        action.value as MapTimeWindow,
-      );
+      const timeWindow = action.value as MapTimeWindow;
+      updates.push((state) => setMapTimeWindow(state, timeWindow));
     } else if (action.action_type === 'show_layer') {
-      nextMapLayerState = setMapLayerVisibility(
-        nextMapLayerState,
-        action.value as MapLayerId,
-        true,
-      );
+      const layer = action.value as MapLayerId;
+      updates.push((state) => setMapLayerVisibility(state, layer, true));
     }
   }
-  return { mapLayerState: nextMapLayerState, openPanels };
+  return {
+    updateMapLayers: updates.length
+      ? (state) => updates.reduce((current, update) => update(current), state)
+      : undefined,
+    openPanels,
+  };
 }
 
 export function operatorActionsAreConsistent(

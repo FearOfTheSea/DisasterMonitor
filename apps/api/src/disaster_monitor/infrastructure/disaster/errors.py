@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from disaster_monitor.application.disaster import ProviderIssue
 from disaster_monitor.application.ports.provider_failures import ProviderFailureReason
 
 
@@ -21,6 +22,31 @@ class DisasterProviderError(RuntimeError):
     def __init__(self, message: str, *, failure: ProviderFailure | None = None) -> None:
         super().__init__(message)
         self.failure = failure or ProviderFailure(ProviderFailureReason.NETWORK_ERROR)
+
+    def as_issue(
+        self, provider: str, message: str, *, context: str | None = None
+    ) -> ProviderIssue:
+        """Keep transport metadata and optionally locate a recoverable failure."""
+        failure = self.failure
+        detail = failure.detail
+        if context is not None:
+            detail = f"{context}: {detail or str(self)}"
+        return ProviderIssue(
+            provider,
+            message,
+            reason_code=failure.reason_code,
+            retryable=failure.retryable,
+            http_status=failure.http_status,
+            detail=detail,
+        )
+
+
+def empty_result(provider: str, *, label: str | None = None) -> ProviderIssue:
+    return ProviderIssue(
+        provider,
+        f"{label or provider}: The provider returned no matching records.",
+        reason_code="empty_result",
+    )
 
 
 class DisasterProviderResponseError(DisasterProviderError):

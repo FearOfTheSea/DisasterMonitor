@@ -1,5 +1,6 @@
 'use client';
 
+import { timeWithFallback } from '@/shared/model/localTime';
 import { useState, type ReactNode } from 'react';
 
 import type { ActiveIncidentsStatus } from '@/features/incidents/hooks/useActiveIncidents';
@@ -22,9 +23,13 @@ import {
   AUTHORITY_LABELS,
   disasterLabel,
   incidentDateOnly,
+  VIEW_LABELS,
+  sourceTimestamp,
 } from '@/features/incidents/ui/incidentPresentation';
 import type { MapTimeWindow } from '@/shared/model/displayTimeWindow';
 import { DataAgeBadge } from '@/shared/ui/DataAgeBadge';
+
+const formatTime = timeWithFallback('Unknown');
 
 type ActiveIncidentsPanelProps = {
   discoveryControls?: ReactNode;
@@ -66,12 +71,6 @@ function ChevronIcon() {
       <path d="m6 3 5 5-5 5" />
     </svg>
   );
-}
-
-function formatTime(value: string | null): string {
-  if (!value) return 'Unknown';
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
 function formatRelativeTime(value: string | null, reference?: string): string {
@@ -123,23 +122,6 @@ function observationKindLabel(observation: ActiveIncident): string {
   return observation.observation_kind === 'preliminary_event'
     ? 'Preliminary event report'
     : 'Acquisition record';
-}
-
-const VIEW_LABELS: Record<IncidentView, string> = {
-  recent: 'Recent onset',
-  ongoing: 'Ongoing',
-  recently_updated: 'Recently updated',
-  historical: 'Historical window',
-};
-
-function sourceTimestamp(incident: ActiveIncident): { label: string; value: string } {
-  if (incident.source.updated_at) {
-    return { label: 'Source updated', value: incident.source.updated_at };
-  }
-  if (incident.source.published_at) {
-    return { label: 'Source published', value: incident.source.published_at };
-  }
-  return { label: 'Source retrieved', value: incident.source.retrieved_at };
 }
 
 export function ActiveIncidentsPanel({

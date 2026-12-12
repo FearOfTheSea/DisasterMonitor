@@ -1,4 +1,7 @@
-import { matchesApiSchema } from '@/shared/api/generated/assistant';
+import {
+  matchesApiSchema,
+  type MultimodalStateResponse,
+} from '@/shared/api/generated/assistant';
 import type {
   AnalyticalMapFeature,
   CommonOperationalPicture,
@@ -9,14 +12,13 @@ import type {
 } from '@/shared/types/assistant';
 
 export function isMultimodalEvidenceState(
-  value: unknown,
-): value is MultimodalEvidenceState {
-  if (!matchesApiSchema('MultimodalStateResponse', value)) return false;
-  const state = value as MultimodalEvidenceState;
+  state: unknown,
+): state is MultimodalStateResponse {
+  if (!matchesApiSchema('MultimodalStateResponse', state)) return false;
   return (
-    Array.isArray(state.assets) &&
-    Array.isArray(state.associations) &&
-    Array.isArray(state.observations) &&
+    state.assets !== undefined &&
+    state.associations !== undefined &&
+    state.observations !== undefined &&
     state.assets.every(
       (asset) =>
         nonEmpty(
@@ -66,10 +68,9 @@ export function isMultimodalEvidenceState(
 }
 
 export function isCommonOperationalPicture(
-  value: unknown,
-): value is CommonOperationalPicture {
-  if (!matchesApiSchema('CommonOperationalPictureResponse', value)) return false;
-  const cop = value as CommonOperationalPicture;
+  cop: unknown,
+): cop is CommonOperationalPicture {
+  if (!matchesApiSchema('CommonOperationalPictureResponse', cop)) return false;
   return (
     cop.layers.length > 0 &&
     cop.layers.every(
@@ -101,20 +102,24 @@ export function copMatchesMultimodalState(
   );
 }
 
-function referencesStayWithinState(state: MultimodalEvidenceState): boolean {
-  const assets = new Set(state.assets.map((item) => item.asset_id));
-  const associations = new Set(state.associations.map((item) => item.association_id));
-  return (
-    state.associations.every(
-      (item) =>
-        assets.has(item.asset_id) && item.physical_event_id === state.physical_event_id,
-    ) &&
-    state.observations.every(
-      (item) =>
-        assets.has(item.asset_id) &&
-        associations.has(item.association_id) &&
-        item.physical_event_id === state.physical_event_id,
-    )
+function referencesStayWithinState(state: MultimodalStateResponse): boolean {
+  const assets = new Set((state.assets ?? []).map((item) => item.asset_id));
+  const associationAssets = new Map<string, string>();
+  for (const association of state.associations ?? []) {
+    const existingAsset = associationAssets.get(association.association_id);
+    if (
+      !assets.has(association.asset_id) ||
+      association.physical_event_id !== state.physical_event_id ||
+      (existingAsset !== undefined && existingAsset !== association.asset_id)
+    ) {
+      return false;
+    }
+    associationAssets.set(association.association_id, association.asset_id);
+  }
+  return (state.observations ?? []).every(
+    (item) =>
+      associationAssets.get(item.association_id) === item.asset_id &&
+      item.physical_event_id === state.physical_event_id,
   );
 }
 
@@ -391,8 +396,10 @@ function nonEmpty(...values: string[]): boolean {
 }
 
 function sameStrings(left: string[], right: string[]): boolean {
+  const leftValues = new Set(left);
+  const rightValues = new Set(right);
   return (
-    new Set(left).size === new Set(right).size &&
-    [...new Set(left)].every((item) => new Set(right).has(item))
+    leftValues.size === rightValues.size &&
+    [...leftValues].every((item) => rightValues.has(item))
   );
 }

@@ -10,7 +10,7 @@ from disaster_monitor.infrastructure.disaster.copernicus_ems_mapping_adapter imp
 )
 from disaster_monitor.infrastructure.disaster.registrations.common import (
     RegistrationContext,
-    situation_capabilities,
+    worldwide_situation_registration,
 )
 
 
@@ -26,17 +26,6 @@ def _registration(
 ) -> ProviderRegistration:
     adapter = CopernicusRapidMappingAdapter(
         disaster=disaster,
-        snapshot_recorder=context.snapshot_recorder,
-        timeout_seconds=context.settings.disaster_provider_timeout_seconds,
-        max_response_bytes=context.settings.disaster_provider_max_response_bytes,
+        **context.http_options(),
     )
-    return ProviderRegistration(
-        adapter.provider_name,
-        adapter,
-        situation_capabilities(frozenset({disaster}), worldwide=True),
-        tier=ProviderTier.SECONDARY,
-        source_id=adapter.source_id,
-        allowed_hosts=adapter.allowed_hosts,
-        situation_provider=adapter,
-        worldwide_situation_provider=adapter,
-    )
+    return worldwide_situation_registration(adapter, disaster, ProviderTier.SECONDARY)

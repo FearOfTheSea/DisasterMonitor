@@ -1,8 +1,8 @@
 """Trusted operator identity at the HTTP boundary."""
 
-from typing import cast
+from typing import Annotated, cast
 
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 
 from disaster_monitor.application.ports.operator_identity import (
     TrustedOperatorIdentityPolicy,
@@ -16,6 +16,11 @@ def get_trusted_operator_identity_policy(
         TrustedOperatorIdentityPolicy,
         request.app.state.dependencies.operator_identity,
     )
+
+
+OperatorPolicy = Annotated[
+    TrustedOperatorIdentityPolicy, Depends(get_trusted_operator_identity_policy)
+]
 
 
 def trusted_operator_id(request: Request, policy: TrustedOperatorIdentityPolicy) -> str:

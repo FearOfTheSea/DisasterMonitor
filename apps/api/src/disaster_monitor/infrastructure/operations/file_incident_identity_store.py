@@ -5,16 +5,13 @@ from pathlib import Path
 
 from disaster_monitor.infrastructure.private_files import (
     atomic_private_write,
-    restrict_private_path,
-    verify_private_path,
+    private_state_path,
 )
 
 
 class FileIncidentIdentityStore:
     def __init__(self, path: Path, *, maximum_bytes: int = 32 * 1024 * 1024):
-        self._path, self._maximum_bytes = path.resolve(), maximum_bytes
-        if self._path.is_file() and not verify_private_path(self._path):
-            restrict_private_path(self._path, backup=True)
+        self._path, self._maximum_bytes = private_state_path(path), maximum_bytes
 
     def read(self) -> str | None:
         if not self._path.is_file():

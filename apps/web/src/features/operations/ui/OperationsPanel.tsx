@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 
+import { timeWithFallback } from '@/shared/model/localTime';
 import {
   fetchCountryCatalogStatus,
   fetchEvidenceHistory,
@@ -60,11 +61,7 @@ type OperationsPanelProps = {
   section?: OperationsSection | 'all';
 };
 
-function formatTime(value: string | null) {
-  if (!value) return 'Never';
-  const time = new Date(value);
-  return Number.isNaN(time.getTime()) ? value : time.toLocaleString();
-}
+const formatTime = timeWithFallback('Never');
 
 function formatDuration(seconds: number | null) {
   if (seconds === null) return 'Not available';

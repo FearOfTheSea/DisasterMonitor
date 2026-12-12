@@ -6,12 +6,9 @@ from dataclasses import dataclass
 from disaster_monitor.application.incidents.discovery_report_versions import (
     publisher_article_version,
 )
-from disaster_monitor.application.incidents.models import ActiveIncident
 from disaster_monitor.application.ports.reporting_captures import (
     ReportingCaptureReader,
-)
-from disaster_monitor.application.ports.reporting_captures import (
-    reporting_capture_id as reporting_capture_id,
+    reporting_capture_id,
 )
 from disaster_monitor.domain.discovery import DiscoveryArticle
 
@@ -53,16 +50,6 @@ async def read_retained_reporting(
         raise LookupError("This source capture is not retained in this collection.")
     # Validate the address again at the consumer boundary; never alias a newer body.
     return retained_article_page((archived,), capture_id, offset=offset)
-
-
-def retained_reporting_page(
-    incident: ActiveIncident, capture_id: str, *, offset: int = 0
-) -> RetainedReportingPage:
-    """Read only captures belonging to this retained incident; never fetch a URL."""
-    reports = incident.discovery_event.reports if incident.discovery_event else ()
-    return retained_article_page(
-        (report.article for report in reports), capture_id, offset=offset
-    )
 
 
 def retained_article_page(

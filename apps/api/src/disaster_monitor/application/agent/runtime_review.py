@@ -5,6 +5,8 @@ import copy
 from disaster_monitor.application.agent.models import (
     AgentExecutionState,
     AgentReview,
+    EvidenceSufficiencyAssessment,
+    EvidenceSufficiencyState,
     EvidenceWorkspace,
     ReviewDecision,
 )
@@ -13,14 +15,11 @@ from disaster_monitor.application.agent.planning import (
     validate_follow_up_plan,
 )
 from disaster_monitor.application.agent.sufficiency import (
-    EvidenceSufficiencyAssessment,
-    EvidenceSufficiencyState,
     assess_evidence_sufficiency,
     follow_up_option,
 )
 from disaster_monitor.application.agent.tooling import ToolRegistry, execute_plan
 from disaster_monitor.application.agent.trace import TraceEventKind
-from disaster_monitor.application.disaster import ProviderIssue
 from disaster_monitor.application.ports.agent_model import AgentModel
 from disaster_monitor.domain.multimodal import MultimodalAsset
 
@@ -53,26 +52,21 @@ class AgentReviewCoordinator:
         *,
         interpretation_failed: bool,
     ) -> AgentReview | None:
-        if self._agent_model is None:
+        def finish(source: str) -> None:
             state.trace.record(
                 TraceEventKind.REVIEW_DECISION,
                 decision=ReviewDecision.FINISH.value,
-                source="no_model",
+                source=source,
             )
+
+        if self._agent_model is None:
+            finish("no_model")
             return None
         if interpretation_failed:
-            state.trace.record(
-                TraceEventKind.REVIEW_DECISION,
-                decision=ReviewDecision.FINISH.value,
-                source="interpretation_failure",
-            )
+            finish("interpretation_failure")
             return None
         if state.model_call_count >= MAX_MODEL_CALLS:
-            state.trace.record(
-                TraceEventKind.REVIEW_DECISION,
-                decision=ReviewDecision.FINISH.value,
-                source="model_budget",
-            )
+            finish("model_budget")
             return None
         try:
             review = await self._agent_model.review_progress(state.task, assessment)
@@ -83,11 +77,7 @@ class AgentReviewCoordinator:
                 operation="review_progress",
                 counted=True,
             )
-            state.trace.record(
-                TraceEventKind.REVIEW_DECISION,
-                decision=ReviewDecision.FINISH.value,
-                source="invalid_model",
-            )
+            finish("invalid_model")
             return None
         state.model_call_count += 1
         state.trace.record(
@@ -98,11 +88,7 @@ class AgentReviewCoordinator:
         if not isinstance(review, AgentReview) or not isinstance(
             review.decision, ReviewDecision
         ):
-            state.trace.record(
-                TraceEventKind.REVIEW_DECISION,
-                decision=ReviewDecision.FINISH.value,
-                source="invalid_model",
-            )
+            finish("invalid_model")
             return None
         state.trace.record(
             TraceEventKind.REVIEW_DECISION,
@@ -168,22 +154,20 @@ class AgentReviewCoordinator:
                 trace_phase="followup",
             )
         except Exception:
-            self._restore_after_failed_retry(state, workspace_before, warnings_before)
-            state.trace.record(
-                TraceEventKind.FOLLOWUP_EXECUTED,
-                option_id=option.option_id,
-                result="failed",
-            )
+            result = "failed"
+            restore = True
         else:
-            if self._retry_should_restore(state, option.option_id, workspace_before):
-                self._restore_after_failed_retry(
-                    state, workspace_before, warnings_before
-                )
-            state.trace.record(
-                TraceEventKind.FOLLOWUP_EXECUTED,
-                option_id=option.option_id,
-                result="completed",
+            result = "completed"
+            restore = self._retry_should_restore(
+                state, option.option_id, workspace_before
             )
+        if restore:
+            self._restore_after_failed_retry(state, workspace_before, warnings_before)
+        state.trace.record(
+            TraceEventKind.FOLLOWUP_EXECUTED,
+            option_id=option.option_id,
+            result=result,
+        )
         self.assess(state, "followup")
 
     @staticmethod
@@ -225,18 +209,13 @@ class AgentReviewCoordinator:
     ) -> None:
         if not assessment.follow_up_options:
             return
-        issues: tuple[ProviderIssue, ...] = ()
-        if state.workspace.event_batch is not None:
-            issues += tuple(
-                issue for issue in state.workspace.event_batch.issues if issue.retryable
-            )
-        if state.workspace.situation_batch is not None:
-            issues += tuple(
-                issue
-                for issue in state.workspace.situation_batch.issues
-                if issue.retryable
-            )
-        retry_messages = {issue.message for issue in issues}
+        retry_messages = {
+            issue.message
+            for batch in (state.workspace.event_batch, state.workspace.situation_batch)
+            if batch is not None
+            for issue in batch.issues
+            if issue.retryable
+        }
         state.warnings[:] = [
             warning for warning in state.warnings if warning not in retry_messages
         ]

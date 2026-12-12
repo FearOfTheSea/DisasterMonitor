@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { fetchActiveIncidents } from '@/features/incidents/api/incidentsClient';
+import { toActiveIncidentsSnapshot } from '@/features/incidents/api/incidentResponse';
 import type {
   ActiveIncident,
   ActiveIncidentsSnapshot,
@@ -46,7 +47,12 @@ function readCachedSnapshot(key: string): ActiveIncidentsSnapshot | undefined {
     if (!matchesApiSchema('ActiveIncidentsSnapshotResponse', parsed)) {
       return undefined;
     }
-    return { ...(parsed as ActiveIncidentsSnapshot), availability: 'offline-cache' };
+    const cachedAt = 'cached_at' in parsed ? parsed.cached_at : undefined;
+    return {
+      ...toActiveIncidentsSnapshot(parsed),
+      availability: 'offline-cache',
+      cached_at: typeof cachedAt === 'string' ? cachedAt : undefined,
+    };
   } catch {
     return undefined;
   }

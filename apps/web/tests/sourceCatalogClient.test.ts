@@ -58,4 +58,15 @@ describe('sourceCatalogClient', () => {
     );
     await expect(fetchSourceCatalog()).rejects.toThrow(/invalid response/i);
   });
+
+  it('loads an empty catalog when the server omits the sources field', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ catalog_version: '2.8.0' })),
+    );
+
+    await expect(fetchSourceCatalog()).resolves.toEqual({
+      catalog_version: '2.8.0',
+      sources: [],
+    });
+  });
 });

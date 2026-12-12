@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
@@ -26,10 +27,12 @@ from disaster_monitor.infrastructure.geography.country_catalog_source import (
 from disaster_monitor.infrastructure.geography.country_catalog_storage import (
     VersionedCountryCatalogStore,
     _deserialize_status,
-    _json_object,
-    _replace_status,
-    _required_string,
     _serialize_status,
+)
+from disaster_monitor.infrastructure.geography.country_catalog_values import (
+    aware_utc,
+    json_object,
+    required_string,
 )
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
@@ -69,92 +72,91 @@ class AutonomousCountryCatalogUpdater:
     async def update(
         self, trigger: CountryCatalogUpdateTrigger
     ) -> CountryCatalogUpdateStatus:
-        now = _aware_utc(self._clock())
+        now = aware_utc(self._clock())
         if self._lock.locked() or not self._store.acquire_lease(now):
-            current = self.status()
-            return _replace_status(
-                current,
+            return replace(
+                self.status(),
                 state=CountryCatalogUpdateState.RUNNING,
                 trigger=trigger,
                 message="A country catalog update is already running.",
             )
-        async with self._lock:
-            previous = self.status()
-            running = _replace_status(
-                previous,
-                state=CountryCatalogUpdateState.RUNNING,
-                trigger=trigger,
-                last_attempt_at=now,
-                message="Fetching and validating autonomous country metadata.",
-                failure_code=None,
+        try:
+            async with self._lock:
+                return await self._run_update(trigger, now)
+        finally:
+            self._store.release_lease()
+
+    async def _run_update(
+        self, trigger: CountryCatalogUpdateTrigger, now: datetime
+    ) -> CountryCatalogUpdateStatus:
+        running = replace(
+            self.status(),
+            state=CountryCatalogUpdateState.RUNNING,
+            trigger=trigger,
+            last_attempt_at=now,
+            message="Fetching and validating autonomous country metadata.",
+            failure_code=None,
+        )
+        self._write_status(running)
+        try:
+            completed = await self._refresh_catalog(running, now)
+        except asyncio.CancelledError:
+            try:
+                self._write_status(
+                    replace(
+                        running,
+                        state=CountryCatalogUpdateState.FAILED,
+                        message=(
+                            "Catalog update was interrupted. "
+                            "The active version was retained."
+                        ),
+                        failure_code="update_interrupted",
+                    )
+                )
+            except OSError:
+                _LOGGER.exception(
+                    "Could not record the interrupted country catalog update"
+                )
+            raise
+        except Exception as error:
+            _LOGGER.exception("Autonomous country catalog update failed closed")
+            completed = replace(
+                running,
+                state=CountryCatalogUpdateState.FAILED,
+                message="Catalog update failed. The active version was retained.",
+                failure_code=_failure_code(error),
             )
-            try:
-                self._write_status(running)
-            except Exception:
-                self._store.release_lease()
-                raise
-            try:
-                snapshot = await self._source.fetch()
-                payload = build_country_catalog_payload(
-                    snapshot, minimum_country_count=self._minimum_country_count
-                )
-                serialized = serialize_country_catalog(payload)
-                metadata = _json_object(payload.get("metadata"))
-                version = _required_string(metadata, "version")
-                countries = cast(list[object], payload["countries"])
-                sources = _source_versions(snapshot)
-                if version == previous.active_version:
-                    completed = CountryCatalogUpdateStatus(
-                        state=CountryCatalogUpdateState.UNCHANGED,
-                        active_version=version,
-                        country_count=len(countries),
-                        automatic_updates_enabled=self._automatic_updates_enabled,
-                        trigger=trigger,
-                        last_attempt_at=now,
-                        last_success_at=now,
-                        message=(
-                            f"Catalog {version} is already active with "
-                            f"{len(countries)} countries."
-                        ),
-                        sources=sources,
-                    )
-                else:
-                    self._store.promote(payload, serialized)
-                    completed = CountryCatalogUpdateStatus(
-                        state=CountryCatalogUpdateState.UPDATED,
-                        active_version=version,
-                        country_count=len(countries),
-                        automatic_updates_enabled=self._automatic_updates_enabled,
-                        trigger=trigger,
-                        last_attempt_at=now,
-                        last_success_at=now,
-                        message=(
-                            f"Promoted catalog {version} with {len(countries)} "
-                            "countries after all validation gates passed."
-                        ),
-                        sources=sources,
-                    )
-            except Exception as error:
-                _LOGGER.exception("Autonomous country catalog update failed closed")
-                completed = CountryCatalogUpdateStatus(
-                    state=CountryCatalogUpdateState.FAILED,
-                    active_version=previous.active_version,
-                    country_count=previous.country_count,
-                    automatic_updates_enabled=self._automatic_updates_enabled,
-                    trigger=trigger,
-                    last_attempt_at=now,
-                    last_success_at=previous.last_success_at,
-                    message=(
-                        "Catalog update failed closed; the previous version remains "
-                        "active and the scheduler will retry automatically."
-                    ),
-                    failure_code=_failure_code(error),
-                    sources=previous.sources,
-                )
-            finally:
-                self._store.release_lease()
-            self._write_status(completed)
-            return completed
+        self._write_status(completed)
+        return completed
+
+    async def _refresh_catalog(
+        self, running: CountryCatalogUpdateStatus, now: datetime
+    ) -> CountryCatalogUpdateStatus:
+        snapshot = await self._source.fetch()
+        payload = build_country_catalog_payload(
+            snapshot, minimum_country_count=self._minimum_country_count
+        )
+        version = required_string(json_object(payload.get("metadata")), "version")
+        count = len(cast(list[object], payload["countries"]))
+        sources = _source_versions(snapshot)
+        if version == running.active_version:
+            state = CountryCatalogUpdateState.UNCHANGED
+            message = f"Catalog {version} is already active with {count} countries."
+        else:
+            self._store.promote(payload, serialize_country_catalog(payload))
+            state = CountryCatalogUpdateState.UPDATED
+            message = (
+                f"Promoted catalog {version} with {count} countries after validation."
+            )
+        return replace(
+            running,
+            state=state,
+            active_version=version,
+            country_count=count,
+            last_success_at=now,
+            message=message,
+            sources=sources,
+        )
 
     def _write_status(self, status: CountryCatalogUpdateStatus) -> None:
         self._store.write_status(_serialize_status(status))
@@ -182,23 +184,26 @@ class CountryCatalogAutomation:
         self._task: asyncio.Task[None] | None = None
 
     def status(self) -> CountryCatalogUpdateStatus:
-        current = self._updater.status()
+        return self._with_schedule(self._updater.status())
+
+    def _with_schedule(
+        self, current: CountryCatalogUpdateStatus
+    ) -> CountryCatalogUpdateStatus:
         next_scheduled = (
             next_country_catalog_update_at(
                 current,
-                now=_aware_utc(self._clock()),
+                now=aware_utc(self._clock()),
                 retry_interval=self._retry_interval,
             )
             if self._automatic_updates_enabled
             else None
         )
-        return _replace_status(current, next_scheduled_at=next_scheduled)
+        return replace(current, next_scheduled_at=next_scheduled)
 
     async def request_update(
         self, trigger: CountryCatalogUpdateTrigger
     ) -> CountryCatalogUpdateStatus:
-        await self._updater.update(trigger)
-        return self.status()
+        return self._with_schedule(await self._updater.update(trigger))
 
     async def start(self) -> None:
         if not self._automatic_updates_enabled or self._task is not None:
@@ -211,14 +216,14 @@ class CountryCatalogAutomation:
     async def _run(self) -> None:
         while not self._stop.is_set():
             current = self.status()
-            now = _aware_utc(self._clock())
+            now = aware_utc(self._clock())
             due = current.next_scheduled_at
             if due is not None and due <= now:
                 result = await self._updater.update(
                     CountryCatalogUpdateTrigger.SCHEDULED
                 )
                 current = self.status()
-                now = _aware_utc(self._clock())
+                now = aware_utc(self._clock())
                 due = (
                     now + timedelta(minutes=1)
                     if result.state == CountryCatalogUpdateState.RUNNING
@@ -247,7 +252,7 @@ def next_country_catalog_update_at(
     retry_interval: timedelta,
 ) -> datetime:
     """Return first-of-month due time or a bounded retry after failure."""
-    current = _aware_utc(now)
+    current = aware_utc(now)
     month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     if status.last_success_at is not None and status.last_success_at >= month_start:
         return _next_month(month_start)
@@ -270,12 +275,6 @@ def _failure_code(error: Exception) -> str:
     if isinstance(error, OSError):
         return "storage_failure"
     return "update_failed"
-
-
-def _aware_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        raise ValueError("Country catalog automation requires timezone-aware time.")
-    return value.astimezone(UTC)
 
 
 def _next_month(month_start: datetime) -> datetime:

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from enum import StrEnum
 from hashlib import sha256
 
+from disaster_monitor.application.ground_imagery.models import (
+    RegionResolution,
+    RegionResolutionState,
+)
 from disaster_monitor.application.ports.ground_imagery.geometry import (
     GeometryComputationError,
     RegionGeometryEngine,
@@ -42,25 +44,6 @@ HAZARD_FALLBACK_RADII_KM: dict[Disaster, float] = {
 }
 
 
-class RegionResolutionState(StrEnum):
-    """Outcome of selecting a geographic subject for imagery."""
-
-    RESOLVED = "resolved"
-    AMBIGUOUS = "ambiguous"
-    NEEDS_REGION = "needs_region"
-
-
-@dataclass(frozen=True, slots=True)
-class RegionResolution:
-    """Region result plus selectable alternatives and honest diagnostics."""
-
-    state: RegionResolutionState
-    region: ImageryRegionVersion | None
-    alternatives: tuple[RegionEvidence, ...] = ()
-    warnings: tuple[str, ...] = ()
-    reason_code: str | None = None
-
-
 class GroundImageryRegionResolver:
     """Apply the documented source-priority policy without merging events."""
 
@@ -91,6 +74,83 @@ class GroundImageryRegionResolver:
     ) -> RegionResolution:
         """Resolve a region with optional administrative lookup when needed."""
         margin = self._validated_margin(context_margin_km)
+        preferred = self._preferred_region(context, user_region, margin)
+        if preferred is not None:
+            return preferred
+
+        place_candidates, place_warnings = await self._reported_place_candidates(
+            context
+        )
+        if place_candidates:
+            selected = self._select_candidates(place_candidates)
+            if selected is None:
+                return RegionResolution(
+                    state=RegionResolutionState.AMBIGUOUS,
+                    region=None,
+                    alternatives=tuple(place_candidates),
+                    reason_code="ambiguous_place_boundary",
+                    warnings=(
+                        "The reported place has multiple plausible administrative "
+                        "boundaries. Choose one before preparing imagery.",
+                    ),
+                )
+            return self._resolved(
+                context,
+                self._combine_geometry(selected),
+                source_footprints=tuple(selected),
+                association=AssociationStatus.POSSIBLE,
+                margin_km=margin,
+                point_fallback=False,
+                warnings=(
+                    *place_warnings,
+                    "This region represents reported administrative context; it is "
+                    "not a measured impact perimeter.",
+                ),
+            )
+
+        return self._fallback_region(context, fallback_radius_km, place_warnings)
+
+    def resolve(
+        self,
+        context: IncidentImageryContext,
+        *,
+        user_region: MultiPolygon | None = None,
+        context_margin_km: float | None = None,
+        fallback_radius_km: float | None = None,
+    ) -> RegionResolution:
+        """Resolve synchronously when no asynchronous place lookup is configured."""
+        if self._place_lookup is not None and context.reported_places:
+            raise RuntimeError(
+                "A configured place lookup requires resolve_async so boundary "
+                "downloads remain explicit and bounded."
+            )
+        margin = self._validated_margin(context_margin_km)
+        preferred = self._preferred_region(context, user_region, margin)
+        if preferred is not None:
+            return preferred
+        return self._fallback_region(context, fallback_radius_km)
+
+    def plan_grid(
+        self,
+        region: MultiPolygon,
+        sensor: Sensor,
+        *,
+        overview: bool = True,
+    ) -> ImageryGrid:
+        """Delegate metric output-grid planning to the geometry adapter."""
+        return self._geometry.plan_grid(region, sensor, overview=overview)
+
+    async def aclose(self) -> None:
+        close = getattr(self._place_lookup, "aclose", None)
+        if close is not None:
+            await close()
+
+    def _preferred_region(
+        self,
+        context: IncidentImageryContext,
+        user_region: MultiPolygon | None,
+        margin: float,
+    ) -> RegionResolution | None:
         if user_region is not None:
             return self._resolved(
                 context,
@@ -131,37 +191,14 @@ class GroundImageryRegionResolver:
                 margin_km=margin,
                 point_fallback=False,
             )
+        return None
 
-        place_candidates, place_warnings = await self._reported_place_candidates(
-            context
-        )
-        if place_candidates:
-            selected = self._select_candidates(place_candidates)
-            if selected is None:
-                return RegionResolution(
-                    state=RegionResolutionState.AMBIGUOUS,
-                    region=None,
-                    alternatives=tuple(place_candidates),
-                    reason_code="ambiguous_place_boundary",
-                    warnings=(
-                        "The reported place has multiple plausible administrative "
-                        "boundaries. Choose one before preparing imagery.",
-                    ),
-                )
-            return self._resolved(
-                context,
-                self._combine_geometry(selected),
-                source_footprints=tuple(selected),
-                association=AssociationStatus.POSSIBLE,
-                margin_km=margin,
-                point_fallback=False,
-                warnings=(
-                    *place_warnings,
-                    "This region represents reported administrative context; it is "
-                    "not a measured impact perimeter.",
-                ),
-            )
-
+    def _fallback_region(
+        self,
+        context: IncidentImageryContext,
+        fallback_radius_km: float | None,
+        place_warnings: tuple[str, ...] = (),
+    ) -> RegionResolution:
         if (
             context.verified_point is not None
             and context.disaster in HAZARD_FALLBACK_RADII_KM
@@ -215,144 +252,6 @@ class GroundImageryRegionResolver:
             warnings.append(
                 "Satellite acquisition footprints were ignored as geography; a tile "
                 "center is not an event location."
-            )
-        return RegionResolution(
-            state=RegionResolutionState.NEEDS_REGION,
-            region=None,
-            warnings=tuple(warnings),
-            reason_code="needs_region",
-        )
-
-    def resolve(
-        self,
-        context: IncidentImageryContext,
-        *,
-        user_region: MultiPolygon | None = None,
-        context_margin_km: float | None = None,
-        fallback_radius_km: float | None = None,
-    ) -> RegionResolution:
-        """Resolve synchronously when no asynchronous place lookup is configured."""
-        if self._place_lookup is not None and context.reported_places:
-            raise RuntimeError(
-                "A configured place lookup requires resolve_async so boundary "
-                "downloads remain explicit and bounded."
-            )
-        return self._resolve_without_lookup(
-            context,
-            user_region=user_region,
-            context_margin_km=context_margin_km,
-            fallback_radius_km=fallback_radius_km,
-        )
-
-    def plan_grid(
-        self,
-        region: MultiPolygon,
-        sensor: Sensor,
-        *,
-        overview: bool = True,
-    ) -> ImageryGrid:
-        """Delegate metric output-grid planning to the geometry adapter."""
-        return self._geometry.plan_grid(region, sensor, overview=overview)
-
-    async def aclose(self) -> None:
-        close = getattr(self._place_lookup, "aclose", None)
-        if close is not None:
-            await close()
-
-    def _resolve_without_lookup(
-        self,
-        context: IncidentImageryContext,
-        *,
-        user_region: MultiPolygon | None,
-        context_margin_km: float | None,
-        fallback_radius_km: float | None,
-    ) -> RegionResolution:
-        margin = self._validated_margin(context_margin_km)
-        if user_region is not None:
-            return self._resolved(
-                context,
-                user_region,
-                source_footprints=(self._user_evidence(context, user_region),),
-                association=AssociationStatus.USER_SELECTED,
-                margin_km=margin,
-                point_fallback=False,
-            )
-        candidates = self._priority_candidates(context)
-        if candidates:
-            selected = self._select_candidates(candidates)
-            if selected is None:
-                return RegionResolution(
-                    state=RegionResolutionState.AMBIGUOUS,
-                    region=None,
-                    alternatives=tuple(candidates),
-                    reason_code="ambiguous_region",
-                    warnings=(
-                        "Multiple plausible geographic components are available. "
-                        "Choose a component before preparing imagery.",
-                    ),
-                )
-            return self._resolved(
-                context,
-                self._combine_geometry(selected),
-                source_footprints=tuple(selected),
-                association=(
-                    AssociationStatus.CONFIRMED
-                    if any(
-                        item.association is AssociationStatus.CONFIRMED
-                        for item in selected
-                    )
-                    else AssociationStatus.POSSIBLE
-                ),
-                margin_km=margin,
-                point_fallback=False,
-            )
-        if (
-            context.verified_point is not None
-            and context.disaster in HAZARD_FALLBACK_RADII_KM
-            and (
-                context.disaster is not Disaster.TROPICAL_CYCLONE
-                or context.verified_point_is_land_impact
-            )
-        ):
-            radius = (
-                HAZARD_FALLBACK_RADII_KM[context.disaster]
-                if fallback_radius_km is None
-                else fallback_radius_km
-            )
-            if not 0 < radius <= 200:
-                raise ValueError(
-                    "The point fallback radius must be between 0 and 200 km."
-                )
-            source = RegionSource(
-                source_id=f"incident:{context.incident_id}:point",
-                source_kind=RegionSourceKind.VERIFIED_EVENT_POINT,
-                publisher="Incident evidence",
-                reference=context.incident_id,
-            )
-            point_evidence = RegionEvidence(
-                evidence_id=f"point:{context.incident_id}",
-                geometry=None,
-                source=source,
-                association=AssociationStatus.CONFIRMED,
-                semantic_role="verified event point",
-            )
-            return self._resolved_point(
-                context, context.verified_point, point_evidence, radius
-            )
-        warnings = [
-            (
-                "No defensible impact, modeled, place, or verified-point geography "
-                "is available. The incident remains visible, but imagery needs a "
-                "selected region."
-            )
-        ]
-        if any(
-            item.source.source_kind is RegionSourceKind.ACQUISITION_FOOTPRINT
-            for item in context.evidence
-        ):
-            warnings.append(
-                "Satellite acquisition footprints were ignored as geography; a "
-                "tile center is not an event location."
             )
         return RegionResolution(
             state=RegionResolutionState.NEEDS_REGION,
@@ -583,8 +482,4 @@ __all__ = [
     "DEFAULT_CONTEXT_MARGIN_KM",
     "GroundImageryRegionResolver",
     "HAZARD_FALLBACK_RADII_KM",
-    "IncidentImageryContext",
-    "RegionResolution",
-    "RegionResolutionState",
-    "RegionResolver",
 ]

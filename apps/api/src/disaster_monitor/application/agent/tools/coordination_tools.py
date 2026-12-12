@@ -30,6 +30,7 @@ from disaster_monitor.application.investigation.coordination_supervision import 
 )
 from disaster_monitor.application.investigation.disaster_report_renderer import (
     DisasterReportRenderer,
+    utc_text,
 )
 from disaster_monitor.application.investigation.specialist_executor import (
     SpecialistExecutor,
@@ -175,14 +176,14 @@ def compose_report(
         event = packet.event
         event_detail = (
             f"The selected event is {event.event_id} at {event.location}, "
-            f"{event.event_time.astimezone(UTC).isoformat().replace('+00:00', 'Z')}."
+            f"{utc_text(event.event_time)}."
         )
         if facts:
             fact_lines = "\n".join(
                 f"- {fact.label}: {fact.value} ({fact.status.value}). Source: "
                 f"{fact.source.publisher} â€” {fact.source.title} "
                 f"({fact.source.canonical_url}); fresh as of "
-                f"{_utc_text(fact.source.effective_at)}."
+                f"{utc_text(fact.source.effective_at)}."
                 for fact in facts
             )
         else:
@@ -201,7 +202,7 @@ def compose_report(
             ReportSection("Conflicts and uncertainty", conflicts),
             ReportSection(
                 "Report freshness",
-                f"Evidence retrieved at {_utc_text(retrieved_at)}.",
+                f"Evidence retrieved at {utc_text(retrieved_at)}.",
             ),
         )
         message = "\n\n".join(f"## {item.title}\n{item.content}" for item in sections)
@@ -252,19 +253,8 @@ def compose_report(
     return DisasterReport(
         message=message,
         response_type="current_disaster",
-        selected_event=SelectedEventSummary(
-            event_id=packet.event.event_id,
-            disaster=packet.event.disaster,
-            location=packet.event.location,
-            event_time=packet.event.event_time,
-            geometry=packet.event.geometry,
-            measurements=packet.event.measurements,
-            source=packet.event.source,
-            location_source=packet.event.location_source,
-            provider_ids=packet.event.provider_ids,
-            lineage_ids=packet.event.lineage_ids,
-            geography_status=packet.event.geography_status,
-            supplemental_geometry=packet.supplemental_geometry,
+        selected_event=SelectedEventSummary.from_event(
+            packet.event, packet.supplemental_geometry
         ),
         retrieval_time=retrieved_at,
         sources=packet.sources,
@@ -285,7 +275,3 @@ def _focused_category(needs: tuple[InformationNeed, ...]) -> str | None:
     }
     focused = [mapping[item] for item in needs if item in mapping]
     return focused[0] if len(focused) == 1 else None
-
-
-def _utc_text(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")

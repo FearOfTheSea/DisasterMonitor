@@ -442,6 +442,14 @@ async def test_multimodal_state_and_cop_preserve_ew_and_geometry_lineage() -> No
     with pytest.raises(ValueError, match="asset lineage"):
         replace(layer, source_asset_ids=("asset:wrong",))
 
+    other_asset = replace(asset, asset_id="asset:other")
+    with pytest.raises(ValueError, match="observation lineage"):
+        replace(
+            state,
+            assets=(asset, other_asset),
+            observations=(replace(observations[0], asset_id=other_asset.asset_id),),
+        )
+
     changed = build_multimodal_evidence_state(
         ew_state,
         (asset,),

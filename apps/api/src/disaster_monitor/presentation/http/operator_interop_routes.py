@@ -21,6 +21,7 @@ from disaster_monitor.application.operator_workspace.service import (
     OperatorWorkspaceService,
 )
 from disaster_monitor.domain.operator_workspace import NotebookEntryKind
+from disaster_monitor.presentation.http.error_handlers import input_errors
 from disaster_monitor.presentation.http.field_report_routes import (
     get_operator_workspace_service,
 )
@@ -38,18 +39,20 @@ from disaster_monitor.presentation.http.operator_interop_schemas import (
 router = APIRouter()
 
 
-@router.post(
-    "/operator-workspace/notes",
-    tags=["operator-workspace"],
-    status_code=status.HTTP_201_CREATED,
-)
+WorkspaceDep = Annotated[
+    OperatorWorkspaceService, Depends(get_operator_workspace_service)
+]
+
+
+workspace = APIRouter(prefix="/operator-workspace", tags=["operator-workspace"])
+
+
+@workspace.post("/notes", status_code=status.HTTP_201_CREATED)
 async def add_analyst_note(
     body: AnalystNoteRequest,
-    service: Annotated[
-        OperatorWorkspaceService, Depends(get_operator_workspace_service)
-    ],
+    service: WorkspaceDep,
 ) -> dict[str, object]:
-    try:
+    with input_errors():
         return asdict(
             await service.add_note(
                 incident_id=body.incident_id,
@@ -57,22 +60,14 @@ async def add_analyst_note(
                 tags=tuple(body.tags),
             )
         )
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.post(
-    "/operator-workspace/bookmarks",
-    tags=["operator-workspace"],
-    status_code=status.HTTP_201_CREATED,
-)
+@workspace.post("/bookmarks", status_code=status.HTTP_201_CREATED)
 async def add_bookmark(
     body: BookmarkRequest,
-    service: Annotated[
-        OperatorWorkspaceService, Depends(get_operator_workspace_service)
-    ],
+    service: WorkspaceDep,
 ) -> dict[str, object]:
-    try:
+    with input_errors():
         return asdict(
             await service.add_bookmark(
                 incident_id=body.incident_id,
@@ -81,43 +76,27 @@ async def add_bookmark(
                 label=body.label,
             )
         )
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.post(
-    "/operator-workspace/runbooks",
-    tags=["operator-workspace"],
-    status_code=status.HTTP_201_CREATED,
-)
+@workspace.post("/runbooks", status_code=status.HTTP_201_CREATED)
 async def add_runbook(
     body: RunbookTemplateRequest,
-    service: Annotated[
-        OperatorWorkspaceService, Depends(get_operator_workspace_service)
-    ],
+    service: WorkspaceDep,
 ) -> dict[str, object]:
-    try:
+    with input_errors():
         return asdict(
             await service.create_runbook_template(
                 name=body.name, steps=tuple(body.steps)
             )
         )
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.post(
-    "/operator-workspace/notebooks",
-    tags=["operator-workspace"],
-    status_code=status.HTTP_201_CREATED,
-)
+@workspace.post("/notebooks", status_code=status.HTTP_201_CREATED)
 async def create_case_notebook(
     body: CaseNotebookRequest,
-    service: Annotated[
-        OperatorWorkspaceService, Depends(get_operator_workspace_service)
-    ],
+    service: WorkspaceDep,
 ) -> dict[str, object]:
-    try:
+    with input_errors():
         return asdict(
             await service.create_notebook(
                 title=body.title,
@@ -125,21 +104,13 @@ async def create_case_notebook(
                 incident_ids=tuple(body.incident_ids),
             )
         )
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.post(
-    "/operator-workspace/notebooks/{notebook_id}/entries",
-    tags=["operator-workspace"],
-    status_code=status.HTTP_201_CREATED,
-)
+@workspace.post("/notebooks/{notebook_id}/entries", status_code=status.HTTP_201_CREATED)
 async def add_case_notebook_entry(
     notebook_id: str,
     body: NotebookEntryRequest,
-    service: Annotated[
-        OperatorWorkspaceService, Depends(get_operator_workspace_service)
-    ],
+    service: WorkspaceDep,
 ) -> dict[str, object]:
     try:
         return asdict(
@@ -160,15 +131,10 @@ async def add_case_notebook_entry(
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.get(
-    "/operator-workspace/notebooks/{notebook_id}/entries",
-    tags=["operator-workspace"],
-)
+@workspace.get("/notebooks/{notebook_id}/entries")
 async def case_notebook_entries(
     notebook_id: str,
-    service: Annotated[
-        OperatorWorkspaceService, Depends(get_operator_workspace_service)
-    ],
+    service: WorkspaceDep,
 ) -> list[dict[str, object]]:
     try:
         return [asdict(item) for item in await service.notebook_entries(notebook_id)]
@@ -178,11 +144,9 @@ async def case_notebook_entries(
         ) from error
 
 
-@router.get("/operator-workspace", tags=["operator-workspace"])
+@workspace.get("")
 async def operator_workspace(
-    service: Annotated[
-        OperatorWorkspaceService, Depends(get_operator_workspace_service)
-    ],
+    service: WorkspaceDep,
     incident_id: Annotated[str | None, Query()] = None,
     global_scope: bool = False,
 ) -> dict[str, object]:
@@ -191,19 +155,20 @@ async def operator_workspace(
     )
 
 
+router.include_router(workspace)
+
+
 @router.post("/mapping-workflows", tags=["interoperability"])
 async def mapping_workflow(body: MappingWorkflowRequest) -> dict[str, object]:
-    try:
+    with input_errors():
         return asdict(
             build_mapping_workflow_package(incident_id=body.incident_id, aoi=body.aoi)
         )
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.post("/evidence-packages", tags=["interoperability"])
 async def create_evidence_package(body: EvidencePackageCreateRequest) -> Response:
-    try:
+    with input_errors():
         content = EvidencePackageBuilder().build(
             incident_id=body.incident_id,
             incident_snapshot=body.incident_snapshot,
@@ -214,8 +179,6 @@ async def create_evidence_package(body: EvidencePackageCreateRequest) -> Respons
             software_version=body.software_version,
             policy_versions=tuple(body.policy_versions),
         )
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
     return Response(
         content,
         media_type="application/zip",

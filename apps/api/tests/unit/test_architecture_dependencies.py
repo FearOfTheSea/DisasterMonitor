@@ -20,6 +20,7 @@ INFRASTRUCTURE_COMPOSITION_MODULES = {
     "disaster_monitor.infrastructure.composition",
     "disaster_monitor.infrastructure.composition_builders",
     "disaster_monitor.infrastructure.composition_models",
+    "disaster_monitor.infrastructure.discovery_composition",
     "disaster_monitor.infrastructure.operations.runtime",
 }
 INFRASTRUCTURE_COMPOSITION_PREFIXES = (
@@ -33,10 +34,7 @@ INFRASTRUCTURE_APPLICATION_SURFACE = {
     "disaster_monitor.application.multimodal",
     "disaster_monitor.application.ports",
     "disaster_monitor.application.prompts.visual_analysis",
-    "disaster_monitor.application.satellite_imagery",
     "disaster_monitor.application.source_intelligence",
-    "disaster_monitor.application.source_catalog",
-    "disaster_monitor.application.weather_alerts",
     "disaster_monitor.application.ground_imagery.models",
 }
 
@@ -85,8 +83,6 @@ def test_domain_imports_only_standard_library() -> None:
 def test_compatibility_facades_do_not_accumulate_implementations() -> None:
     facades = (
         DOMAIN / "disaster.py",
-        APPLICATION / "investigation" / "current_disaster_report.py",
-        APPLICATION / "services" / "current_disaster_report.py",
         APPLICATION / "ingestion" / "operational_ingestion.py",
         APPLICATION / "agent" / "task_normalization.py",
         INFRASTRUCTURE / "composition.py",
@@ -169,6 +165,32 @@ def test_infrastructure_imports_only_application_contract_surface() -> None:
                 violations.append(f"{path.relative_to(SRC)} imports {name}")
 
     assert violations == []
+
+
+def test_ground_imagery_contracts_do_not_import_workflow_implementations() -> None:
+    models = "disaster_monitor.application.ground_imagery.models"
+    contracts = (
+        APPLICATION / "ground_imagery" / "models.py",
+        *_python_files(APPLICATION / "ports" / "ground_imagery"),
+    )
+    violations = [
+        f"{path.relative_to(SRC)} imports {name}"
+        for path in contracts
+        for name in _imports(path)
+        if name.startswith("disaster_monitor.application.ground_imagery.")
+        and name != models
+    ]
+
+    assert violations == []
+
+
+def test_agent_model_port_imports_models_without_the_sufficiency_policy() -> None:
+    agent = "disaster_monitor.application.agent."
+    assert {
+        name
+        for name in _imports(APPLICATION / "ports" / "agent_model.py")
+        if name.startswith(agent)
+    } == {f"{agent}models"}
 
 
 def test_concrete_adapters_are_constructed_only_in_composition_modules() -> None:

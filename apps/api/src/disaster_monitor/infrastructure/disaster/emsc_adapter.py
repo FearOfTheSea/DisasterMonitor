@@ -2,10 +2,9 @@
 
 import re
 from datetime import datetime
+from functools import partial
 from math import isfinite
 from urllib.parse import urlencode
-
-import httpx
 
 from disaster_monitor.application.disaster import (
     DisasterQuery,
@@ -13,11 +12,8 @@ from disaster_monitor.application.disaster import (
     ProviderIssue,
     WorldwideDisasterEvent,
     WorldwideDisasterQuery,
-    WorldwideSelectionIntent,
     retrieval_time_bounds,
-    worldwide_retrieval_time_bounds,
 )
-from disaster_monitor.application.ports.geography import CountryCatalog
 from disaster_monitor.application.ports.temporal_normalization import (
     normalize_timestamp,
 )
@@ -26,7 +22,6 @@ from disaster_monitor.domain.disaster import (
     Country,
     Disaster,
     DisasterEvent,
-    EarthquakeEvent,
     EventGeographyStatus,
     EventMeasurement,
     MeasurementKind,
@@ -34,14 +29,21 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     point_event_geometry,
 )
+from disaster_monitor.infrastructure.disaster.earthquake_geojson import (
+    earthquake_event,
+    earthquake_feature_batch,
+)
 from disaster_monitor.infrastructure.disaster.errors import (
     DisasterProviderResponseError,
+    empty_result,
 )
-from disaster_monitor.infrastructure.disaster.http import (
-    SourcePayloadRecorder,
-    build_snapshot_capture,
-    get_json,
+from disaster_monitor.infrastructure.disaster.fdsn_query import (
+    country_search,
+    worldwide_search,
 )
+from disaster_monitor.infrastructure.disaster.feed_adapter import GeographicFeedAdapter
+from disaster_monitor.infrastructure.disaster.geojson import invalid_event
+from disaster_monitor.infrastructure.disaster.http import captured_snapshot_id
 
 EMSC_QUERY_URL = "https://www.seismicportal.eu/fdsnws/event/1/query"
 _EMSC_CATALOG = "EMSC-RTS"
@@ -71,72 +73,24 @@ def _place_mentions_country(place: str, country: Country) -> bool:
     )
 
 
-def _base_params(
-    *, starttime: datetime, endtime: datetime, limit: int, orderby: str
-) -> dict[str, str | int | float]:
-    return {
-        "format": "json",
-        "catalog": _EMSC_CATALOG,
-        "starttime": starttime.isoformat(),
-        "endtime": endtime.isoformat(),
-        "minmagnitude": 4.5,
-        "orderby": orderby,
-        "limit": limit,
-    }
-
-
 def build_emsc_params(
     query: DisasterQuery, *, now: datetime
 ) -> dict[str, str | int | float]:
     """Build a bounded EMSC request from normalized country geography."""
     starttime, endtime = retrieval_time_bounds(query, now=now)
-    regional_event_query = bool(
-        query.location_hint
-        and query.date_from is not None
-        and query.date_to is not None
-    )
-    generic_query = (
-        not any(
-            (
-                query.discriminator("event_id"),
-                query.date_from,
-                query.date_to,
-                query.prefecture,
-                query.city,
-                query.location_hint,
-                query.latitude is not None and query.longitude is not None,
-                query.discriminator("magnitude") is not None,
-            )
-        )
-        and query.selection_intent is WorldwideSelectionIntent.STRONGEST
-    )
-    params = _base_params(
-        starttime=starttime,
-        endtime=endtime,
-        limit=50,
-        orderby=("magnitude" if generic_query or regional_event_query else "time"),
-    )
-    area = query.country.geographic_area
-    params.update(
-        {
-            "minlatitude": area.min_latitude,
-            "maxlatitude": area.max_latitude,
-            "minlongitude": area.min_longitude,
-            "maxlongitude": area.max_longitude,
-        }
-    )
-    if query.latitude is not None and query.longitude is not None:
-        params.update(
-            {
-                "minlatitude": max(area.min_latitude, query.latitude - 2),
-                "maxlatitude": min(area.max_latitude, query.latitude + 2),
-                "minlongitude": max(area.min_longitude, query.longitude - 2),
-                "maxlongitude": min(area.max_longitude, query.longitude + 2),
-            }
-        )
-    query_magnitude = query.discriminator("magnitude")
-    if query_magnitude is not None:
-        params["minmagnitude"] = float(query_magnitude) - 0.1
+    search = country_search(query)
+    params: dict[str, str | int | float] = {
+        "format": "json",
+        "catalog": _EMSC_CATALOG,
+        "starttime": starttime.isoformat(),
+        "endtime": endtime.isoformat(),
+        "minmagnitude": 4.5
+        if search.minimum_magnitude is None
+        else search.minimum_magnitude,
+        "orderby": search.order_by,
+        "limit": 50,
+        **search.bounds,
+    }
     raw_event_id = query.discriminator("event_id")
     if isinstance(raw_event_id, str) and raw_event_id.lower().startswith("emsc:"):
         params["eventid"] = raw_event_id.partition(":")[2]
@@ -147,47 +101,26 @@ def build_worldwide_emsc_params(
     query: WorldwideDisasterQuery, *, now: datetime
 ) -> dict[str, str | int | float]:
     """Build a bounded worldwide EMSC request without synthetic geography."""
-    start, end = worldwide_retrieval_time_bounds(query, now=now)
-    return _base_params(
-        starttime=start,
-        endtime=end,
-        limit=query.limit,
-        orderby=(
-            "magnitude"
-            if query.selection_intent is WorldwideSelectionIntent.STRONGEST
-            else "time"
-        ),
-    )
+    return {
+        "format": "json",
+        "catalog": _EMSC_CATALOG,
+        **worldwide_search(query, now=now),
+    }
 
 
-class EmscEarthquakeAdapter:
+class EmscEarthquakeAdapter(GeographicFeedAdapter):
     """Find global scientific earthquake observations from EMSC SeismicPortal."""
 
     provider_name = "EMSC SeismicPortal"
     source_id = "emsc-earthquakes"
     allowed_hosts = frozenset({"www.seismicportal.eu"})
 
-    def __init__(
-        self,
-        *,
-        geography: CountryCatalog,
-        client: httpx.AsyncClient | None = None,
-        snapshot_recorder: SourcePayloadRecorder | None = None,
-        timeout_seconds: float = 10.0,
-        max_response_bytes: int = 1_000_000,
-    ) -> None:
-        self._geography = geography
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._snapshot_recorder = snapshot_recorder
-        self._max_response_bytes = max_response_bytes
-
     def _parse_feature(
         self,
         raw_feature: object,
+        index: int,
         *,
         now: datetime,
-        index: int,
         snapshot_id: str | None,
         country_query: DisasterQuery | None = None,
     ) -> tuple[WorldwideDisasterEvent | DisasterEvent | None, ProviderIssue | None]:
@@ -220,7 +153,9 @@ class EmscEarthquakeAdapter:
             depth_km = _number(properties.get("depth"), "depth")
             magnitude = _number(properties.get("mag"), "magnitude")
         except (TypeError, ValueError, OverflowError) as error:
-            return None, _invalid_record(index, error)
+            return None, invalid_event(
+                EmscEarthquakeAdapter.provider_name, index, error
+            )
 
         geography_status = EventGeographyStatus.WORLDWIDE
         if country_query is not None:
@@ -266,35 +201,18 @@ class EmscEarthquakeAdapter:
             EventMeasurement(MeasurementKind.MAGNITUDE, magnitude, source=source),
             EventMeasurement(MeasurementKind.DEPTH, depth_km, "km", source=source),
         )
-        if country_query is None:
-            return (
-                WorldwideDisasterEvent(
-                    event_id=f"emsc:{event_id}",
-                    disaster=Disaster.EARTHQUAKE,
-                    location=location,
-                    event_time=event_time,
-                    source=source,
-                    geometry=point_event_geometry(latitude, longitude, source),
-                    measurements=measurements,
-                    provider_ids=tuple(provider_ids),
-                ),
-                None,
-            )
-        return (
-            EarthquakeEvent(
-                event_id=f"emsc:{event_id}",
-                disaster=Disaster.EARTHQUAKE,
-                location=location,
-                country=country_query.country,
-                event_time=event_time,
-                source=source,
-                geometry=point_event_geometry(latitude, longitude, source),
-                measurements=measurements,
-                provider_ids=tuple(provider_ids),
-                geography_status=geography_status,
-            ),
-            None,
+        event = earthquake_event(
+            f"emsc:{event_id}",
+            location,
+            event_time,
+            source,
+            point_event_geometry(latitude, longitude, source),
+            measurements,
+            tuple(provider_ids),
+            country=country_query.country if country_query is not None else None,
+            geography_status=geography_status,
         )
+        return event, None
 
     async def _fetch(
         self,
@@ -303,90 +221,41 @@ class EmscEarthquakeAdapter:
         now: datetime,
         country_query: DisasterQuery | None,
     ) -> ProviderBatch[WorldwideDisasterEvent | DisasterEvent]:
-        capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        capture = self._capture(
             parameters={key: str(value) for key, value in params.items()},
             rights_id=_EMSC_RIGHTS_ID,
             retrieved_at=now,
         )
         try:
-            payload = await get_json(
-                self._client,
+            payload = await self._get_json(
                 EMSC_QUERY_URL,
-                allowed_hosts=self.allowed_hosts,
                 params=params,
-                max_bytes=self._max_response_bytes,
-                provider_name=self.provider_name,
                 capture=capture,
                 accepted_content_types=frozenset({""}),
             )
         except DisasterProviderResponseError as error:
             if error.failure.reason_code == "empty_result":
-                return ProviderBatch(issues=(_empty_result(),))
+                return ProviderBatch(issues=(empty_result(self.provider_name),))
             raise
         if payload is None:
-            return ProviderBatch(issues=(_empty_result(),))
-        if not isinstance(payload, dict) or payload.get("type") != "FeatureCollection":
-            raise DisasterProviderResponseError(
-                "The EMSC response was not a GeoJSON FeatureCollection.",
-                reason_code="invalid_schema",
-            )
-        raw_features = payload.get("features")
-        if not isinstance(raw_features, list):
-            raise DisasterProviderResponseError(
-                "The EMSC GeoJSON response had no feature list.",
-                reason_code="invalid_schema",
-            )
-        result_limit = int(params["limit"])
-        snapshot_id = (
-            capture.snapshot.snapshot_id if capture and capture.snapshot else None
-        )
-        events: list[WorldwideDisasterEvent | DisasterEvent] = []
-        issues: list[ProviderIssue] = []
-        for index, raw_feature in enumerate(raw_features):
-            event, issue = self._parse_feature(
-                raw_feature,
+            return ProviderBatch(issues=(empty_result(self.provider_name),))
+        return earthquake_feature_batch(
+            payload,
+            partial(
+                self._parse_feature,
                 now=now,
-                index=index,
-                snapshot_id=snapshot_id,
+                snapshot_id=captured_snapshot_id(capture),
                 country_query=country_query,
-            )
-            if event is not None:
-                events.append(event)
-            if issue is not None:
-                issues.append(issue)
-        if not events and not issues:
-            issues.append(_empty_result())
-        if (
-            country_query is not None
-            and events
-            and country_query.country.geographic_area.validation_quality
-            is BoundaryValidationQuality.BOUNDING_BOX
-        ):
-            issues.append(
-                ProviderIssue(
-                    self.provider_name,
-                    f"{self.provider_name}: Country membership was validated only "
-                    "against an approximate bounding box.",
-                    reason_code="country_membership_approximate",
-                )
-            )
-        scan_complete = len(raw_features) < result_limit
-        if not scan_complete:
-            issues.append(
-                ProviderIssue(
-                    self.provider_name,
-                    f"{self.provider_name}: The acquisition limit was reached; "
-                    "additional matching records may exist.",
-                    reason_code="acquisition_limit_reached",
-                )
-            )
-        return ProviderBatch(
-            tuple(events),
-            tuple(issues),
-            scan_complete=scan_complete,
-            records_seen=len(raw_features),
+            ),
+            provider=self.provider_name,
+            limit=int(params["limit"]),
+            approximate_country=(
+                country_query is not None
+                and country_query.country.geographic_area.validation_quality
+                is BoundaryValidationQuality.BOUNDING_BOX
+            ),
+            schema_provider="EMSC",
+            schema_failure="invalid_schema",
         )
 
     async def find_recent_events(
@@ -400,12 +269,7 @@ class EmscEarthquakeAdapter:
         result = await self._fetch(
             build_emsc_params(query, now=now), now=now, country_query=query
         )
-        return ProviderBatch(
-            tuple(item for item in result.records if isinstance(item, DisasterEvent)),
-            result.issues,
-            scan_complete=result.scan_complete,
-            records_seen=result.records_seen,
-        )
+        return result.records_of_type(DisasterEvent)
 
     async def find_worldwide_events(
         self, query: WorldwideDisasterQuery, *, now: datetime
@@ -421,35 +285,4 @@ class EmscEarthquakeAdapter:
             now=now,
             country_query=None,
         )
-        return ProviderBatch(
-            tuple(
-                item
-                for item in result.records
-                if isinstance(item, WorldwideDisasterEvent)
-            ),
-            result.issues,
-            scan_complete=result.scan_complete,
-            records_seen=result.records_seen,
-        )
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
-
-
-def _invalid_record(index: int, error: Exception) -> ProviderIssue:
-    return ProviderIssue(
-        EmscEarthquakeAdapter.provider_name,
-        f"{EmscEarthquakeAdapter.provider_name}: A malformed event record was skipped.",
-        reason_code="invalid_record",
-        detail=f"feature[{index}]: {error}",
-    )
-
-
-def _empty_result() -> ProviderIssue:
-    return ProviderIssue(
-        EmscEarthquakeAdapter.provider_name,
-        f"{EmscEarthquakeAdapter.provider_name}: The provider returned no "
-        "matching records.",
-        reason_code="empty_result",
-    )
+        return result.records_of_type(WorldwideDisasterEvent)

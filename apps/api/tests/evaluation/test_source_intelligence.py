@@ -41,7 +41,7 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     point_event_geometry,
 )
-from disaster_monitor.infrastructure.composition import build_current_disaster_report
+from disaster_monitor.infrastructure.composition import build_investigation_resources
 from disaster_monitor.infrastructure.configuration import Settings
 from disaster_monitor.infrastructure.disaster.composite import (
     CompositeDisasterEventProvider,
@@ -153,9 +153,9 @@ async def test_si_a_release_gate() -> None:
         (item["country"], item["disaster"], item["role"]): tuple(item["source_ids"])
         for item in cast(list[dict[str, object]], fixture["non_empty"])
     }
-    service = build_current_disaster_report(Settings(_env_file=None), COUNTRIES)
-    registry = service.provider_registry
-    catalog = service.source_catalog
+    service = build_investigation_resources(Settings(_env_file=None), COUNTRIES)
+    registry = service.dependencies.provider_registry
+    catalog = service.dependencies.source_catalog
     routing_passed = 0
     routing_total = 0
     for country_code in countries:
@@ -275,7 +275,7 @@ async def test_si_a_release_gate() -> None:
 
     malformed_passed, malformed_total = _run_schema_mutations()
     Metric("si_a.malformed_rejection", malformed_passed, malformed_total).require(0.995)
-    await service.aclose()
+    await service.lifecycle.shutdown()
 
 
 def _run_schema_mutations() -> tuple[int, int]:

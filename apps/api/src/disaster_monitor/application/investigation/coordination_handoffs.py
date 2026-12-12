@@ -369,3 +369,45 @@ def _string_list(value: object, field: str, *, maximum: int) -> list[str]:
     ):
         raise ValueError(f"Handoff {field} must be a bounded string list.")
     return [item.strip() for item in value]
+
+
+def known_investigation_provenance(
+    state: EvidenceWorldState,
+    decision_support: DecisionSupportArtifact | None,
+    multimodal_state: MultimodalEvidenceState | None = None,
+) -> tuple[set[str], set[str]]:
+    """Return the evidence and source IDs available to a specialist workflow."""
+    evidence_ids = {
+        state.physical_event.physical_event_id,
+        *(
+            item.observation.observation_id
+            for claim in state.claims
+            for item in claim.history
+        ),
+    }
+    source_ids = {
+        state.physical_event.event.source.source_id,
+        *(
+            item.observation.fact.source.source_id
+            for claim in state.claims
+            for item in claim.history
+        ),
+    }
+    if decision_support is not None:
+        evidence_ids.update(
+            evidence_id
+            for fact in decision_support.facts
+            for evidence_id in fact.evidence_ids
+        )
+        source_ids.update(
+            source_id
+            for fact in decision_support.facts
+            for source_id in fact.source_ids
+        )
+    if multimodal_state is not None:
+        evidence_ids.update(item.asset_id for item in multimodal_state.assets)
+        evidence_ids.update(
+            item.observation_id for item in multimodal_state.observations
+        )
+        source_ids.update(item.source.source_id for item in multimodal_state.assets)
+    return evidence_ids, source_ids

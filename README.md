@@ -34,3 +34,10 @@ npm run dev
 The checked-in Docker files provide a repeatable container runtime. Keep local
 credentials in ignored environment files. The local Compose file uses local-only
 database settings and is not an AWS production deployment configuration.
+
+## Documentation
+
+- [Architecture](docs/architecture.md) and [operational runbook](docs/operations/runbook.md)
+- [Incident coverage](docs/coverage-design.md) and [provider capabilities](docs/disaster-capabilities.md)
+- [Current-disaster reporting](docs/current-disaster-reporting.md) and [agent runtime](docs/agent-runtime.md)
+- [Ground view](docs/ground-imagery.md) and [capability status](docs/capability-status.md)

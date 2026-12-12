@@ -1,5 +1,6 @@
 'use client';
 
+import { formatTime } from '@/shared/model/localTime';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import type {
@@ -53,11 +54,6 @@ function isWatchFindingData(value: unknown): value is WatchFindingData {
     Array.isArray((value as WatchFindingData).watches) &&
     Array.isArray((value as WatchFindingData).changes)
   );
-}
-
-function formatTime(value: string): string {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
 async function fetchWatchFindingData(signal?: AbortSignal) {

@@ -14,15 +14,13 @@ from disaster_monitor.application.ground_imagery.errors import (
 from disaster_monitor.application.ground_imagery.models import (
     GroundImageryRequest,
     ImageryArtifactReference,
+    SelectionReason,
 )
 from disaster_monitor.application.ground_imagery.request_limits import (
     GroundImageryRequestLimiter,
 )
 from disaster_monitor.application.ground_imagery.resolve_region import (
     GroundImageryRegionResolver,
-)
-from disaster_monitor.application.ground_imagery.select_observations import (
-    SelectionReason,
 )
 from disaster_monitor.application.ground_imagery.shared_rasters import (
     SharedRasterPreparation,

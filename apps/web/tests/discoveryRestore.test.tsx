@@ -18,7 +18,8 @@ const scan = {
 } as unknown as DiscoveryScanResponse;
 afterEach(() => {
   cleanup();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
+  vi.useRealTimers();
   window.history.replaceState(null, '', '/');
 });
 
@@ -137,4 +138,59 @@ it('does not restore a cleared scan when a continuation status read arrives late
   });
   expect(result.current.run).toBeUndefined();
   expect(new URLSearchParams(window.location.search).has('scan')).toBe(false);
+});
+
+it('clears a polling error and filters when returning to provider catalogs', async () => {
+  vi.useFakeTimers();
+  window.history.replaceState(null, '', `/?scan=${scan.scan_id}`);
+  clients.fetch
+    .mockResolvedValueOnce({ ...scan, status: 'running' })
+    .mockRejectedValueOnce(new Error('Status temporarily unavailable.'));
+  const { result } = renderHook(() => useDiscoveryScan());
+  await act(async () => {});
+  act(() => {
+    result.current.setSearch('Floods');
+    result.current.setHazard('flood');
+  });
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(result.current.error).toContain('Status temporarily unavailable.');
+
+  act(() => result.current.clear());
+  await act(() => vi.advanceTimersByTimeAsync(2_000));
+  expect(result.current.run).toBeUndefined();
+  expect(result.current.error).toBeUndefined();
+  expect(result.current.search).toBe('');
+  expect(result.current.hazard).toBeUndefined();
+  expect(clients.fetch).toHaveBeenCalledTimes(2);
+});
+
+it('cancels a superseded poll and resumes the retained scan after a failed request', async () => {
+  vi.useFakeTimers();
+  window.history.replaceState(null, '', `/?scan=${scan.scan_id}`);
+  const running = { ...scan, status: 'running' as const };
+  let finishPoll!: (value: DiscoveryScanResponse) => void;
+  clients.fetch
+    .mockResolvedValueOnce(running)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishPoll = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(scan);
+  clients.start.mockRejectedValueOnce(new Error('New scan was rejected.'));
+  const { result } = renderHook(() => useDiscoveryScan());
+  await act(async () => {});
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  const stalePollSignal: AbortSignal = clients.fetch.mock.calls[1][1];
+
+  await act(() => result.current.start());
+  expect(stalePollSignal.aborted).toBe(true);
+  await act(async () => finishPoll(scan));
+  expect(result.current.run?.status).toBe('running');
+  expect(result.current.error).toBe('New scan was rejected.');
+
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(clients.fetch).toHaveBeenCalledTimes(3);
+  expect(result.current.run?.status).toBe('completed');
+  expect(result.current.error).toBe('New scan was rejected.');
 });

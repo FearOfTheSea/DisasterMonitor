@@ -74,6 +74,29 @@ describe('AssistantPanel', () => {
     expect(screen.getByText('Ready.')).toBeInTheDocument();
   });
 
+  it('keeps the draft and blocks sending while the selected transcript loads', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(
+      <AssistantPanel
+        messages={[]}
+        status="idle"
+        conversationLoading
+        error={null}
+        onSubmit={onSubmit}
+        onClear={vi.fn()}
+      />,
+    );
+
+    await user.type(screen.getByLabelText('Question'), 'Follow-up');
+    const send = screen.getByRole('button', { name: 'Ask assistant' });
+    expect(send).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading conversation');
+    expect(screen.getByLabelText('Question')).toHaveValue('Follow-up');
+    await user.click(send);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('shows the exact watch proposal and waits for explicit confirmation', async () => {
     const user = userEvent.setup();
     let releaseList!: (response: Response) => void;

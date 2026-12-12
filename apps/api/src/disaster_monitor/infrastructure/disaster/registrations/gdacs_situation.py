@@ -16,9 +16,9 @@ from disaster_monitor.infrastructure.disaster.registrations.common import (
 
 def build(context: RegistrationContext) -> tuple[ProviderRegistration, ...]:
     adapter = GdacsSituationAdapter(
-        snapshot_recorder=context.snapshot_recorder,
-        timeout_seconds=context.settings.gdacs_provider_timeout_seconds,
-        max_response_bytes=context.settings.disaster_provider_max_response_bytes,
+        **context.http_options(
+            timeout_seconds=context.settings.gdacs_provider_timeout_seconds
+        ),
     )
     return (
         ProviderRegistration(

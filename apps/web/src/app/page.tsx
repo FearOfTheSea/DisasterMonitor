@@ -382,6 +382,7 @@ export default function Home() {
             conversations={conversation.conversations}
             messages={conversation.messages}
             status={conversation.status}
+            conversationLoading={conversation.conversationLoading}
             error={conversation.error}
             onSubmit={submitQuestion}
             draft={assistantDraft}

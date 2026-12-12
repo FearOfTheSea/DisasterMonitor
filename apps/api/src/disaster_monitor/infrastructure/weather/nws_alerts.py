@@ -13,8 +13,8 @@ from disaster_monitor.application.ports.temporal_normalization import (
 from disaster_monitor.application.ports.weather_alerts import (
     WeatherAlertBatch,
     WeatherAlertProviderIssue,
+    WeatherAlertSource,
 )
-from disaster_monitor.application.weather_alerts import NWS_LIMITATIONS, NWS_SOURCE_ID
 from disaster_monitor.domain.imagery.regions import MultiPolygon, polygon_from_geojson
 from disaster_monitor.domain.warnings import (
     CapAlert,
@@ -36,7 +36,23 @@ from disaster_monitor.infrastructure.disaster.http import (
 )
 
 NWS_ACTIVE_ALERTS_URL = "https://api.weather.gov/alerts/active"
-NWS_ATTRIBUTION = "NOAA/National Weather Service"
+NWS_SOURCE = WeatherAlertSource(
+    source_id="nws-weather-alerts",
+    publisher="NOAA/National Weather Service",
+    geographic_scope=(
+        "United States land areas served by the National Weather Service"
+    ),
+    limitations=(
+        "Coverage is limited to NWS alerts for United States land areas "
+        "and is not global.",
+        "The pull API can be delayed or unavailable; this layer is not a replacement "
+        "for official local warning channels.",
+        "Many zone-based alerts and watches have no polygon geometry. Missing geometry "
+        "is not reconstructed from place names or zone labels.",
+        "Alerts are warning artifacts and never confirm a physical disaster event or "
+        "impact.",
+    ),
+)
 NWS_RIGHTS_ID = "noaa-nws-public-domain"
 NWS_ACTIVE_PARAMETERS = {
     "status": "actual",
@@ -234,7 +250,7 @@ def _parse_alert(raw: object, *, now: datetime) -> CapAlert | None:
         status=CapStatus.ACTUAL,
         message_type=message_type,
         scope=_required_enum(CapScope, properties.get("scope") or "Public"),
-        source_id=NWS_SOURCE_ID,
+        source_id=NWS_SOURCE.source_id,
         publisher=publisher,
         infos=(info,),
         references=_references(properties.get("references")),
@@ -244,14 +260,15 @@ def _parse_alert(raw: object, *, now: datetime) -> CapAlert | None:
         canonical_url=_canonical_alert_url(raw.get("id")),
         source=_optional_text(properties.get("source")),
         retrieved_at=now,
-        attribution=NWS_ATTRIBUTION,
-        limitations=NWS_LIMITATIONS,
+        attribution=NWS_SOURCE.publisher,
+        limitations=NWS_SOURCE.limitations,
         profile="CAP-1.2/NWS",
     )
 
 
 class NwsWeatherAlertsAdapter:
-    source_id = NWS_SOURCE_ID
+    source = NWS_SOURCE
+    source_id = NWS_SOURCE.source_id
     allowed_hosts = frozenset({"api.weather.gov"})
 
     def __init__(

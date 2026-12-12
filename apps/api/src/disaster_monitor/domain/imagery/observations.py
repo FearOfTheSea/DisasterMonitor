@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from enum import StrEnum
 from math import isfinite
-from typing import Literal
+from typing import Literal, get_args
 
 from disaster_monitor.domain.imagery.regions import MultiPolygon
 
@@ -77,6 +77,8 @@ class ImpactOnset:
             raise ValueError("Impact onset bounds cannot be reversed.")
         if not self.source_id.strip():
             raise ValueError("Impact onset requires source provenance.")
+        if self.precision not in get_args(OnsetPrecision):
+            raise ValueError("Impact onset precision is invalid.")
 
     @classmethod
     def exact(cls, value: datetime, *, source_id: str) -> ImpactOnset:

@@ -29,6 +29,15 @@ describe('multimodal transport validation', () => {
     expect(isCommonOperationalPicture(unsafe)).toBe(false);
   });
 
+  it('rejects an observation attached to a different asset than its association', () => {
+    const state = clone(multimodalState);
+    const otherAsset = { ...state.assets[0], asset_id: 'asset:other' };
+    state.assets.push(otherAsset);
+    state.observations[0].asset_id = otherAsset.asset_id;
+
+    expect(isMultimodalEvidenceState(state)).toBe(false);
+  });
+
   it('rejects missing provenance and hidden uncertainty', () => {
     const noProvenance = clone(commonOperationalPicture);
     noProvenance.layers[0].features[0].source_asset_ids = [];

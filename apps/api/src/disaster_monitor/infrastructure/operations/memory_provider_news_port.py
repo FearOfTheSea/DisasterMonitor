@@ -45,7 +45,7 @@ class ProviderNewsMemoryPort(MemoryState):
 
     async def record_provider_attempt(self, attempt: ProviderAttempt) -> None:
         records = self.provider_attempt_records.setdefault(attempt.source_id, [])
-        records.append(attempt)
+        records.insert(0, attempt)
         records.sort(key=lambda item: item.attempted_at, reverse=True)
         del records[100:]
 

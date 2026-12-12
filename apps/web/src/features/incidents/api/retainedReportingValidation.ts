@@ -8,14 +8,15 @@ export function validateRetainedReporting(
 ): RetainedReportingPageResponse {
   if (!matchesApiSchema('RetainedReportingPageResponse', body))
     throw new Error('Received invalid retained source text.');
-  const page = body as RetainedReportingPageResponse;
+  const page = body;
   // API offsets count Unicode code points, not UTF-16 units in JavaScript strings.
-  const end = offset + Array.from(page.text).length;
+  const length = Array.from(page.text).length;
+  const end = offset + length;
   if (
     page.capture_id !== captureId ||
     page.offset !== offset ||
     end > page.total_characters ||
-    Array.from(page.text).length > 4000 ||
+    length > 4000 ||
     (page.next_offset === null
       ? end !== page.total_characters
       : page.next_offset !== end ||

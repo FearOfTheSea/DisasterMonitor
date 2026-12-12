@@ -4,9 +4,11 @@ from typing import cast
 import pytest
 
 from disaster_monitor.application.earthquake_context import EarthquakeContextService
+from disaster_monitor.application.ground_imagery.models import (
+    RegionResolutionState,
+)
 from disaster_monitor.application.ground_imagery.resolve_region import (
     GroundImageryRegionResolver,
-    RegionResolutionState,
 )
 from disaster_monitor.application.incidents.active_incidents import (
     ActiveIncidentsService,

@@ -1,33 +1,13 @@
+import { formatTime } from '@/shared/model/localTime';
+import { COVERAGE_LABELS } from '@/shared/model/hazards';
+import { HAZARD_OPTIONS, sourceTimestamp } from './incidentPresentation';
 import type {
-  ActiveIncident,
   ActiveIncidentsSnapshot,
   DisasterIncidentCoverage,
   DisasterType,
   IncidentCoverageState,
 } from '@/features/incidents/model/activeIncidents';
 import { DataAgeBadge } from '@/shared/ui/DataAgeBadge';
-
-const DISASTERS: { value: DisasterType; label: string }[] = [
-  { value: 'earthquake', label: 'Earthquake' },
-  { value: 'flood', label: 'Flood' },
-  { value: 'wildfire', label: 'Wildfire' },
-  { value: 'landslide', label: 'Landslide' },
-  { value: 'drought', label: 'Drought' },
-  { value: 'tropical_cyclone', label: 'Tropical cyclone' },
-  { value: 'volcanic_eruption', label: 'Volcanic eruption' },
-];
-
-const COVERAGE_LABELS: Record<IncidentCoverageState, string> = {
-  events_found: 'Events found',
-  no_matching_records: 'No matching records',
-  degraded: 'Degraded',
-  unavailable: 'Unavailable',
-};
-
-function formatTime(value: string): string {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
-}
 
 function coverageFor(
   snapshot: ActiveIncidentsSnapshot,
@@ -42,16 +22,6 @@ function coverageFor(
       detail: 'The API returned no coverage result for this disaster.',
     }
   );
-}
-
-function sourceTimestamp(incident: ActiveIncident): { label: string; value: string } {
-  if (incident.source.updated_at) {
-    return { label: 'Source updated', value: incident.source.updated_at };
-  }
-  if (incident.source.published_at) {
-    return { label: 'Source published', value: incident.source.published_at };
-  }
-  return { label: 'Source retrieved', value: incident.source.retrieved_at };
 }
 
 function CoverageStatusIcon({ state }: { state: IncidentCoverageState }) {
@@ -121,7 +91,7 @@ export function IncidentCoverageStatus({
           {partial ? <span className="incident-partial">Some gaps</span> : null}
         </div>
         <div className="incident-coverage-grid">
-          {DISASTERS.map((definition) => {
+          {HAZARD_OPTIONS.map((definition) => {
             const coverage = coverageFor(snapshot, definition.value);
             const sourceRecords = snapshot.incidents.filter(
               (incident) => incident.disaster === definition.value,

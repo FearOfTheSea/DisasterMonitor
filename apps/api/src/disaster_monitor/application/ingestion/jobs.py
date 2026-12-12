@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -18,7 +20,10 @@ from disaster_monitor.application.ingestion.failure_policy import (
     classify_ingestion_failure,
     terminal_failure,
 )
-from disaster_monitor.application.ports.ingest_jobs import IngestJobQueue
+from disaster_monitor.application.ports.ingest_jobs import (
+    IngestJobLeaseLostError,
+    IngestJobQueue,
+)
 from disaster_monitor.application.ports.provider_budget import ProviderBudgetLedger
 from disaster_monitor.application.ports.source_payload import (
     SourcePayloadAcquirer,
@@ -27,6 +32,8 @@ from disaster_monitor.domain.operations import (
     IngestJob,
     IngestJobStatus,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ScheduledDisasterInvestigator(Protocol):
@@ -87,6 +94,7 @@ class ScheduledInvestigationWorker:
         tasks: tuple[ScheduledInvestigation, ...],
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        lease_seconds: int = 300,
     ) -> None:
         self._repository = repository
         self._investigator = investigator
@@ -94,10 +102,13 @@ class ScheduledInvestigationWorker:
         if len(self._queries) != len(tasks):
             raise ValueError("Scheduled request identities must be unique.")
         self._clock = clock
+        self._lease_seconds = lease_seconds
 
     async def run_once(self, worker_id: str) -> IngestJob | None:
         now = self._clock()
-        job = await self._repository.claim(worker_id, now=now)
+        job = await self._repository.claim(
+            worker_id, now=now, lease_seconds=self._lease_seconds
+        )
         if job is None:
             return None
         query = self._queries.get(job.canonical_request_identity)
@@ -105,7 +116,7 @@ class ScheduledInvestigationWorker:
             await record_terminal_failure(
                 self._repository,
                 job,
-                failed_at=now,
+                failed_at=self._clock(),
                 error_code=SCHEDULED_REQUEST_NOT_REGISTERED_ERROR_CODE,
             )
             return job
@@ -116,7 +127,9 @@ class ScheduledInvestigationWorker:
         await execute_claimed_job(
             self._repository,
             job,
-            failed_at=now,
+            worker_id=worker_id,
+            clock=self._clock,
+            lease_seconds=self._lease_seconds,
             work=execute,
         )
         return job
@@ -158,6 +171,7 @@ class IngestionWorker:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         budget_ledger: ProviderBudgetLedger | None = None,
         provider_budget_limits: Mapping[str, int] | None = None,
+        lease_seconds: int = 300,
     ) -> None:
         self._repository = repository
         self._persistence = persistence
@@ -165,10 +179,13 @@ class IngestionWorker:
         self._clock = clock
         self._budget_ledger = budget_ledger
         self._provider_budget_limits = dict(provider_budget_limits or {})
+        self._lease_seconds = lease_seconds
 
     async def run_once(self, worker_id: str) -> IngestJob | None:
         now = self._clock()
-        job = await self._repository.claim(worker_id, now=now)
+        job = await self._repository.claim(
+            worker_id, now=now, lease_seconds=self._lease_seconds
+        )
         if job is None:
             return None
         acquirer = self._acquirers.get(job.source_id)
@@ -176,7 +193,7 @@ class IngestionWorker:
             await record_terminal_failure(
                 self._repository,
                 job,
-                failed_at=now,
+                failed_at=self._clock(),
                 error_code=SOURCE_NOT_REGISTERED_ERROR_CODE,
             )
             return job
@@ -190,7 +207,7 @@ class IngestionWorker:
                     worker_id=worker_id,
                     estimated_units=1,
                     limit_units=self._provider_budget_limits.get(job.source_id, 100),
-                    now=now,
+                    now=self._clock(),
                 )
             try:
                 payload = await acquirer.acquire(job.canonical_request_identity)
@@ -199,20 +216,24 @@ class IngestionWorker:
                         "Acquirer source identity escaped its registration."
                     )
                 await self._persistence.persist(payload)
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 if reservation is not None and budget_ledger is not None:
-                    await budget_ledger.release(reservation.reservation_id, now=now)
+                    await budget_ledger.release(
+                        reservation.reservation_id, now=self._clock()
+                    )
                 raise
             else:
                 if reservation is not None and budget_ledger is not None:
                     await budget_ledger.settle(
-                        reservation.reservation_id, actual_units=1, now=now
+                        reservation.reservation_id, actual_units=1, now=self._clock()
                     )
 
         await execute_claimed_job(
             self._repository,
             job,
-            failed_at=now,
+            worker_id=worker_id,
+            clock=self._clock,
+            lease_seconds=self._lease_seconds,
             work=acquire_and_persist,
         )
         return job
@@ -222,42 +243,76 @@ async def execute_claimed_job(
     repository: IngestJobQueue,
     job: IngestJob,
     *,
-    failed_at: datetime,
+    worker_id: str,
+    clock: Callable[[], datetime],
+    lease_seconds: int,
     work: Callable[[], Awaitable[object]],
 ) -> None:
-    """Complete or fail one claimed job using the shared failure policy."""
+    """Run an attempt while its queue lease can be renewed."""
+    execution = asyncio.create_task(_run_job_attempt(repository, job, work, clock))
+    renewal = asyncio.create_task(
+        _renew_lease(repository, job, worker_id, clock, lease_seconds)
+    )
+    try:
+        done, _ = await asyncio.wait(
+            (execution, renewal), return_when=asyncio.FIRST_COMPLETED
+        )
+        await (execution if execution in done else renewal)
+    except IngestJobLeaseLostError:
+        _LOGGER.info("Ingestion job lease lost", extra={"job_id": job.job_id})
+    finally:
+        for task in (execution, renewal):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(execution, renewal, return_exceptions=True)
+
+
+async def _renew_lease(
+    repository: IngestJobQueue,
+    job: IngestJob,
+    worker_id: str,
+    clock: Callable[[], datetime],
+    lease_seconds: int,
+) -> None:
+    interval = min(30.0, lease_seconds / 3)
+    while True:
+        await asyncio.sleep(interval)
+        renewed = await repository.renew(
+            job.job_id,
+            worker_id=worker_id,
+            fencing_token=job.fencing_token,
+            now=clock(),
+            lease_seconds=lease_seconds,
+        )
+        if not renewed:
+            raise IngestJobLeaseLostError
+
+
+async def _run_job_attempt(
+    repository: IngestJobQueue,
+    job: IngestJob,
+    work: Callable[[], Awaitable[object]],
+    clock: Callable[[], datetime],
+) -> None:
     try:
         await work()
     except Exception as error:
-        await record_execution_failure(
-            repository, job, failed_at=failed_at, error=error
+        failed_at = clock()
+        decision = classify_ingestion_failure(
+            error, failed_at=failed_at, attempt_count=job.attempt_count
+        )
+        await repository.fail(
+            job.job_id,
+            failed_at=failed_at,
+            error_code=decision.error_code,
+            retry_at=decision.retry_at,
+            fencing_token=job.fencing_token,
+            error_detail=f"{type(error).__name__}: {error}",
         )
     else:
         await repository.complete(
-            job.job_id, completed_at=failed_at, fencing_token=job.fencing_token
+            job.job_id, completed_at=clock(), fencing_token=job.fencing_token
         )
-
-
-async def record_execution_failure(
-    repository: IngestJobQueue,
-    job: IngestJob,
-    *,
-    failed_at: datetime,
-    error: Exception,
-) -> None:
-    decision = classify_ingestion_failure(
-        error,
-        failed_at=failed_at,
-        attempt_count=job.attempt_count,
-    )
-    await repository.fail(
-        job.job_id,
-        failed_at=failed_at,
-        error_code=decision.error_code,
-        retry_at=decision.retry_at,
-        fencing_token=job.fencing_token,
-        error_detail=f"{type(error).__name__}: {error}",
-    )
 
 
 async def record_terminal_failure(
@@ -268,11 +323,14 @@ async def record_terminal_failure(
     error_code: str,
 ) -> None:
     decision = terminal_failure(error_code)
-    await repository.fail(
-        job.job_id,
-        failed_at=failed_at,
-        error_code=decision.error_code,
-        retry_at=decision.retry_at,
-        fencing_token=job.fencing_token,
-        error_detail="The scheduled identity is not registered by the worker.",
-    )
+    try:
+        await repository.fail(
+            job.job_id,
+            failed_at=failed_at,
+            error_code=decision.error_code,
+            retry_at=decision.retry_at,
+            fencing_token=job.fencing_token,
+            error_detail="The scheduled identity is not registered by the worker.",
+        )
+    except IngestJobLeaseLostError:
+        _LOGGER.info("Ingestion job lease lost", extra={"job_id": job.job_id})

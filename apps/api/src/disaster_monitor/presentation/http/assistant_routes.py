@@ -35,7 +35,7 @@ from disaster_monitor.presentation.http.schemas import (
     ConversationSummaryResponse,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["assistant"])
 
 
 def get_conversation_queries(request: Request) -> ConversationQueries:
@@ -59,10 +59,9 @@ def get_delete_conversation(request: Request) -> DeleteConversation:
 
 @router.post(
     "/assistant",
-    response_model=AssistantResponse,
     response_model_exclude_unset=True,
+    responses={409: {"description": "The conversation changed during the turn."}},
     status_code=status.HTTP_200_OK,
-    tags=["assistant"],
 )
 async def assistant(
     body: AssistantRequest,
@@ -87,31 +86,18 @@ async def assistant(
     return _assistant_response(result, http_request)
 
 
-@router.get(
-    "/conversations",
-    response_model=list[ConversationSummaryResponse],
-    tags=["assistant"],
-)
+@router.get("/conversations")
 async def list_conversations(
     repository: Annotated[ConversationQueries, Depends(get_conversation_queries)],
 ) -> list[ConversationSummaryResponse]:
     """List durable conversations from newest update to oldest."""
     return [
-        ConversationSummaryResponse(
-            conversation_id=item.conversation_id,
-            created_at=item.created_at,
-            updated_at=item.updated_at,
-            preview=item.preview,
-        )
+        ConversationSummaryResponse.model_validate(item, from_attributes=True)
         for item in await repository.list()
     ]
 
 
-@router.get(
-    "/conversations/{conversation_id}",
-    response_model=ConversationResponse,
-    tags=["assistant"],
-)
+@router.get("/conversations/{conversation_id}")
 async def get_conversation(
     conversation_id: str,
     http_request: Request,
@@ -152,9 +138,7 @@ async def get_conversation(
 
 
 @router.delete(
-    "/conversations/{conversation_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    tags=["assistant"],
+    "/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT
 )
 async def delete_conversation(
     conversation_id: str,

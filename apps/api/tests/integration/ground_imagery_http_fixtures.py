@@ -15,7 +15,6 @@ from disaster_monitor.application.ground_imagery.resolve_region import (
     GroundImageryRegionResolver,
 )
 from disaster_monitor.application.ground_imagery.service import GroundImageryService
-from disaster_monitor.application.ground_imagery.temporal_policy import ImpactOnset
 from disaster_monitor.application.ports.ground_imagery.catalog import (
     GroundImageryCatalogPage,
     GroundImageryCatalogQuery,
@@ -34,6 +33,7 @@ from disaster_monitor.domain.disaster import Disaster
 from disaster_monitor.domain.imagery.observations import (
     AcquisitionIdentity,
     CaptureInterval,
+    ImpactOnset,
     Observation,
     ObservationQuality,
     ObservationReadiness,

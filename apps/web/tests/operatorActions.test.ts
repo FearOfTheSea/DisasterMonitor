@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  executeAutomaticOperatorActions,
+  planAutomaticOperatorActions,
   operatorActionsAreConsistent,
 } from '@/features/assistant/model/operatorActions';
 import { createDefaultMapLayerState } from '@/features/map/model/mapLayerState';
@@ -56,20 +56,22 @@ const watchProposal: OperatorAction = {
   label: 'Create a 15-minute earthquake watch for Japan',
 };
 
-describe('operator action executor', () => {
+describe('automatic operator action planner', () => {
   it('applies bounded automatic actions and leaves confirmation for the UI', () => {
     const initial = createDefaultMapLayerState();
-    const result = executeAutomaticOperatorActions(
-      [openFindings, setTime, showSatellite, watchProposal],
-      initial,
-    );
+    const result = planAutomaticOperatorActions([
+      openFindings,
+      setTime,
+      showSatellite,
+      watchProposal,
+    ]);
 
     expect(result.openPanels).toEqual(['findings']);
-    expect(result.mapLayerState.timeWindow).toBe('24h');
-    expect(result.mapLayerState.visibility['satellite-imagery']).toBe(true);
-    expect(executeAutomaticOperatorActions([openWatches], initial).openPanels).toEqual([
-      'watches',
-    ]);
+    expect(result.updateMapLayers?.(initial).timeWindow).toBe('24h');
+    expect(result.updateMapLayers?.(initial).visibility['satellite-imagery']).toBe(
+      true,
+    );
+    expect(planAutomaticOperatorActions([openWatches]).openPanels).toEqual(['watches']);
   });
 
   it('makes layer visibility idempotently true rather than toggling it', () => {
@@ -81,20 +83,24 @@ describe('operator action executor', () => {
       },
     };
 
-    const result = executeAutomaticOperatorActions([showSatellite], initial);
+    const result = planAutomaticOperatorActions([showSatellite]);
 
-    expect(result.mapLayerState.visibility['satellite-imagery']).toBe(true);
+    expect(result.updateMapLayers?.(initial).visibility['satellite-imagery']).toBe(
+      true,
+    );
   });
 
   it('fails closed when the action list is duplicated or oversized', () => {
-    const initial = createDefaultMapLayerState();
     expect(operatorActionsAreConsistent([openWatches, openWatches])).toBe(false);
     expect(
-      executeAutomaticOperatorActions(
-        [openWatches, openWatches, setTime, showSatellite, watchProposal],
-        initial,
-      ),
-    ).toEqual({ mapLayerState: initial, openPanels: [] });
+      planAutomaticOperatorActions([
+        openWatches,
+        openWatches,
+        setTime,
+        showSatellite,
+        watchProposal,
+      ]),
+    ).toEqual({ openPanels: [] });
   });
 
   it('fails closed for malformed confirmation actions', () => {
@@ -106,10 +112,7 @@ describe('operator action executor', () => {
     } as unknown as OperatorAction;
 
     expect(operatorActionsAreConsistent([malformed])).toBe(false);
-    expect(
-      executeAutomaticOperatorActions([malformed], createDefaultMapLayerState()),
-    ).toEqual({
-      mapLayerState: createDefaultMapLayerState(),
+    expect(planAutomaticOperatorActions([malformed])).toEqual({
       openPanels: [],
     });
   });

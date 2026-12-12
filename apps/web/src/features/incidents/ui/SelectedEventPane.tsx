@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 
+import { formatTime } from '@/shared/model/localTime';
 import { formatCalendarPeriod } from '@/shared/model/calendarPeriod';
 
 import { EventBrief } from '@/features/event-brief/public';
@@ -30,8 +31,7 @@ function dateTime(
   if (precision === 'range') return formatCalendarPeriod(value, end);
   if (precision === 'day')
     return `${value.slice(0, 10)} (date only; exact time unknown)`;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return formatTime(value);
 }
 
 function groupedMeasurements(measurements: IncidentMapRecord['measurements']) {

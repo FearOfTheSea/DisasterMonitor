@@ -1,22 +1,12 @@
+import { DISASTER_LABELS } from '@/shared/model/hazards';
 import { EventBrief } from '@/features/event-brief/public';
 import {
-  DisasterType,
   displayActiveIncidentCountry,
   displayActiveIncidentContext,
   IncidentMapRecord,
 } from '@/features/incidents/model/activeIncidents';
 import { DisasterIcon } from '@/features/incidents/ui/DisasterIcon';
 import type { WeatherAlertsSnapshot } from '@/features/weather/public';
-
-const DISASTER_LABELS: Record<DisasterType, string> = {
-  earthquake: 'Earthquake',
-  flood: 'Flood',
-  wildfire: 'Wildfire',
-  landslide: 'Landslide',
-  drought: 'Drought',
-  tropical_cyclone: 'Tropical cyclone',
-  volcanic_eruption: 'Volcanic eruption',
-};
 
 function relativeEventTime(value: string | null, reference: string): string {
   if (!value) return 'Event time unknown';

@@ -8,6 +8,9 @@ from disaster_monitor.application.investigation.collaborative_investigation impo
     single_supervisor_fallback,
     validate_collaborative_investigation,
 )
+from disaster_monitor.application.investigation.coordination_handoffs import (
+    known_investigation_provenance,
+)
 from disaster_monitor.application.learning.offline_learning import (
     AnalyticalFollowupRanker,
 )
@@ -233,7 +236,7 @@ def validate_coordination_supervision(
         or supervision.analytical_release_id != resolved_release.release_id
     ):
         raise ValueError("Coordination supervisor escaped approved analytical tuning.")
-    known_evidence, known_sources = _known_provenance(
+    known_evidence, known_sources = known_investigation_provenance(
         state, decision_support, multimodal_state
     )
     if (
@@ -341,44 +344,3 @@ def _result_provenance(
         (state.physical_event.physical_event_id,),
         (state.physical_event.event.source.source_id,),
     )
-
-
-def _known_provenance(
-    state: EvidenceWorldState,
-    decision_support: DecisionSupportArtifact | None,
-    multimodal_state: MultimodalEvidenceState | None,
-) -> tuple[set[str], set[str]]:
-    evidence_ids = {
-        state.physical_event.physical_event_id,
-        *(
-            item.observation.observation_id
-            for claim in state.claims
-            for item in claim.history
-        ),
-    }
-    source_ids = {
-        state.physical_event.event.source.source_id,
-        *(
-            item.observation.fact.source.source_id
-            for claim in state.claims
-            for item in claim.history
-        ),
-    }
-    if decision_support is not None:
-        evidence_ids.update(
-            evidence_id
-            for fact in decision_support.facts
-            for evidence_id in fact.evidence_ids
-        )
-        source_ids.update(
-            source_id
-            for fact in decision_support.facts
-            for source_id in fact.source_ids
-        )
-    if multimodal_state is not None:
-        evidence_ids.update(item.asset_id for item in multimodal_state.assets)
-        evidence_ids.update(
-            item.observation_id for item in multimodal_state.observations
-        )
-        source_ids.update(item.source.source_id for item in multimodal_state.assets)
-    return evidence_ids, source_ids

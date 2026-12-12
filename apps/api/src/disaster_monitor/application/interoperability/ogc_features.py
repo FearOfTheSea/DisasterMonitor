@@ -7,8 +7,10 @@ from typing import Any
 
 from disaster_monitor.application.incidents.models import ActiveIncidentsSnapshot
 from disaster_monitor.application.interoperability.exports import (
-    export_incidents_geojson,
+    incident_feature,
+    utc_timestamp,
 )
+from disaster_monitor.domain.disaster import EventGeometry
 
 
 class OgcFeatureProjection:
@@ -37,21 +39,25 @@ class OgcFeatureProjection:
                 raise ValueError("OGC occurrence bounds must be timezone-aware.")
         if occurrence_start and occurrence_end and occurrence_end < occurrence_start:
             raise ValueError("The OGC occurrence interval is reversed.")
-        source = export_incidents_geojson(self._snapshot)
-        record_type = "incident" if collection == "incidents" else "observation"
+        if collection == "incidents":
+            record_type, records = "incident", self._snapshot.incidents
+        else:
+            record_type, records = "observation", self._snapshot.observations
         matches = [
-            feature
-            for feature in source["features"]
-            if feature["properties"]["recordType"] == record_type
-            and _matches_time(feature, occurrence_start, occurrence_end)
-            and _matches_bbox(feature.get("geometry"), bbox)
+            record
+            for record in records
+            if _matches_time(record.event_time, occurrence_start, occurrence_end)
+            and _matches_bbox(record.geometry, bbox)
         ]
         return {
             "type": "FeatureCollection",
-            "timeStamp": _utc(self._snapshot.retrieved_at),
+            "timeStamp": utc_timestamp(self._snapshot.retrieved_at),
             "numberMatched": len(matches),
             "numberReturned": min(limit, len(matches)),
-            "features": matches[:limit],
+            "features": [
+                incident_feature(record, record_type=record_type)
+                for record in matches[:limit]
+            ],
             "links": [
                 {
                     "rel": "self",
@@ -63,18 +69,16 @@ class OgcFeatureProjection:
 
 
 def _matches_time(
-    feature: dict[str, Any], start: datetime | None, end: datetime | None
+    event_time: datetime, start: datetime | None, end: datetime | None
 ) -> bool:
-    value = datetime.fromisoformat(
-        feature["properties"]["eventTime"].replace("Z", "+00:00")
-    )
+    value = event_time.astimezone(UTC)
     return not (
         (start is not None and value < start) or (end is not None and value > end)
     )
 
 
 def _matches_bbox(
-    geometry: dict[str, Any] | None,
+    geometry: EventGeometry | None,
     bbox: tuple[float, float, float, float] | None,
 ) -> bool:
     if bbox is None:
@@ -82,27 +86,10 @@ def _matches_bbox(
     if geometry is None:
         return False
     west, south, east, north = bbox
-    points = _coordinate_pairs(geometry["coordinates"])
     return any(
-        west <= longitude <= east and south <= latitude <= north
-        for longitude, latitude in points
+        west <= point.longitude <= east and south <= point.latitude <= north
+        for point in geometry.coordinates
     )
-
-
-def _coordinate_pairs(value: Any) -> list[tuple[float, float]]:
-    if (
-        isinstance(value, list)
-        and len(value) == 2
-        and all(isinstance(item, (int, float)) for item in value)
-    ):
-        return [(float(value[0]), float(value[1]))]
-    if isinstance(value, list):
-        return [pair for child in value for pair in _coordinate_pairs(child)]
-    return []
-
-
-def _utc(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 __all__ = ["OgcFeatureProjection"]

@@ -28,6 +28,9 @@ from disaster_monitor.application.ingestion.operational_ingestion import (
     scheduled_job,
     snapshot_idempotency_key,
 )
+from disaster_monitor.application.ingestion.provider_freshness import (
+    ProviderFreshnessService,
+)
 from disaster_monitor.application.ports.source_payload import (
     AcquiredSourcePayload,
     canonical_request_identity,
@@ -390,13 +393,14 @@ async def test_freshness_exposes_stale_and_never_ingested_states(
     payload = await FakeAcquirer().acquire("request:global-test-source:test")
     await persistence.persist(payload)
 
-    status = await repository.freshness(
-        now=NOW + timedelta(hours=7),
+    status = await ProviderFreshnessService(
+        repository,
+        clock=lambda: NOW + timedelta(hours=7),
         expectations={
             "global-test-source": timedelta(hours=6),
             "global-test-secondary": timedelta(hours=3),
         },
-    )
+    ).list()
 
     by_source = {item.source_id: item for item in status}
     assert by_source["global-test-source"].state == FreshnessState.STALE
@@ -420,10 +424,11 @@ async def test_provider_attempts_override_never_ingested_diagnostics() -> None:
         )
     )
 
-    status = await repository.freshness(
-        now=attempted_at + timedelta(minutes=2),
+    status = await ProviderFreshnessService(
+        repository,
+        clock=lambda: attempted_at + timedelta(minutes=2),
         expectations={"global-test-secondary": timedelta(hours=1)},
-    )
+    ).list()
 
     item = status[0]
     assert item.state is FreshnessState.UNAVAILABLE

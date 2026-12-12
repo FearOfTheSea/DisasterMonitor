@@ -2,7 +2,6 @@
 
 import html
 import io
-import ipaddress
 import re
 import zipfile
 from collections.abc import Callable
@@ -11,13 +10,13 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from disaster_monitor.domain.collection import (
-    CollectionPage,
-    CollectionPartition,
     CollectionProviderError,
 )
 from disaster_monitor.domain.news import NewsFeedItem
-from disaster_monitor.infrastructure.news.collection_http import CollectionHttp
-from disaster_monitor.infrastructure.news.public_documents import public_document_host
+from disaster_monitor.infrastructure.news.gdelt_index import (
+    GdeltIndexProvider,
+    archive_publisher,
+)
 
 _THEMES = {
     "earthquake": ("EARTHQUAKE", "EARTHQUAKES"),
@@ -51,13 +50,24 @@ _NOTICE = (
 )
 
 
-class GdeltGkgCollectionProvider:
+class GdeltGkgCollectionProvider(GdeltIndexProvider):
     source_id = "gdelt-gkg-discovery"
-    supports_alternates = False
-    supports_time_filter = True
     index_availability_delay = timedelta(minutes=15)
     queries = ("english-body-themes", "translated-body-themes")
     endpoint = "https://data.gdeltproject.org/gdeltv2/"
+
+    _step = timedelta(minutes=15)
+    _notice = _NOTICE
+    _missing_notice = (
+        "GDELT GKG HTTP404: a requested archive file was unavailable. "
+        "Journal request bounds retain this gap; "
+        "it is not absence of reporting."
+    )
+    _invalid_notice = "GDELT GKG excluded {} unusable metadata rows."
+    _cursor_error = "GKG continuation is invalid."
+    _decoded_limit_error = "GKG decoded limit must be between1000 and128000000."
+    _decoded_limit = 128_000_000
+    _download_limit = 16_000_000
 
     def __init__(
         self,
@@ -68,94 +78,26 @@ class GdeltGkgCollectionProvider:
         maximum_decoded_bytes: int = 128_000_000,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        if not 1000 <= maximum_decoded_bytes <= 128_000_000:
-            raise ValueError("GKG decoded limit must be between1000 and128000000.")
-        self._maximum_decoded_bytes = maximum_decoded_bytes
-        self._clock = clock or (lambda: datetime.now(UTC))
-        self._http = CollectionHttp(
+        super().__init__(
             client=client,
             timeout_seconds=timeout_seconds,
             minimum_interval=minimum_interval,
-            maximum_bytes=16_000_000,
+            maximum_decoded_bytes=maximum_decoded_bytes,
+            clock=clock,
         )
 
-    async def fetch_page(self, partition: CollectionPartition) -> CollectionPage:
-        stamps, index = self._position(partition)
-        if not stamps:
-            return CollectionPage(saturated=True, notices=(_NOTICE,))
-        stamp = stamps[index]
-        name = stamp.strftime("%Y%m%d%H%M%S")
-        suffix = (
-            ".translation.gkg.csv" if partition.query == self.queries[1] else ".gkg.csv"
-        )
-        member = name + suffix
-        url = self.endpoint + member + ".zip"
-        response = await self._http.get_bytes(url, {}, accepted_statuses=(200, 404))
-        notices = [_NOTICE]
-        leads: tuple[NewsFeedItem, ...] = ()
-        if response.status_code == 404:
-            notices.append(
-                "GDELT GKG HTTP404: a requested archive file was unavailable. "
-                "Journal request bounds retain this gap; "
-                "it is not absence of reporting."
-            )
-        else:
-            leads, invalid = self._leads(response.body, stamp, member, url)
-            if invalid:
-                notices.append(f"GDELT GKG excluded {invalid} unusable metadata rows.")
-        return CollectionPage(
-            leads=leads,
-            next_cursor=f"{stamps[0].strftime('%Y%m%d%H%M%S')}:{index + 1}"
-            if index + 1 < len(stamps)
-            else None,
-            saturated=True,
-            notices=tuple(notices),
-            requested_start=stamp,
-            requested_end=stamp + timedelta(minutes=15),
-        )
+    def _floor(self, stamp: datetime) -> datetime:
+        stamp = stamp.astimezone(UTC).replace(second=0, microsecond=0)
+        return stamp - timedelta(minutes=stamp.minute % 15)
 
-    def _position(
-        self, partition: CollectionPartition
-    ) -> tuple[tuple[datetime, ...], int]:
-        def invalid() -> CollectionProviderError:
-            return CollectionProviderError(
-                "invalid_response", "GKG continuation is invalid."
-            )
-
-        if (
-            partition.query not in self.queries
-            or partition.alternate_for
-            or partition.end - partition.start > timedelta(days=32)
-        ):
-            raise invalid()
-        step = timedelta(minutes=15)
-        lower = _quarter_hour(partition.start)
-        if lower < partition.start:
-            lower += step
-        safe = self._clock().astimezone(UTC) - timedelta(minutes=15)
-        upper = _quarter_hour(min(partition.end - timedelta(microseconds=1), safe))
-        index = 0
-        if partition.cursor:
-            if not re.fullmatch(r"\d{14}:\d{1,5}", partition.cursor):
-                raise invalid()
-            text, offset = partition.cursor.split(":")
-            try:
-                frozen = datetime.strptime(text, "%Y%m%d%H%M%S").replace(tzinfo=UTC)
-            except ValueError as error:
-                raise invalid() from error
-            if _quarter_hour(frozen) != frozen or not lower <= frozen <= upper:
-                raise invalid()
-            upper, index = frozen, int(offset)
-        count = (upper - lower) // step + 1
-        if count <= 0 and not partition.cursor:
-            return (), 0
-        if not 0 <= index < count:
-            raise invalid()
-        return tuple(upper - i * step for i in range(count)), index
+    def _filename(self, stamp: str, query: str) -> str:
+        suffix = ".translation.gkg.csv" if query == self.queries[1] else ".gkg.csv"
+        return stamp + suffix + ".zip"
 
     def _leads(
-        self, body: bytes, stamp: datetime, member: str, url: str
+        self, body: bytes, stamp: datetime, filename: str, url: str
     ) -> tuple[tuple[NewsFeedItem, ...], int]:
+        member = filename.removesuffix(".zip")
         leads: dict[str, NewsFeedItem] = {}
         invalid = 0
         try:
@@ -215,14 +157,6 @@ class GdeltGkgCollectionProvider:
             ) from error
         return tuple(leads.values()), invalid
 
-    async def aclose(self) -> None:
-        await self._http.aclose()
-
-
-def _quarter_hour(value: datetime) -> datetime:
-    value = value.astimezone(UTC).replace(second=0, microsecond=0)
-    return value - timedelta(minutes=value.minute % 15)
-
 
 def _lead(fields: list[str], stamp: datetime, archive_url: str) -> NewsFeedItem | None:
     themes = set(fields[7].split(";"))
@@ -230,7 +164,7 @@ def _lead(fields: list[str], stamp: datetime, archive_url: str) -> NewsFeedItem 
     title_match = _TITLE.search(fields[26])
     title = " ".join(html.unescape(title_match[1]).split()) if title_match else ""
     url = fields[4]
-    host = public_document_host(url)
+    host = archive_publisher(url)
     name = stamp.strftime("%Y%m%d%H%M%S")
     if (
         fields[2] != "1"
@@ -242,11 +176,6 @@ def _lead(fields: list[str], stamp: datetime, archive_url: str) -> NewsFeedItem 
         or not re.fullmatch(name + r"-T?\d{1,12}", fields[0])
     ):
         return None
-    try:
-        if not ipaddress.ip_address(host).is_global:
-            return None
-    except ValueError:
-        pass
     hints = " ".join(hazards)
     if themes & {"KILL", "CRISISLEX_T03_DEAD"}:
         hints += "; death-related index theme (unverified)"

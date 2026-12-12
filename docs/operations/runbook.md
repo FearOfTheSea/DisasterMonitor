@@ -11,23 +11,13 @@ operation and gate details.
 
 ## Topology and authority
 
-This checkout's manual desktop deployment runs only the API and web frontend.
-It supports on-demand incident browsing and standalone evidence without a model.
-Scheduled incident and Ground watches are unavailable; creation and enabling return HTTP 503.
-Read, delete, and disable operations remain available. A flag alone does not supply worker continuity.
-See [Windows desktop setup](../internal/temp/windows-non-agent-setup-2026-10-11.md)
-for file persistence, acquisition bounds, dataset configuration, and restart limits.
+| Topology | Data and operations |
+| --- | --- |
+| Standalone API and web | On-demand incident browsing and evidence. Operational metadata uses in-process fallback. Ground request metadata has its own local store. Watch creation and enabling return HTTP 503. |
+| Compose operational stack | API, web, scheduler, worker, PostgreSQL/PostGIS, and filesystem blobs. Supports durable jobs, projections, and scheduled watches. |
 
-The topology below describes a separate operational deployment, rather than the running manual desktop.
-
-The production-like local topology is `web + api + scheduler + worker +
-PostgreSQL/PostGIS + filesystem blob storage`. Ollama is optional and is used only
-when the local-model Compose override is enabled.
-
-PostgreSQL stores durable jobs, metadata, state, and audit data. Raw payloads are
-content-addressed files on a separate volume.
-
-The topology has no Redis, Celery, Kafka, or Kubernetes dependency.
+Read, disable, and delete remain available for retained watches as applicable.
+See [Ground view](../ground-imagery.md) for preparation and provider readiness.
 
 The scheduler enqueues enabled Incident Watches only when their persisted bounded
 refresh time is due.
@@ -45,9 +35,6 @@ Configured news feeds run every 15 minutes and append immutable observations and
 candidate revisions. The following five-minute projection refresh incorporates
 eligible provisional candidates, so both the monitoring surface and worldwide
 assistant path read the same state. See [Major-news disaster sensing](../news-sensing.md).
-
-It cannot publish warnings, contact agencies, evacuate people, allocate resources, or
-expand decision authority.
 
 ## Start and inspect
 
@@ -106,12 +93,6 @@ API and web runtime images run as dedicated non-root users.
 
 The API image uses the frozen uv lock graph used by CI. The web runtime uses the
 Next.js standalone output built from `package-lock.json`.
-
-Without `OPERATIONAL_DATABASE_URL`, a standalone API uses an explicit in-process
-metadata fallback and filesystem blobs for development.
-
-That metadata does not survive restart. Do not use it to support an
-operational-continuity claim.
 
 ## Worldwide projection operations
 

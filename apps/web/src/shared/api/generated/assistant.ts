@@ -2708,6 +2708,15 @@ const apiSchemas = {
     required: ['source'],
     type: 'object',
   },
+  DiscoveryScanRequest: {
+    properties: {
+      reporting_days: {
+        enum: [1, 3, 7, 14, 30],
+        type: 'integer',
+      },
+    },
+    type: 'object',
+  },
   DiscoveryScanResponse: {
     properties: {
       acquisition: {
@@ -7427,9 +7436,16 @@ const apiSchemas = {
       },
       event_codes: {
         items: {
-          items: {
-            type: 'string',
-          },
+          maxItems: 2,
+          minItems: 2,
+          prefixItems: [
+            {
+              type: 'string',
+            },
+            {
+              type: 'string',
+            },
+          ],
           type: 'array',
         },
         type: 'array',
@@ -7630,9 +7646,166 @@ const apiSchemas = {
   },
 } as const;
 
+export type ApiSchemaTypes = {
+  AcquisitionAudit: AcquisitionAudit;
+  ActiveIncidentCountryResponse: ActiveIncidentCountryResponse;
+  ActiveIncidentResponse: ActiveIncidentResponse;
+  ActiveIncidentsSnapshotResponse: ActiveIncidentsSnapshotResponse;
+  AnalyticalMapFeatureResponse: AnalyticalMapFeatureResponse;
+  AnalyticalMapLayerResponse: AnalyticalMapLayerResponse;
+  AssetEventAssociationResponse: AssetEventAssociationResponse;
+  AssistantResponse: AssistantResponse;
+  AssociatedWarning: AssociatedWarning;
+  BaselineVulnerabilityContext: BaselineVulnerabilityContext;
+  CapAlert: CapAlert;
+  CapArea: CapArea;
+  CapCircle: CapCircle;
+  CapInfo: CapInfo;
+  CapMessageReference: CapMessageReference;
+  CapMessageType: CapMessageType;
+  CapScope: CapScope;
+  CapStatus: CapStatus;
+  CollectedReportingResponse: CollectedReportingResponse;
+  CollectedReportResponse: CollectedReportResponse;
+  CollectionProgress: CollectionProgress;
+  CommonOperationalPictureResponse: CommonOperationalPictureResponse;
+  CompoundHazardCorrelationResponse: CompoundHazardCorrelationResponse;
+  ContextAvailability: ContextAvailability;
+  ConversationMessageResponse: ConversationMessageResponse;
+  ConversationResponse: ConversationResponse;
+  ConversationSummaryResponse: ConversationSummaryResponse;
+  Coordinate: Coordinate;
+  CreateIncidentWatchOperatorActionResponse: CreateIncidentWatchOperatorActionResponse;
+  CrossHazardAssessmentResponse: CrossHazardAssessmentResponse;
+  CycloneMapCoordinate: CycloneMapCoordinate;
+  CycloneMapCoordinateResponse: CycloneMapCoordinateResponse;
+  CycloneMapGeometryKind: CycloneMapGeometryKind;
+  CycloneMapLayer: CycloneMapLayer;
+  CycloneMapLayerResponse: CycloneMapLayerResponse;
+  CycloneMapSemanticRole: CycloneMapSemanticRole;
+  DecisionEstimateResponse: DecisionEstimateResponse;
+  DecisionFactResponse: DecisionFactResponse;
+  DecisionSupportResponse: DecisionSupportResponse;
+  Disaster: Disaster;
+  DisasterIncidentCoverageResponse: DisasterIncidentCoverageResponse;
+  DisasterMediaGallery: DisasterMediaGallery;
+  DisasterMediaGalleryResponse: DisasterMediaGalleryResponse;
+  DisasterMediaItem: DisasterMediaItem;
+  DisasterMediaItemResponse: DisasterMediaItemResponse;
+  DiscoveryReportResponse: DiscoveryReportResponse;
+  DiscoveryScanRequest: DiscoveryScanRequest;
+  DiscoveryScanResponse: DiscoveryScanResponse;
+  EventCoordinateResponse: EventCoordinateResponse;
+  EventGeometryResponse: EventGeometryResponse;
+  EventMeasurementResponse: EventMeasurementResponse;
+  EventTimePrecision: EventTimePrecision;
+  EvidenceClaimResponse: EvidenceClaimResponse;
+  EvidenceClaimVariantResponse: EvidenceClaimVariantResponse;
+  EvidenceDisposition: EvidenceDisposition;
+  EvidenceTimelineEntryResponse: EvidenceTimelineEntryResponse;
+  EvidenceTimelineEventType: EvidenceTimelineEventType;
+  ExposureAnalysis: ExposureAnalysis;
+  ExposureDataset: ExposureDataset;
+  ExposureDatasetRole: ExposureDatasetRole;
+  ExposureGeometry: ExposureGeometry;
+  ExposureGeometryRole: ExposureGeometryRole;
+  FactStatus: FactStatus;
+  GroundImageryArtifactResponse: GroundImageryArtifactResponse;
+  GroundImageryGridResponse: GroundImageryGridResponse;
+  GroundImageryJobResponse: GroundImageryJobResponse;
+  GroundImageryManifestResponse: GroundImageryManifestResponse;
+  GroundImageryObservationPageResponse: GroundImageryObservationPageResponse;
+  GroundImageryObservationResponse: GroundImageryObservationResponse;
+  GroundImageryQualityResponse: GroundImageryQualityResponse;
+  GroundImageryReadinessResponse: GroundImageryReadinessResponse;
+  GroundImageryRegionResolutionResponse: GroundImageryRegionResolutionResponse;
+  GroundImageryRegionResponse: GroundImageryRegionResponse;
+  GroundImageryRequestResponse: GroundImageryRequestResponse;
+  GroundImagerySelectionResponse: GroundImagerySelectionResponse;
+  GroundImagerySensorStatusResponse: GroundImagerySensorStatusResponse;
+  GroundImageryTemporalPlanResponse: GroundImageryTemporalPlanResponse;
+  GroundImageryTimeWindowResponse: GroundImageryTimeWindowResponse;
+  HazardEpisodeAccountResponse: HazardEpisodeAccountResponse;
+  HumanitarianContextSnapshot: HumanitarianContextSnapshot;
+  HumanitarianIndicator: HumanitarianIndicator;
+  HumanitarianIndicatorKind: HumanitarianIndicatorKind;
+  IncidentActivityStatus: IncidentActivityStatus;
+  IncidentDetectionTimelineResponse: IncidentDetectionTimelineResponse;
+  IndexedReportingItemResponse: IndexedReportingItemResponse;
+  IndexedReportingResponse: IndexedReportingResponse;
+  InfrastructureAsset: InfrastructureAsset;
+  InfrastructureCategory: InfrastructureCategory;
+  InvestigationCaseCountryResponse: InvestigationCaseCountryResponse;
+  InvestigationCaseResponse: InvestigationCaseResponse;
+  InvestigationResponse: InvestigationResponse;
+  InvestigationTargetResponse: InvestigationTargetResponse;
+  LinearRing: LinearRing;
+  LineStringGeometryResponse: LineStringGeometryResponse;
+  MapNavigationActionResponse: MapNavigationActionResponse;
+  MeasurementKind: MeasurementKind;
+  MediaAssociationStatus: MediaAssociationStatus;
+  MediaContentRole: MediaContentRole;
+  MediaCreditKind: MediaCreditKind;
+  MediaRightsStatus: MediaRightsStatus;
+  MediaSourceAttribution: MediaSourceAttribution;
+  MediaUnavailableSource: MediaUnavailableSource;
+  MonitoringReadinessResponse: MonitoringReadinessResponse;
+  MultimodalAssetResponse: MultimodalAssetResponse;
+  MultimodalSourceResponse: MultimodalSourceResponse;
+  MultimodalStateResponse: MultimodalStateResponse;
+  MultiPolygon: MultiPolygon;
+  OpenPanelOperatorActionResponse: OpenPanelOperatorActionResponse;
+  OperationalPresence: OperationalPresence;
+  OperatorActionScopeResponse: OperatorActionScopeResponse;
+  OsmCompletenessIndicator: OsmCompletenessIndicator;
+  OsmCompletenessQuality: OsmCompletenessQuality;
+  PointGeometryResponse: PointGeometryResponse;
+  Polygon: Polygon;
+  PolygonGeometryResponse: PolygonGeometryResponse;
+  PopulationDisagreement: PopulationDisagreement;
+  PopulationExposureEstimate: PopulationExposureEstimate;
+  ProviderTier: ProviderTier;
+  ReportedFact: ReportedFact;
+  ReportedImpact: ReportedImpact;
+  ReportedImpactResponse: ReportedImpactResponse;
+  ReportSectionResponse: ReportSectionResponse;
+  RetainedReportingPageResponse: RetainedReportingPageResponse;
+  SatelliteAvailabilityResponse: SatelliteAvailabilityResponse;
+  SatelliteProductAvailability: SatelliteProductAvailability;
+  SectionEvidenceResponse: SectionEvidenceResponse;
+  SelectedEventResponse: SelectedEventResponse;
+  Sensor: Sensor;
+  SetTimeWindowOperatorActionResponse: SetTimeWindowOperatorActionResponse;
+  ShowLayerOperatorActionResponse: ShowLayerOperatorActionResponse;
+  SourceAuthority: SourceAuthority;
+  SourceCatalogItemResponse: SourceCatalogItemResponse;
+  SourceCatalogResponse: SourceCatalogResponse;
+  SourceMapFeatureResponse: SourceMapFeatureResponse;
+  SourceMapLayerResponse: SourceMapLayerResponse;
+  SourceOperationalStateResponse: SourceOperationalStateResponse;
+  SourceReference: SourceReference;
+  SourceResponse: SourceResponse;
+  StandaloneEvidenceResult: StandaloneEvidenceResult;
+  VisualAnalysisConfigurationResponse: VisualAnalysisConfigurationResponse;
+  VisualObservationResponse: VisualObservationResponse;
+  WarningAssociation: WarningAssociation;
+  WarningAssociationBasis: WarningAssociationBasis;
+  WarningCertainty: WarningCertainty;
+  WarningSeverity: WarningSeverity;
+  WarningUrgency: WarningUrgency;
+  WeatherAlertCoordinateResponse: WeatherAlertCoordinateResponse;
+  WeatherAlertCoverageResponse: WeatherAlertCoverageResponse;
+  WeatherAlertGeometryResponse: WeatherAlertGeometryResponse;
+  WeatherAlertResponse: WeatherAlertResponse;
+  WeatherAlertsSnapshotResponse: WeatherAlertsSnapshotResponse;
+  WeatherAlertWarningResponse: WeatherAlertWarningResponse;
+};
 export type ApiSchemaName = keyof typeof apiSchemas;
 
-export function matchesApiSchema(name: ApiSchemaName, value: unknown): boolean {
+export function matchesApiSchema<Name extends ApiSchemaName>(
+  name: Name,
+  value: unknown,
+): value is ApiSchemaTypes[Name] {
   return matchesOpenApiSchema(value, apiSchemas[name], apiSchemas);
 }
 
@@ -9691,7 +9864,7 @@ export type WeatherAlertResponse = {
   certainty: 'observed' | 'likely' | 'possible' | 'unlikely' | 'unknown';
   effective?: string | null;
   event: string;
-  event_codes?: Array<Array<string>>;
+  event_codes?: Array<[string, string]>;
   expires?: string | null;
   geometry?: WeatherAlertGeometryResponse | null;
   headline?: string | null;

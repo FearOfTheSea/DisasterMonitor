@@ -5,9 +5,11 @@ import pytest
 from disaster_monitor.application.incidents.active_incidents import ActiveIncident
 from disaster_monitor.application.ports.weather_alerts import (
     WeatherAlertBatch,
+    WeatherAlertProvider,
     WeatherAlertProviderIssue,
+    WeatherAlertSource,
 )
-from disaster_monitor.application.weather_alerts import (
+from disaster_monitor.application.warnings.service import (
     WeatherAlertCoverageState,
     WeatherAlertsService,
 )
@@ -21,13 +23,22 @@ from disaster_monitor.domain.warnings import (
     WarningSeverity,
     WarningUrgency,
 )
-from disaster_monitor.infrastructure.composition import build_current_disaster_report
+from disaster_monitor.infrastructure.composition import build_investigation_resources
 from disaster_monitor.infrastructure.configuration import Settings
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
 )
+from disaster_monitor.infrastructure.weather.composite import (
+    CompositeCapWarningProvider,
+)
 
 NOW = datetime(2026, 9, 1, 2, tzinfo=UTC)
+FIXTURE_SOURCE = WeatherAlertSource(
+    source_id="fixture-weather",
+    publisher="Fixture Weather Authority",
+    geographic_scope="Fixture County",
+    limitations=("Fixture limitation",),
+)
 
 
 class FakeWeatherProvider:
@@ -92,18 +103,20 @@ class PartialWeatherProvider(FakeWeatherProvider):
 @pytest.mark.asyncio
 async def test_weather_alerts_are_a_distinct_artifact_not_an_active_incident() -> None:
     snapshot = await WeatherAlertsService(
-        FakeWeatherProvider(), clock=lambda: NOW
+        FakeWeatherProvider(), source=FIXTURE_SOURCE, clock=lambda: NOW
     ).execute()
 
     assert snapshot.coverage.state is WeatherAlertCoverageState.ALERTS_FOUND
+    assert snapshot.coverage.source_id == "fixture-weather"
+    assert snapshot.coverage.publisher == "Fixture Weather Authority"
     assert len(snapshot.alerts) == 1
     assert not isinstance(snapshot.alerts[0], ActiveIncident)
 
     disaster_registration_ids = {
         registration.source_id
-        for registration in build_current_disaster_report(
+        for registration in build_investigation_resources(
             Settings(_env_file=None), StaticCountryCatalog()
-        ).provider_registry.registrations
+        ).dependencies.provider_registry.registrations
     }
     assert snapshot.alerts[0].source_id not in disaster_registration_ids
     assert snapshot.alerts[0].message_type == "alert"
@@ -114,10 +127,10 @@ async def test_weather_alerts_distinguish_successful_empty_from_partial_coverage
     None
 ):
     empty = await WeatherAlertsService(
-        EmptyWeatherProvider(), clock=lambda: NOW
+        EmptyWeatherProvider(), source=FIXTURE_SOURCE, clock=lambda: NOW
     ).execute()
     partial = await WeatherAlertsService(
-        PartialWeatherProvider(), clock=lambda: NOW
+        PartialWeatherProvider(), source=FIXTURE_SOURCE, clock=lambda: NOW
     ).execute()
 
     assert empty.coverage.state is WeatherAlertCoverageState.NO_ACTIVE_ALERTS
@@ -140,7 +153,9 @@ async def test_failed_warning_refresh_preserves_successful_retrieval_time():
             return await super().fetch_active_alerts(now=now)
 
     provider = Flaky()
-    service = WeatherAlertsService(provider, clock=lambda: current[0])
+    service = WeatherAlertsService(
+        provider, source=FIXTURE_SOURCE, clock=lambda: current[0]
+    )
     first = await service.execute()
     provider.failed = True
     current[0] += timedelta(minutes=3)
@@ -148,3 +163,30 @@ async def test_failed_warning_refresh_preserves_successful_retrieval_time():
     assert retained.coverage.state is WeatherAlertCoverageState.DEGRADED
     assert retained.retrieved_at == first.retrieved_at
     assert retained.alerts == first.alerts
+
+
+@pytest.mark.parametrize(
+    ("peer", "expected_sources"),
+    [
+        (FakeWeatherProvider(), ["fixture-weather"]),
+        (EmptyWeatherProvider(), []),
+    ],
+)
+async def test_one_warning_source_failure_keeps_other_source_evidence(
+    peer: WeatherAlertProvider, expected_sources: list[str]
+) -> None:
+    class FailedWeatherProvider:
+        async def fetch_active_alerts(self, *, now: datetime) -> WeatherAlertBatch:
+            raise TimeoutError("Fixture transport details must stay private.")
+
+    composite = CompositeCapWarningProvider((FailedWeatherProvider(), peer))
+
+    snapshot = await WeatherAlertsService(
+        composite, source=composite.source, clock=lambda: NOW
+    ).execute()
+
+    assert snapshot.coverage.state is WeatherAlertCoverageState.DEGRADED
+    assert [alert.source_id for alert in snapshot.alerts] == expected_sources
+    assert snapshot.warnings[0].reason_code == "warning_sources_degraded"
+    assert snapshot.warnings[0].retryable
+    assert "Fixture transport details" not in snapshot.warnings[0].detail

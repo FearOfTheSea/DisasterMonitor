@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 from hashlib import sha256
-from math import asin, cos, radians, sin, sqrt
 
 from disaster_monitor.domain.field_reports import (
     FieldReportDuplicateCandidate,
     UnverifiedFieldReport,
 )
+from disaster_monitor.domain.geodesy import great_circle_km
 
 
 class FieldReportDuplicateDetector:
@@ -34,11 +34,8 @@ class FieldReportDuplicateDetector:
                 time_delta = abs(right.captured_at - left.captured_at)
                 if time_delta > self._maximum_time_delta:
                     break
-                distance = _distance_km(
-                    left.geometry.centroid.longitude,
-                    left.geometry.centroid.latitude,
-                    right.geometry.centroid.longitude,
-                    right.geometry.centroid.latitude,
+                distance = great_circle_km(
+                    left.geometry.centroid, right.geometry.centroid
                 )
                 same_type = left.report_type.casefold() == right.report_type.casefold()
                 if distance > self._maximum_distance_km or not same_type:
@@ -61,20 +58,3 @@ class FieldReportDuplicateDetector:
                     )
                 )
         return tuple(sorted(candidates, key=lambda item: item.candidate_id))
-
-
-def _distance_km(
-    left_longitude: float,
-    left_latitude: float,
-    right_longitude: float,
-    right_latitude: float,
-) -> float:
-    latitude_delta = radians(right_latitude - left_latitude)
-    longitude_delta = radians(right_longitude - left_longitude)
-    value = (
-        sin(latitude_delta / 2) ** 2
-        + cos(radians(left_latitude))
-        * cos(radians(right_latitude))
-        * sin(longitude_delta / 2) ** 2
-    )
-    return 2 * 6_371.0088 * asin(sqrt(value))

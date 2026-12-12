@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 
@@ -54,24 +56,39 @@ def get_ground_imagery_service(request: Request) -> GroundImageryService:
     return cast(GroundImageryService, request.app.state.dependencies.ground_imagery)
 
 
-def _rate_limit_error(error: GroundImageryRateLimitExceeded) -> HTTPException:
-    return HTTPException(
-        status_code=429,
-        detail=f"{error} Retry in {error.retry_after_seconds} seconds.",
-        headers={"Retry-After": str(error.retry_after_seconds)},
-    )
+@contextmanager
+def _provider_errors(
+    missing: type[GroundImageryError] = GroundImageryRequestNotFound,
+) -> Iterator[None]:
+    """Translate failures of operations that admit external provider work."""
+    try:
+        yield
+    except GroundImageryRateLimitExceeded as error:
+        raise HTTPException(
+            status_code=429,
+            detail=f"{error} Retry in {error.retry_after_seconds} seconds.",
+            headers={"Retry-After": str(error.retry_after_seconds)},
+        ) from error
+    except missing as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except GroundImageryError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+GroundImageryDep = Annotated[GroundImageryService, Depends(get_ground_imagery_service)]
 
 
 @router.post(
     "/requests",
-    response_model=GroundImageryRequestResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def create_ground_imagery_request(
     payload: GroundImageryCreateRequest,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryRequestResponse:
-    try:
+    with _provider_errors(GroundImageryIncidentNotFound):
         request = await service.create_request(
             GroundImageryRequestInput(
                 incident_id=payload.incident_id,
@@ -86,45 +103,28 @@ async def create_ground_imagery_request(
                 onset_override=_onset_override(payload),
             )
         )
-    except GroundImageryRateLimitExceeded as error:
-        raise _rate_limit_error(error) from error
-    except GroundImageryIncidentNotFound as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    except GroundImageryError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
     return await _response(service, request)
 
 
-@router.get(
-    "/readiness",
-    response_model=GroundImageryReadinessResponse,
-)
+@router.get("/readiness")
 async def ground_imagery_readiness(
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryReadinessResponse:
     return GroundImageryReadinessResponse.model_validate(service.readiness())
 
 
-@router.get(
-    "/requests/{request_id}",
-    response_model=GroundImageryRequestResponse,
-)
+@router.get("/requests/{request_id}")
 async def get_ground_imagery_request(
     request_id: str,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryRequestResponse:
     return await _response(service, await _get(service, request_id))
 
 
-@router.get(
-    "/requests/{request_id}/observations",
-    response_model=GroundImageryObservationPageResponse,
-)
+@router.get("/requests/{request_id}/observations")
 async def list_ground_imagery_observations(
     request_id: str,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
     sensor: Sensor | None = None,
     cursor: Annotated[int, Query(ge=0, le=500)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -146,15 +146,14 @@ async def list_ground_imagery_observations(
 
 @router.post(
     "/requests/{request_id}/regions",
-    response_model=GroundImageryRequestResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def replace_ground_imagery_region(
     request_id: str,
     payload: GroundImageryRegionRequest,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryRequestResponse:
-    try:
+    with _provider_errors():
         region = _region_from_json(payload.region)
         if region is None:
             raise ValueError("A replacement imagery region is required.")
@@ -163,26 +162,15 @@ async def replace_ground_imagery_region(
             region,
             context_margin_km=payload.context_margin_km,
         )
-    except GroundImageryRateLimitExceeded as error:
-        raise _rate_limit_error(error) from error
-    except GroundImageryRequestNotFound as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    except GroundImageryError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
     return await _response(service, request)
 
 
 @router.get("/requests/{request_id}/stac", tags=["interoperability"])
 async def ground_imagery_stac(
     request_id: str,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> dict[str, Any]:
-    try:
-        imagery_request = await service.get_request(request_id)
-    except GroundImageryRequestNotFound as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
+    imagery_request = await _get(service, request_id)
     region = imagery_request.region_resolution.region
     if region is None:
         raise HTTPException(
@@ -218,13 +206,12 @@ async def ground_imagery_stac(
 
 @router.post(
     "/requests/{request_id}/selections",
-    response_model=GroundImageryRequestResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def select_ground_imagery_observation(
     request_id: str,
     payload: GroundImagerySelectionRequest,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryRequestResponse:
     try:
         request = await service.select_observation(
@@ -244,15 +231,14 @@ async def select_ground_imagery_observation(
 
 @router.post(
     "/requests/{request_id}/prepare",
-    response_model=GroundImageryRequestResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def prepare_ground_imagery_selection(
     request_id: str,
     payload: GroundImageryPrepareRequest,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryRequestResponse:
-    try:
+    with _provider_errors():
         request = await service.prepare_selection(
             request_id,
             sensor=payload.sensor,
@@ -260,46 +246,26 @@ async def prepare_ground_imagery_selection(
             overview=payload.overview,
             output_kind=payload.output_kind,
         )
-    except GroundImageryRateLimitExceeded as error:
-        raise _rate_limit_error(error) from error
-    except GroundImageryRequestNotFound as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    except GroundImageryError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
     return await _response(service, request)
 
 
 @router.post(
     "/requests/{request_id}/refresh",
-    response_model=GroundImageryRequestResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def refresh_ground_imagery_request(
     request_id: str,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryRequestResponse:
-    try:
+    with _provider_errors():
         request = await service.refresh(request_id)
-    except GroundImageryRateLimitExceeded as error:
-        raise _rate_limit_error(error) from error
-    except GroundImageryRequestNotFound as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    except GroundImageryError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
     return await _response(service, request)
 
 
-@router.post(
-    "/requests/{request_id}/cancel",
-    response_model=GroundImageryRequestResponse,
-)
+@router.post("/requests/{request_id}/cancel")
 async def cancel_ground_imagery_request(
     request_id: str,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryRequestResponse:
     try:
         request = await service.cancel(request_id)
@@ -308,14 +274,11 @@ async def cancel_ground_imagery_request(
     return await _response(service, request)
 
 
-@router.put(
-    "/requests/{request_id}/watch",
-    response_model=GroundImageryRequestResponse,
-)
+@router.put("/requests/{request_id}/watch")
 async def set_ground_imagery_watch(
     request_id: str,
     payload: GroundImageryWatchRequest,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryRequestResponse:
     try:
         request = await service.set_watch(
@@ -330,13 +293,10 @@ async def set_ground_imagery_watch(
     return await _response(service, request)
 
 
-@router.get(
-    "/requests/{request_id}/manifest",
-    response_model=GroundImageryManifestResponse,
-)
+@router.get("/requests/{request_id}/manifest")
 async def ground_imagery_manifest(
     request_id: str,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryManifestResponse:
     try:
         return GroundImageryManifestResponse.model_validate(
@@ -346,13 +306,10 @@ async def ground_imagery_manifest(
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
-@router.get(
-    "/selections/{selection_id_value}/manifest",
-    response_model=GroundImageryManifestResponse,
-)
+@router.get("/selections/{selection_id_value}/manifest")
 async def ground_imagery_selection_manifest(
     selection_id_value: str,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> GroundImageryManifestResponse:
     try:
         return GroundImageryManifestResponse.model_validate(
@@ -365,7 +322,7 @@ async def ground_imagery_selection_manifest(
 @router.get("/artifacts/{artifact_id}/download")
 async def download_ground_imagery_artifact(
     artifact_id: str,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> Response:
     try:
         stored = await service.read_artifact(artifact_id)
@@ -397,30 +354,22 @@ async def ground_imagery_tile(
     zoom: int,
     x: int,
     y: int,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> Response:
-    try:
-        content = await service.render_tile(artifact_id, zoom, x, y)
-    except GroundImageryArtifactNotFound as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    except GroundImageryError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    return Response(
-        content=content,
-        media_type="image/png",
-        headers={"Cache-Control": "private, max-age=3600"},
-    )
+    return await _png(service.render_tile(artifact_id, zoom, x, y))
 
 
 @router.get("/artifacts/{artifact_id}/preview.png")
 async def ground_imagery_preview(
     artifact_id: str,
-    service: Annotated[GroundImageryService, Depends(get_ground_imagery_service)],
+    service: GroundImageryDep,
 ) -> Response:
+    return await _png(service.render_preview(artifact_id))
+
+
+async def _png(render: Awaitable[bytes]) -> Response:
     try:
-        content = await service.render_preview(artifact_id)
+        content = await render
     except GroundImageryArtifactNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:

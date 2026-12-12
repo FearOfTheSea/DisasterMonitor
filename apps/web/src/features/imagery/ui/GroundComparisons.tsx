@@ -14,7 +14,7 @@ import {
   type GroundImageryPanelRequest,
 } from '@/features/imagery/model/groundImagery';
 import type { Sensor } from '@/shared/api/generated/assistant';
-import { API_BASE_URL } from '@/shared/config/runtime';
+import { groundArtifactUrl } from '@/features/imagery/api/groundImageryClient';
 
 const DISPLAY_SENSORS: Sensor[] = ['sentinel-1', 'sentinel-2'];
 
@@ -27,21 +27,34 @@ export function GroundComparisons({
   preferredArtifactId?: string;
   onArtifactChange?: (artifactId: string) => void;
 }) {
-  const comparisons = DISPLAY_SENSORS.map((sensor) => ({
-    sensor,
-    pair: comparisonForSensor(request, sensor),
-  })).filter((value) => value.pair !== undefined);
-  if (comparisons.length === 0)
-    return (
-      <section
-        className="ground-imagery-section ground-imagery-comparisons"
-        aria-label="Ground comparisons"
-      >
-        <GroundPreparedObservations
-          request={request}
-          preferredArtifactId={preferredArtifactId}
-          onArtifactChange={onArtifactChange}
-        />
+  const comparisons = DISPLAY_SENSORS.flatMap((sensor) => {
+    const pair = comparisonForSensor(request, sensor);
+    return pair ? [{ sensor, pair }] : [];
+  });
+  return (
+    <section
+      className="ground-imagery-section ground-imagery-comparisons"
+      aria-label="Ground comparisons"
+    >
+      <GroundPreparedObservations
+        request={request}
+        preferredArtifactId={preferredArtifactId}
+        onArtifactChange={onArtifactChange}
+      />
+      {comparisons.length > 0 ? (
+        <>
+          <div className="ground-imagery-section-heading">
+            <div>
+              <h3>Matched before / after</h3>
+              <p>Both views use the same grid and synchronized viewport.</p>
+            </div>
+            <span className="ground-imagery-status is-positive">Comparable</span>
+          </div>
+          {comparisons.map(({ sensor, pair }) => (
+            <GroundComparisonCard key={sensor} sensor={sensor} pair={pair} />
+          ))}
+        </>
+      ) : (
         <div className="ground-comparison-status-grid">
           {DISPLAY_SENSORS.map((sensor) => {
             const status = sensorStatus(request, sensor);
@@ -71,28 +84,7 @@ export function GroundComparisons({
             );
           })}
         </div>
-      </section>
-    );
-  return (
-    <section
-      className="ground-imagery-section ground-imagery-comparisons"
-      aria-label="Ground comparisons"
-    >
-      <GroundPreparedObservations
-        request={request}
-        preferredArtifactId={preferredArtifactId}
-        onArtifactChange={onArtifactChange}
-      />
-      <div className="ground-imagery-section-heading">
-        <div>
-          <h3>Matched before / after</h3>
-          <p>Both views use the same grid and synchronized viewport.</p>
-        </div>
-        <span className="ground-imagery-status is-positive">Comparable</span>
-      </div>
-      {comparisons.map(({ sensor, pair }) => (
-        <GroundComparisonCard key={sensor} sensor={sensor} pair={pair!} />
-      ))}
+      )}
     </section>
   );
 }
@@ -106,8 +98,8 @@ function GroundComparisonCard({
 }) {
   const [mode, setMode] = useState<'side-by-side' | 'swipe'>('side-by-side');
   const [position, setPosition] = useState(50);
-  const beforeUrl = previewUrl(pair.before.artifact_id);
-  const afterUrl = previewUrl(pair.after.artifact_id);
+  const beforeUrl = groundArtifactUrl(pair.before.artifact_id, 'preview.png');
+  const afterUrl = groundArtifactUrl(pair.after.artifact_id, 'preview.png');
   return (
     <article className="ground-comparison-card">
       <header>
@@ -174,8 +166,4 @@ function GroundComparisonCard({
       </p>
     </article>
   );
-}
-
-function previewUrl(artifactId: string): string {
-  return `${API_BASE_URL}/ground-imagery/artifacts/${encodeURIComponent(artifactId)}/preview.png`;
 }

@@ -3,7 +3,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { fetchActiveIncident } from '@/features/incidents/api/incidentsClient';
-import type { IncidentMapRecord } from '@/features/incidents/model/activeIncidents';
+import {
+  incidentEvidenceRevision,
+  type IncidentMapRecord,
+} from '@/features/incidents/model/activeIncidents';
+
+const RESOLVED_LOCATIONS_LIMIT = 64;
+const REPORTING_CHANGED =
+  'Discovery reporting changed while the event was loading. Reopen the saved scan for the current details.';
+
+type ResolvedLocation = { revision: string; incident: IncidentMapRecord };
 
 export function matchesIncidentIdentifier(
   incident: IncidentMapRecord,
@@ -29,7 +38,9 @@ export function useIncidentSelection(
   identifier: string | undefined,
   records: IncidentMapRecord[],
 ) {
-  const [resolvedLocations, setResolvedLocations] = useState<IncidentMapRecord[]>([]);
+  const [resolvedLocations, setResolvedLocations] = useState(
+    () => new Map<string, ResolvedLocation>(),
+  );
   const local = useMemo(
     () =>
       identifier
@@ -45,27 +56,35 @@ export function useIncidentSelection(
   }>();
   const lookupIdentifier = local?.event_id ?? identifier;
   // A refreshed summary must not reuse details from an older source capture.
-  const detailRevision =
-    local?.reporting_detail === 'on_selection' ? JSON.stringify(local) : undefined;
+  const detailRevision = useMemo(
+    () =>
+      local?.reporting_detail === 'on_selection'
+        ? incidentEvidenceRevision(local)
+        : undefined,
+    [local],
+  );
   useEffect(() => {
     if (!lookupIdentifier) return;
     const controller = new AbortController();
     fetchActiveIncident(lookupIdentifier, controller.signal)
       .then((incident) => {
-        if (!controller.signal.aborted) {
-          setLookup({
-            identifier: lookupIdentifier,
-            revision: detailRevision,
-            incident,
+        if (controller.signal.aborted) return;
+        const revision = incidentEvidenceRevision(incident);
+        if (detailRevision !== undefined && revision !== detailRevision) {
+          throw new Error(REPORTING_CHANGED);
+        }
+        setLookup({ identifier: lookupIdentifier, revision: detailRevision, incident });
+        if (incident.geometry) {
+          setResolvedLocations((current) => {
+            const locations = new Map(current);
+            locations.delete(incident.event_id);
+            locations.set(incident.event_id, { revision, incident });
+            if (locations.size > RESOLVED_LOCATIONS_LIMIT) {
+              const oldest = locations.keys().next();
+              if (!oldest.done) locations.delete(oldest.value);
+            }
+            return locations;
           });
-          if (incident.geometry) {
-            setResolvedLocations((current) => [
-              ...current
-                .filter((item) => item.event_id !== incident.event_id)
-                .slice(-63),
-              incident,
-            ]);
-          }
         }
       })
       .catch((error: unknown) => {
@@ -93,38 +112,20 @@ export function useIncidentSelection(
   const withResolvedLocation = useCallback(
     (record: IncidentMapRecord) => {
       if (record.geometry) return record;
-      const resolved = resolvedLocations.find(
-        (item) =>
-          item.event_id === record.event_id &&
-          item.event_time === record.event_time &&
-          item.source.canonical_url === record.source.canonical_url &&
-          (record.reporting_detail !== 'on_selection' ||
-            JSON.stringify(
-              item.discovery_reports?.map((report) => [
-                report.capture_id,
-                report.mention_id,
-              ]),
-            ) ===
-              JSON.stringify(
-                record.discovery_reports?.map((report) => [
-                  report.capture_id,
-                  report.mention_id,
-                ]),
-              )),
-      );
-      return resolved
-        ? {
-            ...record,
-            geometry: resolved.geometry,
-            ...(record.reporting_detail === 'on_selection'
-              ? {}
-              : {
-                  evidence_sources: resolved.evidence_sources,
-                  discovery_reports: resolved.discovery_reports,
-                  collection_notices: resolved.collection_notices,
-                }),
-          }
-        : record;
+      const saved = resolvedLocations.get(record.event_id);
+      if (!saved || saved.revision !== incidentEvidenceRevision(record)) return record;
+      const resolved = saved.incident;
+      return {
+        ...record,
+        geometry: resolved.geometry,
+        ...(record.reporting_detail === 'on_selection'
+          ? {}
+          : {
+              evidence_sources: resolved.evidence_sources,
+              discovery_reports: resolved.discovery_reports,
+              collection_notices: resolved.collection_notices,
+            }),
+      };
     },
     [resolvedLocations],
   );

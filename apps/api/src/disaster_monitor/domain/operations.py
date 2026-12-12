@@ -249,31 +249,6 @@ class ProviderFreshness:
     hazard: str | None = None
 
 
-def current_attempt_diagnostics(
-    attempts: tuple[ProviderAttempt, ...],
-) -> tuple[int, int, bool, str | None]:
-    """Summarize only the current attempt or its consecutive failure run."""
-    active: list[ProviderAttempt] = []
-    for attempt in attempts:
-        if active and attempt.outcome not in {
-            ProviderAttemptOutcome.FAILED,
-            ProviderAttemptOutcome.INCOMPLETE,
-        }:
-            break
-        active.append(attempt)
-        if attempt.outcome not in {
-            ProviderAttemptOutcome.FAILED,
-            ProviderAttemptOutcome.INCOMPLETE,
-        }:
-            break
-    return (
-        sum(item.parse_failure for item in active),
-        sum(item.admission_failure for item in active),
-        any(item.truncated for item in active),
-        next((item.hazard for item in active if item.hazard is not None), None),
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class OperatorActionRecord:
     """Attributable human review of a bounded state/version."""

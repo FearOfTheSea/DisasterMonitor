@@ -16,6 +16,11 @@ from disaster_monitor.application.ports.geography import (
     CountryCatalogUpdateStatus,
     CountryCatalogUpdateTrigger,
 )
+from disaster_monitor.infrastructure.geography.country_catalog_values import (
+    aware_utc,
+    json_object,
+    required_string,
+)
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
     parse_country_catalog_payload,
@@ -68,7 +73,7 @@ class VersionedCountryCatalogStore:
         if not self.status_path.is_file():
             return None
         try:
-            return _json_object(self.status_path.read_bytes())
+            return json_object(self.status_path.read_bytes())
         except (OSError, ValueError, TypeError):
             return None
 
@@ -155,12 +160,12 @@ def _deserialize_status(
             raise ValueError("Invalid stored source status.")
         sources = tuple(
             CountryCatalogSourceVersion(
-                _required_string(_json_object(item), "source_id"),
-                _required_string(_json_object(item), "version"),
-                _required_string(_json_object(item), "revision"),
-                _required_string(_json_object(item), "sha256"),
+                required_string(item, "source_id"),
+                required_string(item, "version"),
+                required_string(item, "revision"),
+                required_string(item, "sha256"),
             )
-            for item in source_payloads
+            for item in map(json_object, source_payloads)
         )
         return CountryCatalogUpdateStatus(
             state=state,
@@ -194,26 +199,6 @@ def _deserialize_status(
         )
 
 
-def _replace_status(
-    status: CountryCatalogUpdateStatus, **changes: object
-) -> CountryCatalogUpdateStatus:
-    values: dict[str, object] = {
-        "state": status.state,
-        "active_version": status.active_version,
-        "country_count": status.country_count,
-        "automatic_updates_enabled": status.automatic_updates_enabled,
-        "trigger": status.trigger,
-        "last_attempt_at": status.last_attempt_at,
-        "last_success_at": status.last_success_at,
-        "next_scheduled_at": status.next_scheduled_at,
-        "message": status.message,
-        "failure_code": status.failure_code,
-        "sources": status.sources,
-    }
-    values.update(changes)
-    return CountryCatalogUpdateStatus(**cast(Any, values))
-
-
 def _atomic_write(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -222,30 +207,6 @@ def _atomic_write(path: Path, content: bytes) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-
-
-def _json_object(value: object) -> Mapping[str, Any]:
-    if isinstance(value, bytes):
-        try:
-            value = json.loads(value.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise ValueError("Country catalog source returned invalid JSON.") from error
-    if not isinstance(value, Mapping):
-        raise ValueError("Country catalog source JSON must be an object.")
-    return cast(Mapping[str, Any], value)
-
-
-def _required_string(value: Mapping[str, Any], key: str) -> str:
-    item = value.get(key)
-    if not isinstance(item, str) or not item.strip():
-        raise ValueError(f"Country catalog source is missing {key}.")
-    return item.strip()
-
-
-def _aware_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        raise ValueError("Country catalog automation requires timezone-aware time.")
-    return value.astimezone(UTC)
 
 
 def _datetime_text(value: datetime | None) -> str | None:
@@ -258,4 +219,4 @@ def _parse_datetime(value: object) -> datetime | None:
     if not isinstance(value, str):
         raise ValueError("Stored catalog update time is invalid.")
     parsed = datetime.fromisoformat(value)
-    return _aware_utc(parsed)
+    return aware_utc(parsed)

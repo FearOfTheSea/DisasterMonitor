@@ -34,6 +34,16 @@ def incident(
         if event.observation_kind is ObservationKind.ACQUISITION
         else country_resolver.resolve(event)
     )
+    return _project_event(event, provider_tier, country)
+
+
+def _project_event(
+    event: DisasterEvent | WorldwideDisasterEvent,
+    provider_tier: ProviderTier,
+    country: IncidentCountryAssociation | None,
+    *,
+    identity: PhysicalEventIdentity | None = None,
+) -> ActiveIncident:
     return ActiveIncident(
         event_id=event.event_id,
         disaster=event.disaster,
@@ -49,7 +59,10 @@ def incident(
         provider_tier=provider_tier,
         source_authority=event.source.authority,
         source=event.source,
-        evidence_sources=(event.source,),
+        physical_event_id=identity.physical_event_id if identity is not None else None,
+        evidence_sources=_evidence_sources(identity)
+        if identity is not None
+        else (event.source,),
         observation_kind=event.observation_kind,
         activity_status=event.activity_status,
     )
@@ -57,61 +70,29 @@ def incident(
 
 def country_incident(identity: PhysicalEventIdentity) -> ActiveIncident:
     event = identity.event
-    return ActiveIncident(
-        event_id=event.event_id,
-        disaster=event.disaster,
-        country=IncidentCountryAssociation(
-            country_code=event.country.alpha3_code,
-            country_name=event.country.canonical_name,
-            basis=(
-                CountryAssociationBasis.SOURCE_MENTION
-                if event.geography_status
-                is EventGeographyStatus.COUNTRY_ASSOCIATED_OFFSHORE
-                else CountryAssociationBasis.COORDINATE_POLYGON
-            ),
-        ),
-        location=event.location,
-        event_time=event.event_time,
-        event_time_end=event.event_time_end,
-        event_time_precision=event.event_time_precision,
-        geometry=event.geometry,
-        measurements=event.measurements,
-        provider_ids=event.provider_ids,
-        lineage_ids=event.lineage_ids,
-        provider_tier=event.provider_tier,
-        source_authority=event.source.authority,
-        source=event.source,
-        physical_event_id=identity.physical_event_id,
-        evidence_sources=_evidence_sources(identity),
-        observation_kind=event.observation_kind,
-        activity_status=event.activity_status,
+    basis = (
+        CountryAssociationBasis.SOURCE_MENTION
+        if event.geography_status is EventGeographyStatus.COUNTRY_ASSOCIATED_OFFSHORE
+        else CountryAssociationBasis.COORDINATE_POLYGON
+    )
+    return _project_event(
+        event, event.provider_tier, _association(event, basis), identity=identity
     )
 
 
 def country_observation(event: DisasterEvent) -> ActiveIncident:
     """Keep non-physical observations visible outside incident counts."""
-    return ActiveIncident(
-        event_id=event.event_id,
-        disaster=event.disaster,
-        country=IncidentCountryAssociation(
-            country_code=event.country.alpha3_code,
-            country_name=event.country.canonical_name,
-            basis=CountryAssociationBasis.SOURCE_MENTION,
-        ),
-        location=event.location,
-        event_time=event.event_time,
-        event_time_end=event.event_time_end,
-        event_time_precision=event.event_time_precision,
-        geometry=event.geometry,
-        measurements=event.measurements,
-        provider_ids=event.provider_ids,
-        lineage_ids=event.lineage_ids,
-        provider_tier=event.provider_tier,
-        source_authority=event.source.authority,
-        source=event.source,
-        evidence_sources=(event.source,),
-        observation_kind=event.observation_kind,
-        activity_status=event.activity_status,
+    country = _association(event, CountryAssociationBasis.SOURCE_MENTION)
+    return _project_event(event, event.provider_tier, country)
+
+
+def _association(
+    event: DisasterEvent, basis: CountryAssociationBasis
+) -> IncidentCountryAssociation:
+    return IncidentCountryAssociation(
+        country_code=event.country.alpha3_code,
+        country_name=event.country.canonical_name,
+        basis=basis,
     )
 
 
@@ -193,26 +174,7 @@ def resolved_worldwide_incident(
     associated = representative.country
     if associated is None:
         raise ValueError("A resolved country-scoped incident requires an association.")
-    return ActiveIncident(
-        event_id=event.event_id,
-        disaster=event.disaster,
-        country=associated,
-        location=event.location,
-        event_time=event.event_time,
-        event_time_end=event.event_time_end,
-        event_time_precision=event.event_time_precision,
-        geometry=event.geometry,
-        measurements=event.measurements,
-        provider_ids=event.provider_ids,
-        lineage_ids=event.lineage_ids,
-        provider_tier=event.provider_tier,
-        source_authority=event.source.authority,
-        source=event.source,
-        physical_event_id=identity.physical_event_id,
-        evidence_sources=_evidence_sources(identity),
-        observation_kind=event.observation_kind,
-        activity_status=event.activity_status,
-    )
+    return _project_event(event, event.provider_tier, associated, identity=identity)
 
 
 def _evidence_sources(identity: PhysicalEventIdentity) -> tuple[SourceReference, ...]:

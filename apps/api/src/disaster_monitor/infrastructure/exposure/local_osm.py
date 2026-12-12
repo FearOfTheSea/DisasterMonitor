@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from math import asin, cos, radians, sin, sqrt
+from math import cos, radians
 from pathlib import Path
 from typing import cast
 
@@ -14,6 +14,7 @@ from disaster_monitor.domain.exposure import (
     OsmCompletenessIndicator,
     OsmCompletenessQuality,
 )
+from disaster_monitor.domain.geodesy import great_circle_km
 from disaster_monitor.domain.imagery.regions import (
     Coordinate,
     contains_coordinate,
@@ -233,17 +234,6 @@ def _bbox_area_km2(geometry: ExposureGeometry) -> float:
 
 def _path_length_km(path: tuple[Coordinate, ...]) -> float:
     return sum(
-        _distance_km(left, right) for left, right in zip(path, path[1:], strict=False)
+        great_circle_km(left, right)
+        for left, right in zip(path, path[1:], strict=False)
     )
-
-
-def _distance_km(left: Coordinate, right: Coordinate) -> float:
-    latitude_delta = radians(right.latitude - left.latitude)
-    longitude_delta = radians(right.longitude - left.longitude)
-    value = (
-        sin(latitude_delta / 2) ** 2
-        + cos(radians(left.latitude))
-        * cos(radians(right.latitude))
-        * sin(longitude_delta / 2) ** 2
-    )
-    return 2 * 6_371.0088 * asin(sqrt(value))

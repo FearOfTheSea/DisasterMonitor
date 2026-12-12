@@ -284,6 +284,101 @@ async def test_update_promotes_once_and_retains_last_good_on_failure(
     assert (tmp_path / "active.json").is_file()
 
 
+@pytest.mark.asyncio
+async def test_update_holds_lease_until_terminal_status_is_written(
+    tmp_path: Path,
+) -> None:
+    class TrackedStore(VersionedCountryCatalogStore):
+        def write_status(self, status):
+            assert self.lock_path.is_file()
+            super().write_status(status)
+
+    catalog = StaticCountryCatalog(tmp_path)
+    store = TrackedStore(tmp_path, catalog)
+    updater = AutonomousCountryCatalogUpdater(
+        catalog=catalog,
+        store=store,
+        source=FakeSource(_snapshot()),
+        automatic_updates_enabled=True,
+        clock=lambda: NOW,
+        minimum_country_count=6,
+    )
+
+    completed = await updater.update(CountryCatalogUpdateTrigger.SCRIPT)
+
+    assert completed.state == CountryCatalogUpdateState.UPDATED
+    assert updater.status() == completed
+    assert not store.lock_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_update_records_failure_and_allows_retry(
+    tmp_path: Path,
+) -> None:
+    started = asyncio.Event()
+
+    class InterruptibleSource(FakeSource):
+        async def fetch(self) -> CountryCatalogSourceSnapshot:
+            if not started.is_set():
+                started.set()
+                await asyncio.Event().wait()
+            return self.snapshot
+
+    catalog = StaticCountryCatalog(tmp_path)
+    store = VersionedCountryCatalogStore(tmp_path, catalog)
+    updater = AutonomousCountryCatalogUpdater(
+        catalog=catalog,
+        store=store,
+        source=InterruptibleSource(_snapshot()),
+        automatic_updates_enabled=True,
+        clock=lambda: NOW,
+        minimum_country_count=6,
+    )
+
+    pending = asyncio.create_task(updater.update(CountryCatalogUpdateTrigger.MANUAL))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+
+    interrupted = updater.status()
+    assert interrupted.state == CountryCatalogUpdateState.FAILED
+    assert interrupted.failure_code == "update_interrupted"
+    assert interrupted.active_version == "1.2.0"
+    assert not store.lock_path.exists()
+    retried = await updater.update(CountryCatalogUpdateTrigger.MANUAL)
+    assert retried.state == CountryCatalogUpdateState.UPDATED
+
+
+@pytest.mark.asyncio
+async def test_manual_request_reports_existing_lease_before_running_status_is_written(
+    tmp_path: Path,
+) -> None:
+    catalog = StaticCountryCatalog(tmp_path)
+    store = VersionedCountryCatalogStore(tmp_path, catalog)
+    automation = CountryCatalogAutomation(
+        AutonomousCountryCatalogUpdater(
+            catalog=catalog,
+            store=store,
+            source=FakeSource(_snapshot()),
+            automatic_updates_enabled=False,
+            clock=lambda: NOW,
+            minimum_country_count=6,
+        ),
+        automatic_updates_enabled=False,
+        retry_interval=timedelta(hours=6),
+        clock=lambda: NOW,
+    )
+    assert store.acquire_lease(NOW)
+    try:
+        result = await automation.request_update(CountryCatalogUpdateTrigger.MANUAL)
+        assert result.state == CountryCatalogUpdateState.RUNNING
+        assert automation.status().state == CountryCatalogUpdateState.NEVER_RUN
+    finally:
+        store.release_lease()
+        await automation.aclose()
+
+
 def test_monthly_schedule_catches_up_and_retries_failures() -> None:
     base = CountryCatalogUpdateStatus(
         CountryCatalogUpdateState.NEVER_RUN,

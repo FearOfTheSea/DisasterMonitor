@@ -57,26 +57,21 @@ class ActiveIncidentsQuery:
     occurrence_end: datetime | None = None
 
     def __post_init__(self) -> None:
-        if (
-            isinstance(self.time_window_days, bool)
-            or not isinstance(self.time_window_days, int)
-            or not 1 <= self.time_window_days <= 30
+        for name, value, maximum in (
+            ("time_window_days", self.time_window_days, 30),
+            ("limit_per_disaster", self.limit_per_disaster, 20),
+            (
+                "acquisition_limit_per_disaster",
+                self.acquisition_limit_per_disaster,
+                500,
+            ),
         ):
-            raise ValueError("time_window_days must be between 1 and 30.")
-        if (
-            isinstance(self.limit_per_disaster, bool)
-            or not isinstance(self.limit_per_disaster, int)
-            or not 1 <= self.limit_per_disaster <= 20
-        ):
-            raise ValueError("limit_per_disaster must be between 1 and 20.")
-        if (
-            isinstance(self.acquisition_limit_per_disaster, bool)
-            or not isinstance(self.acquisition_limit_per_disaster, int)
-            or not 1 <= self.acquisition_limit_per_disaster <= 500
-        ):
-            raise ValueError(
-                "acquisition_limit_per_disaster must be between 1 and 500."
-            )
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not 1 <= value <= maximum
+            ):
+                raise ValueError(f"{name} must be between 1 and {maximum}.")
         if not isinstance(self.view, IncidentView):
             raise ValueError("view must be a supported incident view.")
         if self.country_code is not None:

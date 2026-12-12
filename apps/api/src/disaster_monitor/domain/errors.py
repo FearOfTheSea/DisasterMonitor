@@ -12,6 +12,10 @@ class ConversationNotFoundError(LookupError):
         super().__init__(f"Conversation {conversation_id!r} does not exist.")
 
 
+class ConversationChangedError(RuntimeError):
+    """A turn used an earlier version of the conversation transcript."""
+
+
 class ModelRuntimeError(RuntimeError):
     """Raised when the configured local model runtime cannot respond."""
 

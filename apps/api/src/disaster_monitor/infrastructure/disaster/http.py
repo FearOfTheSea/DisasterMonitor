@@ -51,6 +51,10 @@ class SnapshotCapture:
     snapshot: SourceSnapshotRecord | None = None
 
 
+def captured_snapshot_id(capture: SnapshotCapture | None) -> str | None:
+    return capture.snapshot.snapshot_id if capture and capture.snapshot else None
+
+
 def build_snapshot_capture(
     recorder: SourcePayloadRecorder | None,
     *,
@@ -201,102 +205,44 @@ async def _request_json(
     accepted_content_types: frozenset[str] = frozenset(),
 ) -> Any:
     """Execute one bounded JSON request with one retry for transient failures."""
-    validate_network_target(url, allowed_hosts)
-    requested_url = str(client.build_request("GET", url, params=params).url)
-    check_cooldown(client, requested_url)
-    response_body = b""
-    no_content = False
-    for attempt in range(2):
-        try:
-            request_kwargs: dict[str, Any] = {
-                "params": params,
-                "headers": headers,
-            }
-            if content is not None:
-                request_kwargs["content"] = content
-            async with client.stream(method, url, **request_kwargs) as response:
-                try:
-                    response.raise_for_status()
-                except httpx.HTTPStatusError as error:
-                    failure = _http_failure(error)
-                    deferred = record_failure(
-                        client,
-                        error.response,
-                        failure.failure,
-                        final_attempt=attempt == 1,
-                    )
-                    if (
-                        failure.failure.reason_code in _RETRYABLE_CODES
-                        and attempt == 0
-                        and not deferred
-                    ):
-                        await asyncio.sleep(0.05)
-                        continue
-                    raise failure from error
-                if response.status_code == 204:
-                    no_content = True
-                    response_body = b""
-                    break
-                content_type = response.headers.get("content-type", "").lower()
-                media_type = content_type.partition(";")[0].strip()
-                if "json" not in content_type and media_type not in {
-                    item.lower() for item in accepted_content_types
-                }:
+
+    def accepts_payload(response: httpx.Response) -> bool:
+        if response.status_code == 204:
+            return False
+        content_type = response.headers.get("content-type", "").lower()
+        media_type = content_type.partition(";")[0].strip()
+        if "json" not in content_type and media_type not in {
+            item.lower() for item in accepted_content_types
+        }:
+            raise DisasterProviderResponseError(
+                "The source returned an unexpected content type.",
+                reason_code=ProviderFailureReason.UNEXPECTED_CONTENT_TYPE,
+            )
+        declared_length = response.headers.get("content-length")
+        if declared_length is not None:
+            try:
+                if int(declared_length) > max_bytes:
                     raise DisasterProviderResponseError(
-                        "The source returned an unexpected content type.",
-                        reason_code=ProviderFailureReason.UNEXPECTED_CONTENT_TYPE,
+                        "The source response exceeded the configured size limit.",
+                        reason_code=ProviderFailureReason.RESPONSE_TOO_LARGE,
                     )
-                declared_length = response.headers.get("content-length")
-                if declared_length is not None:
-                    try:
-                        if int(declared_length) > max_bytes:
-                            raise DisasterProviderResponseError(
-                                "The source response exceeded the configured size "
-                                "limit.",
-                                reason_code=ProviderFailureReason.RESPONSE_TOO_LARGE,
-                            )
-                    except ValueError:
-                        pass
-                body = bytearray()
-                async for chunk in response.aiter_bytes(
-                    chunk_size=max(1, min(max_bytes + 1, 64 * 1024))
-                ):
-                    remaining = max_bytes + 1 - len(body)
-                    body.extend(chunk[:remaining])
-                    if len(body) > max_bytes:
-                        raise DisasterProviderResponseError(
-                            "The source response exceeded the configured size limit.",
-                            reason_code=ProviderFailureReason.RESPONSE_TOO_LARGE,
-                        )
-                response_body = bytes(body)
-                await _capture_response(response, response_body, capture)
-        except DisasterProviderResponseError:
-            raise
-        except httpx.TimeoutException as error:
-            failure = DisasterProviderError(
-                "The source request timed out.",
-                failure=ProviderFailure(ProviderFailureReason.TIMEOUT, retryable=True),
-            )
-            if attempt == 0:
-                await asyncio.sleep(0.05)
-                continue
-            record_transport_failure(client, requested_url, failure.failure)
-            raise failure from error
-        except httpx.HTTPError as error:
-            failure = DisasterProviderError(
-                "The source network request failed.",
-                failure=ProviderFailure(
-                    ProviderFailureReason.NETWORK_ERROR, retryable=True
-                ),
-            )
-            if attempt == 0:
-                await asyncio.sleep(0.05)
-                continue
-            record_transport_failure(client, requested_url, failure.failure)
-            raise failure from error
-        else:
-            break
-    if no_content:
+            except ValueError:
+                pass
+        return True
+
+    response_body = await _request_payload(
+        client,
+        url,
+        method=method,
+        params=params,
+        headers=headers,
+        content=content,
+        capture=capture,
+        allowed_hosts=allowed_hosts,
+        max_bytes=max_bytes,
+        accepts_payload=accepts_payload,
+    )
+    if response_body is None:
         return None
     if not response_body:
         raise DisasterProviderResponseError(
@@ -324,99 +270,43 @@ async def get_text(
     provider_name: str = "provider",
 ) -> str:
     """Fetch one bounded HTML/text response using the same typed transport rules."""
-    validate_network_target(url, allowed_hosts)
-    requested_url = str(client.build_request("GET", url, params=params).url)
-    check_cooldown(client, requested_url)
-    for attempt in range(2):
-        try:
-            async with client.stream(
-                "GET", url, params=params, headers=headers
-            ) as response:
-                try:
-                    response.raise_for_status()
-                except httpx.HTTPStatusError as error:
-                    failure = _http_failure(error)
-                    deferred = record_failure(
-                        client,
-                        error.response,
-                        failure.failure,
-                        final_attempt=attempt == 1,
-                    )
-                    if (
-                        failure.failure.reason_code in _RETRYABLE_CODES
-                        and attempt == 0
-                        and not deferred
-                    ):
-                        await asyncio.sleep(0.05)
-                        continue
-                    raise failure from error
-                if response.status_code == 204:
-                    content = b""
-                    break
-                content_type = response.headers.get("content-type", "").lower()
-                if not any(
-                    value in content_type
-                    for value in ("text/", "html", "pdf", "xml", "rss", "atom")
-                ):
-                    raise DisasterProviderResponseError(
-                        "The source returned an unexpected content type.",
-                        reason_code=ProviderFailureReason.UNEXPECTED_CONTENT_TYPE,
-                    )
-                declared_length = response.headers.get("content-length")
-                if (
-                    declared_length is not None
-                    and declared_length.isdigit()
-                    and int(declared_length) > max_bytes
-                ):
-                    raise DisasterProviderResponseError(
-                        "The source response exceeded the configured size limit.",
-                        reason_code=ProviderFailureReason.RESPONSE_TOO_LARGE,
-                    )
-                body = bytearray()
-                async for chunk in response.aiter_bytes(
-                    chunk_size=max(1, min(max_bytes + 1, 64 * 1024))
-                ):
-                    remaining = max_bytes + 1 - len(body)
-                    body.extend(chunk[:remaining])
-                    if len(body) > max_bytes:
-                        raise DisasterProviderResponseError(
-                            "The source response exceeded the configured size limit.",
-                            reason_code=ProviderFailureReason.RESPONSE_TOO_LARGE,
-                        )
-                content = bytes(body)
-                await _capture_response(response, content, capture)
-        except DisasterProviderResponseError:
-            raise
-        except httpx.TimeoutException as error:
-            failure = DisasterProviderError(
-                "The source request timed out.",
-                failure=ProviderFailure(ProviderFailureReason.TIMEOUT, retryable=True),
+
+    def accepts_payload(response: httpx.Response) -> bool:
+        if response.status_code == 204:
+            return False
+        content_type = response.headers.get("content-type", "").lower()
+        if not any(
+            value in content_type
+            for value in ("text/", "html", "pdf", "xml", "rss", "atom")
+        ):
+            raise DisasterProviderResponseError(
+                "The source returned an unexpected content type.",
+                reason_code=ProviderFailureReason.UNEXPECTED_CONTENT_TYPE,
             )
-            if attempt == 0:
-                await asyncio.sleep(0.05)
-                continue
-            record_transport_failure(client, requested_url, failure.failure)
-            raise failure from error
-        except httpx.HTTPError as error:
-            failure = DisasterProviderError(
-                "The source network request failed.",
-                failure=ProviderFailure(
-                    ProviderFailureReason.NETWORK_ERROR, retryable=True
-                ),
+        declared_length = response.headers.get("content-length")
+        if (
+            declared_length is not None
+            and declared_length.isdigit()
+            and int(declared_length) > max_bytes
+        ):
+            raise DisasterProviderResponseError(
+                "The source response exceeded the configured size limit.",
+                reason_code=ProviderFailureReason.RESPONSE_TOO_LARGE,
             )
-            if attempt == 0:
-                await asyncio.sleep(0.05)
-                continue
-            record_transport_failure(client, requested_url, failure.failure)
-            raise failure from error
-        else:
-            break
-    if not content:
-        raise DisasterProviderResponseError(
-            "The source returned an empty response.",
-            reason_code=ProviderFailureReason.EMPTY_RESULT,
-        )
-    return content.decode("utf-8", errors="replace")
+        return True
+
+    response_body = await _request_payload(
+        client,
+        url,
+        method="GET",
+        params=params,
+        headers=headers,
+        capture=capture,
+        allowed_hosts=allowed_hosts,
+        max_bytes=max_bytes,
+        accepts_payload=accepts_payload,
+    )
+    return _require_payload(response_body).decode("utf-8", errors="replace")
 
 
 async def get_bytes(
@@ -431,14 +321,54 @@ async def get_bytes(
     provider_name: str = "provider",
 ) -> bytes:
     """Fetch one bounded binary response, retaining the shared failure taxonomy."""
+    response_body = await _request_payload(
+        client,
+        url,
+        method="GET",
+        params=params,
+        headers=headers,
+        capture=capture,
+        allowed_hosts=allowed_hosts,
+        max_bytes=max_bytes,
+    )
+    return _require_payload(response_body)
+
+
+def _require_payload(content: bytes | None) -> bytes:
+    if not content:
+        raise DisasterProviderResponseError(
+            "The source returned an empty response.",
+            reason_code=ProviderFailureReason.EMPTY_RESULT,
+        )
+    return content
+
+
+async def _request_payload(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    method: str,
+    params: Mapping[str, HttpParam] | None,
+    headers: Mapping[str, str] | None,
+    content: bytes | None = None,
+    capture: SnapshotCapture | None,
+    allowed_hosts: frozenset[str],
+    max_bytes: int,
+    accepts_payload: Callable[[httpx.Response], bool] | None = None,
+) -> bytes | None:
+    """Fetch, bound and retain the payload through the shared retry policy."""
     validate_network_target(url, allowed_hosts)
     requested_url = str(client.build_request("GET", url, params=params).url)
     check_cooldown(client, requested_url)
     for attempt in range(2):
         try:
-            async with client.stream(
-                "GET", url, params=params, headers=headers
-            ) as response:
+            request_kwargs: dict[str, Any] = {
+                "params": params,
+                "headers": headers,
+            }
+            if content is not None:
+                request_kwargs["content"] = content
+            async with client.stream(method, url, **request_kwargs) as response:
                 try:
                     response.raise_for_status()
                 except httpx.HTTPStatusError as error:
@@ -457,6 +387,8 @@ async def get_bytes(
                         await asyncio.sleep(0.05)
                         continue
                     raise failure from error
+                if accepts_payload is not None and not accepts_payload(response):
+                    return None
                 body = bytearray()
                 async for chunk in response.aiter_bytes(
                     chunk_size=max(1, min(max_bytes + 1, 64 * 1024))
@@ -468,8 +400,9 @@ async def get_bytes(
                             "The source response exceeded the configured size limit.",
                             reason_code=ProviderFailureReason.RESPONSE_TOO_LARGE,
                         )
-                content = bytes(body)
-                await _capture_response(response, content, capture)
+                response_body = bytes(body)
+                await _capture_response(response, response_body, capture)
+                return response_body
         except DisasterProviderResponseError:
             raise
         except httpx.TimeoutException as error:
@@ -494,14 +427,7 @@ async def get_bytes(
                 continue
             record_transport_failure(client, requested_url, failure.failure)
             raise failure from error
-        else:
-            break
-    if not content:
-        raise DisasterProviderResponseError(
-            "The source returned an empty response.",
-            reason_code=ProviderFailureReason.EMPTY_RESULT,
-        )
-    return content
+    raise AssertionError("Provider request attempts were exhausted.")
 
 
 async def _capture_response(

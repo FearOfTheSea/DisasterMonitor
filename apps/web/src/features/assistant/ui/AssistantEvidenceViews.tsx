@@ -1,5 +1,6 @@
 import Image from 'next/image';
 
+import { timeWithFallback } from '@/shared/model/localTime';
 import { InvestigationCaseView } from '@/features/assistant/ui/InvestigationCaseView';
 import type {
   AssistantReport,
@@ -14,13 +15,7 @@ import type {
 } from '@/shared/types/assistant';
 import { DataAgeBadge } from '@/shared/ui/DataAgeBadge';
 
-function formatTime(value: string | null | undefined) {
-  if (!value) {
-    return 'Time unavailable';
-  }
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
-}
+const formatTime = timeWithFallback('Time unavailable');
 
 function formatConfidence(value: number | null | undefined) {
   return value === null || value === undefined

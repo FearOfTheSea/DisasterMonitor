@@ -5,9 +5,9 @@ from hashlib import sha256
 
 from disaster_monitor.application.incidents.retained_reporting import (
     RetainedReportingPage,
-    reporting_capture_id,
     retained_article_page,
 )
+from disaster_monitor.application.ports.reporting_captures import reporting_capture_id
 from disaster_monitor.domain.discovery import (
     AssessedReport,
     DiscoveryArticle,

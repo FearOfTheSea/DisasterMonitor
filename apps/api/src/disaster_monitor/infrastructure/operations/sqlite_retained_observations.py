@@ -3,20 +3,17 @@
 import sqlite3
 from datetime import datetime
 
-from pydantic import TypeAdapter
-
 from disaster_monitor.domain.collection_observation_reuse import can_reuse_observation
-from disaster_monitor.domain.discovery import DiscoveryArticle
-from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.operations.sqlite_collection_capacity import (
     is_storage_full,
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_links import (
     link_collection_work,
 )
-
-_ARTICLE = TypeAdapter(DiscoveryArticle)
-_LEAD = TypeAdapter(NewsFeedItem)
+from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
+    DISCOVERY_ARTICLE,
+    NEWS_FEED_ITEM,
+)
 
 
 def initialize_retained_observation_lookup(db: sqlite3.Connection) -> bool:
@@ -44,7 +41,7 @@ def reuse_retained_observation(
     """Only completed actual requests supply reuse; leases stay owned."""
     if row["state"] != "pending":
         return False
-    lead = _LEAD.validate_json(row["payload"])
+    lead = NEWS_FEED_ITEM.validate_json(row["payload"])
     latest: tuple[datetime, str, str] | None = None
     for saved in db.execute(
         # Start with this URL's captures. Otherwise SQLite can start from every
@@ -56,8 +53,8 @@ def reuse_retained_observation(
         "AND w.kind='retrieve' AND w.state='done' AND w.outcome='article_retrieved'",
         (lead.canonical_url,),
     ):
-        article = _ARTICLE.validate_json(saved[1])
-        retained_lead = _LEAD.validate_json(saved[2])
+        article = DISCOVERY_ARTICLE.validate_json(saved[1])
+        retained_lead = NEWS_FEED_ITEM.validate_json(saved[2])
         if can_reuse_observation(lead, retained_lead, article, now=now):
             candidate = (article.source.retrieved_at, saved[0], saved[3])
             if latest is None or candidate > latest:

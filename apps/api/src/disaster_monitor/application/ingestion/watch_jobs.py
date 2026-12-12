@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
+from functools import partial
 from typing import Protocol
 
 from disaster_monitor.application.incidents.refresh_incident_watch import (
     IncidentWatchRefreshNotFoundError,
-    IncidentWatchRefreshRetryableError,
 )
 from disaster_monitor.application.ingestion.failure_policy import (
     SCHEDULED_REQUEST_NOT_REGISTERED_ERROR_CODE,
 )
 from disaster_monitor.application.ingestion.jobs import (
-    record_execution_failure,
+    execute_claimed_job,
     record_terminal_failure,
     scheduled_job,
 )
@@ -76,75 +76,56 @@ class IncidentWatchWorker:
         projection_refresher: IncidentProjectionRefresher | None = None,
         news_refreshers: Mapping[str, NewsFeedRefresher] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        lease_seconds: int = 300,
     ) -> None:
         self._repository = repository
         self._refresher = refresher
         self._projection_refresher = projection_refresher
         self._news_refreshers = dict(news_refreshers or {})
         self._clock = clock
+        self._lease_seconds = lease_seconds
 
     async def run_once(self, worker_id: str) -> IngestJob | None:
-        now = self._clock()
-        job = await self._repository.claim(worker_id, now=now)
+        job = await self._repository.claim(
+            worker_id, now=self._clock(), lease_seconds=self._lease_seconds
+        )
         if job is None:
             return None
+        work: Callable[[], Awaitable[object]]
         if job.source_id == WorldwideIncidentProjectionScheduler.source_id:
             if self._projection_refresher is None:
                 await record_terminal_failure(
                     self._repository,
                     job,
-                    failed_at=now,
+                    failed_at=self._clock(),
                     error_code="projection_refresher_not_registered",
                 )
                 return job
-            try:
-                await self._projection_refresher.refresh()
-            except Exception as error:
-                await record_execution_failure(
-                    self._repository, job, failed_at=now, error=error
-                )
-            else:
-                await self._repository.complete(
-                    job.job_id, completed_at=now, fencing_token=job.fencing_token
-                )
-            return job
-        news_refresher = self._news_refreshers.get(job.source_id)
-        if news_refresher is not None:
-            try:
-                await news_refresher.refresh()
-            except Exception as error:
-                await record_execution_failure(
-                    self._repository, job, failed_at=now, error=error
-                )
-            else:
-                await self._repository.complete(
-                    job.job_id, completed_at=now, fencing_token=job.fencing_token
-                )
-            return job
-        if job.source_id != IncidentWatchScheduler.source_id:
+            work = self._projection_refresher.refresh
+        elif (news_refresher := self._news_refreshers.get(job.source_id)) is not None:
+            work = news_refresher.refresh
+        elif job.source_id == IncidentWatchScheduler.source_id:
+            work = partial(self._refresh_watch, job.canonical_request_identity)
+        else:
             await record_terminal_failure(
                 self._repository,
                 job,
-                failed_at=now,
+                failed_at=self._clock(),
                 error_code=SCHEDULED_REQUEST_NOT_REGISTERED_ERROR_CODE,
             )
             return job
-        try:
-            await self._refresher.execute(job.canonical_request_identity)
-        except IncidentWatchRefreshNotFoundError:
-            await self._repository.complete(
-                job.job_id, completed_at=now, fencing_token=job.fencing_token
-            )
-        except IncidentWatchRefreshRetryableError as error:
-            await record_execution_failure(
-                self._repository, job, failed_at=now, error=error
-            )
-        except Exception as error:
-            await record_execution_failure(
-                self._repository, job, failed_at=now, error=error
-            )
-        else:
-            await self._repository.complete(
-                job.job_id, completed_at=now, fencing_token=job.fencing_token
-            )
+        await execute_claimed_job(
+            self._repository,
+            job,
+            worker_id=worker_id,
+            clock=self._clock,
+            lease_seconds=self._lease_seconds,
+            work=work,
+        )
         return job
+
+    async def _refresh_watch(self, watch_id: str) -> None:
+        try:
+            await self._refresher.execute(watch_id)
+        except IncidentWatchRefreshNotFoundError:
+            return

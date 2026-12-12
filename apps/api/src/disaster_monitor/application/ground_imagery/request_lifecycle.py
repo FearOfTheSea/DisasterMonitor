@@ -22,6 +22,10 @@ from disaster_monitor.application.ground_imagery.models import (
     GroundImageryRequestInput,
     GroundImageryRequestState,
     ImageryArtifactReference,
+    RegionResolution,
+    RegionResolutionState,
+    SelectionReason,
+    SelectionResult,
     SensorSearchStatus,
 )
 from disaster_monitor.application.ground_imagery.request_indexes import (
@@ -33,11 +37,8 @@ from disaster_monitor.application.ground_imagery.request_limits import (
 )
 from disaster_monitor.application.ground_imagery.resolve_region import (
     GroundImageryRegionResolver,
-    RegionResolution,
-    RegionResolutionState,
 )
 from disaster_monitor.application.ground_imagery.select_observations import (
-    SelectionReason,
     select_observations,
 )
 from disaster_monitor.application.ground_imagery.shared_catalog import (
@@ -57,6 +58,7 @@ from disaster_monitor.application.ports.monitoring import (
     ScheduledMonitoringUnavailableError,
 )
 from disaster_monitor.domain.imagery.observations import (
+    Observation,
     Sensor,
 )
 from disaster_monitor.domain.imagery.regions import MultiPolygon
@@ -78,12 +80,10 @@ class GroundImageryRequestLifecycle:
     ) -> None:
         self._context_reader = context_reader
         self._region_resolver = region_resolver
-        self._catalog_searcher = catalog_searcher
         self._store = store
         self._indexes = indexes
         self._clock = clock
         self._enabled = enabled
-        self._rate_limiter = rate_limiter
         self._shared_catalog = SharedCatalogSearch(
             catalog_searcher, rate_limiter, clock
         )
@@ -103,29 +103,14 @@ class GroundImageryRequestLifecycle:
             raise GroundImageryError(
                 "Ground imagery is disabled by server configuration."
             )
-        if request_input.idempotency_key is not None:
-            existing_id = self._indexes.request_for_idempotency(
-                request_input.owner_scope, request_input.idempotency_key
+        existing = await self._existing_request(request_input)
+        if existing is not None:
+            self._indexes.index(existing)
+            return (
+                await self._refresh_stale_request(existing)
+                if request_input.refresh_if_stale
+                else existing
             )
-            if existing_id is not None:
-                existing = await self._store.get_request(existing_id)
-                if existing is not None:
-                    self._indexes.index(existing)
-                    return (
-                        await self._refresh_stale_request(existing)
-                        if request_input.refresh_if_stale
-                        else existing
-                    )
-            durable_id = _identifiers.request_id(request_input)
-            existing = await self._store.get_request(durable_id)
-            if existing is not None:
-                self._indexes.remember(request_input, durable_id)
-                self._indexes.index(existing)
-                return (
-                    await self._refresh_stale_request(existing)
-                    if request_input.refresh_if_stale
-                    else existing
-                )
 
         context = await self._context_reader.get_imagery_context(
             request_input.incident_id
@@ -152,104 +137,61 @@ class GroundImageryRequestLifecycle:
         request_id = request_id_override or _identifiers.request_id(request_input)
         if request_input.idempotency_key is None and request_id_override is None:
             request_id = f"ground-imagery:{uuid4().hex}"
+        candidates: tuple[Observation, ...]
+        selection: SelectionResult | None
         if region.state is not RegionResolutionState.RESOLVED or region.region is None:
-            request = GroundImageryRequest(
-                request_id=request_id,
-                request_version=request_version,
-                incident_id=context.incident_id,
-                disaster=context.disaster,
-                reference_time=request_input.reference_time,
-                requested_sensors=request_input.sensors,
-                region_resolution=region,
-                temporal_plan=plan,
-                candidates=(),
-                search_status=tuple(
-                    SensorSearchStatus(
-                        sensor, 0, False, failure_code=region.reason_code
-                    )
-                    for sensor in request_input.sensors
-                ),
-                selection=None,
-                state=GroundImageryRequestState.NEEDS_REGION,
-                reason_codes=_identifiers.unique_reasons(
-                    (region.reason_code or "needs_region",)
-                ),
-                created_at=now,
-                updated_at=now,
-                owner_scope=request_input.owner_scope,
-                watch_enabled=previous_request.watch_enabled
-                if previous_request
-                else False,
-                watch_interval_seconds=(
-                    previous_request.watch_interval_seconds
-                    if previous_request
-                    else None
-                ),
-                next_check_at=previous_request.next_check_at
-                if previous_request
-                else None,
-                artifacts=historical_artifacts,
-                preparation_failures=previous_request.preparation_failures
-                if previous_request
-                else (),
+            reference_time = request_input.reference_time
+            candidates = ()
+            statuses = tuple(
+                SensorSearchStatus(sensor, 0, False, failure_code=region.reason_code)
+                for sensor in request_input.sensors
             )
-            await self._store.save_request(request)
-            self._indexes.remember(request_input, request_id)
-            self._indexes.index(request)
-            return request
-
-        plan, search, reused = await self._shared_catalog.search(
-            context.incident_id,
-            region.region.inspection,
-            plan,
-            request_input.sensors,
-            allow_cached=request_version == 1,
-        )
-        candidates_by_sensor = search.candidates
-        statuses = search.statuses
-        search_reasons = search.reason_codes
-        selection = select_observations(
-            plan,
-            candidates_by_sensor,
-            disaster=context.disaster,
-            target_region=region.region.core,
-            geometry_engine=self._region_resolver.geometry_engine,
-            scan_complete={
-                (status.sensor, role): status.scan_complete
-                for status in statuses
-                for role in {
-                    window.role
-                    for window in plan.windows
-                    if window.sensor is status.sensor
-                }
-            },
-        )
-        reasons = list(search_reasons)
-        if reused:
-            reasons.append("catalog_snapshot_reused")
-        for sensor in request_input.sensors:
-            for outcome in selection.for_sensor(sensor).selections:
-                if outcome.reason is not SelectionReason.SELECTED:
-                    reasons.append(outcome.reason.value)
-        successful_sensors = sum(
-            selection.for_sensor(sensor).has_observation
-            for sensor in request_input.sensors
-        )
-        state = (
-            GroundImageryRequestState.READY
-            if successful_sensors == len(request_input.sensors)
-            else GroundImageryRequestState.PARTIAL
-        )
-        request = GroundImageryRequest(
-            request_id=request_id,
-            request_version=request_version,
-            incident_id=context.incident_id,
-            disaster=context.disaster,
-            reference_time=plan.reference_time,
-            requested_sensors=request_input.sensors,
-            region_resolution=region,
-            temporal_plan=plan,
-            candidates=tuple(
+            selection = None
+            state = GroundImageryRequestState.NEEDS_REGION
+            reasons = [region.reason_code or "needs_region"]
+        else:
+            plan, search, reused = await self._shared_catalog.search(
+                context.incident_id,
+                region.region.inspection,
+                plan,
+                request_input.sensors,
+                allow_cached=request_version == 1,
+            )
+            candidates_by_sensor = search.candidates
+            statuses = search.statuses
+            selection = select_observations(
+                plan,
+                candidates_by_sensor,
+                disaster=context.disaster,
+                target_region=region.region.core,
+                geometry_engine=self._region_resolver.geometry_engine,
+                scan_complete={
+                    (status.sensor, role): status.scan_complete
+                    for status in statuses
+                    for role in {
+                        window.role
+                        for window in plan.windows
+                        if window.sensor is status.sensor
+                    }
+                },
+            )
+            reasons = list(search.reason_codes)
+            if reused:
+                reasons.append("catalog_snapshot_reused")
+            for sensor in request_input.sensors:
+                for outcome in selection.for_sensor(sensor).selections:
+                    if outcome.reason is not SelectionReason.SELECTED:
+                        reasons.append(outcome.reason.value)
+            successful_sensors = sum(
+                selection.for_sensor(sensor).has_observation
+                for sensor in request_input.sensors
+            )
+            state = (
+                GroundImageryRequestState.READY
+                if successful_sensors == len(request_input.sensors)
+                else GroundImageryRequestState.PARTIAL
+            )
+            candidates = tuple(
                 sorted(
                     (item for items in candidates_by_sensor.values() for item in items),
                     key=lambda item: (
@@ -258,7 +200,19 @@ class GroundImageryRequestLifecycle:
                         item.identity.stable_key,
                     ),
                 )
-            ),
+            )
+            reference_time = plan.reference_time
+
+        request = GroundImageryRequest(
+            request_id=request_id,
+            request_version=request_version,
+            incident_id=context.incident_id,
+            disaster=context.disaster,
+            reference_time=reference_time,
+            requested_sensors=request_input.sensors,
+            region_resolution=region,
+            temporal_plan=plan,
+            candidates=candidates,
             search_status=tuple(statuses),
             selection=selection,
             state=state,
@@ -280,6 +234,25 @@ class GroundImageryRequestLifecycle:
         self._indexes.remember(request_input, request_id)
         self._indexes.index(request)
         return request
+
+    async def _existing_request(
+        self, request_input: GroundImageryRequestInput
+    ) -> GroundImageryRequest | None:
+        key = request_input.idempotency_key
+        if key is None:
+            return None
+        existing_id = self._indexes.request_for_idempotency(
+            request_input.owner_scope, key
+        )
+        if existing_id is not None:
+            existing = await self._store.get_request(existing_id)
+            if existing is not None:
+                return existing
+        durable_id = _identifiers.request_id(request_input)
+        existing = await self._store.get_request(durable_id)
+        if existing is not None:
+            self._indexes.remember(request_input, durable_id)
+        return existing
 
     async def _refresh_stale_request(
         self, request: GroundImageryRequest
@@ -320,23 +293,7 @@ class GroundImageryRequestLifecycle:
 
     async def cancel(self, request_id: str) -> GroundImageryRequest:
         request = await self.get_request(request_id)
-        if request.state in {
-            GroundImageryRequestState.READY,
-            GroundImageryRequestState.PARTIAL,
-            GroundImageryRequestState.NEEDS_REGION,
-            GroundImageryRequestState.FAILED,
-            GroundImageryRequestState.CANCELLED,
-        }:
-            if request.state is not GroundImageryRequestState.CANCELLED:
-                request = replace(
-                    request,
-                    state=GroundImageryRequestState.CANCELLED,
-                    updated_at=self._clock(),
-                    reason_codes=_identifiers.unique_reasons(
-                        (*request.reason_codes, "cancelled")
-                    ),
-                )
-                await self._store.save_request(request)
+        if request.state is GroundImageryRequestState.CANCELLED:
             return request
         request = replace(
             request,

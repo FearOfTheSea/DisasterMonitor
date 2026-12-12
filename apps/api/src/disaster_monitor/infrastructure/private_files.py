@@ -1,9 +1,12 @@
 """Atomic private local writes, with verified Windows ACLs and migration backups."""
 
+import json
 import os
 import shutil
 import subprocess
 import uuid
+from dataclasses import asdict, is_dataclass
+from datetime import datetime
 from pathlib import Path
 
 _ACL_SCRIPT = r"""
@@ -131,3 +134,32 @@ def atomic_private_write(path: Path, content: str | bytes) -> None:
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def private_state_path(path: Path) -> Path:
+    """Preserve a private backup before restricting an existing state file."""
+    target = path.resolve()
+    if target.is_file() and not verify_private_path(target):
+        restrict_private_path(target, backup=True)
+    return target
+
+
+def write_private_records(
+    path: Path, schema_version: str, **collections: object
+) -> None:
+    """Write versioned local records with ISO timestamps in declaration order."""
+    document = {"schema_version": schema_version, **collections}
+    atomic_private_write(
+        path,
+        json.dumps(
+            document, default=_record_value, ensure_ascii=False, separators=(",", ":")
+        ),
+    )
+
+
+def _record_value(value: object) -> object:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")

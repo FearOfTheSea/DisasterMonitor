@@ -29,13 +29,17 @@ class IncidentProjectionRecord:
             raise ValueError("Incident projection times must be timezone-aware.")
 
 
-class IncidentProjectionStore(Protocol):
-    """Append and read the latest worldwide incident projection."""
-
-    async def append_incident_projection(
-        self, projection: IncidentProjectionRecord
-    ) -> bool: ...
+class IncidentProjectionReader(Protocol):
+    """Read the latest worldwide incident projection."""
 
     async def latest_incident_projection(
         self,
     ) -> IncidentProjectionRecord | None: ...
+
+
+class IncidentProjectionStore(IncidentProjectionReader, Protocol):
+    """Append and read worldwide incident projections."""
+
+    async def append_incident_projection(
+        self, projection: IncidentProjectionRecord
+    ) -> bool: ...

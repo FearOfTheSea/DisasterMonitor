@@ -38,7 +38,7 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     point_event_geometry,
 )
-from disaster_monitor.infrastructure.composition import build_current_disaster_report
+from disaster_monitor.infrastructure.composition import build_investigation_resources
 from disaster_monitor.infrastructure.configuration import Settings
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
@@ -67,9 +67,9 @@ def test_latest_worldwide_tropical_cyclone_uses_existing_worldwide_query_path() 
 
 
 def test_composition_registers_only_gdacs_for_worldwide_tropical_cyclones() -> None:
-    service = build_current_disaster_report(Settings())
+    service = build_investigation_resources(Settings())
 
-    worldwide = service.provider_registry.select(
+    worldwide = service.dependencies.provider_registry.select(
         WorldwideDisasterQuery(Disaster.TROPICAL_CYCLONE),
         ProviderRole.EVENT_DISCOVERY,
     )
@@ -89,7 +89,7 @@ def test_composition_registers_only_gdacs_for_worldwide_tropical_cyclones() -> N
     assert registration.event_provider is not None
     assert registration.situation_provider is None
     assert registration.worldwide_situation_provider is None
-    descriptor = service.source_catalog.get("gdacs-tropical-cyclones")
+    descriptor = service.dependencies.source_catalog.get("gdacs-tropical-cyclones")
     assert descriptor is not None
     assert descriptor.authority_level == "secondary"
     assert descriptor.information_roles == (SourceInformationRole.EVENT_DISCOVERY,)
@@ -101,7 +101,7 @@ def test_composition_registers_only_gdacs_for_worldwide_tropical_cyclones() -> N
 
 
 def test_country_tropical_cyclone_queries_do_not_select_worldwide_gdacs() -> None:
-    service = build_current_disaster_report(Settings())
+    service = build_investigation_resources(Settings())
     vietnam = StaticCountryCatalog().get_by_alpha3("VNM")
     assert vietnam is not None
 
@@ -111,7 +111,7 @@ def test_country_tropical_cyclone_queries_do_not_select_worldwide_gdacs() -> Non
         "recent",
         ("latest",),
     )
-    selection = service.provider_registry.select(
+    selection = service.dependencies.provider_registry.select(
         country_query, ProviderRole.EVENT_DISCOVERY
     )
 
@@ -123,7 +123,7 @@ def test_country_tropical_cyclone_queries_do_not_select_worldwide_gdacs() -> Non
 def test_country_tropical_cyclone_selection_includes_gdacs_for_japan_and_korea() -> (
     None
 ):
-    service = build_current_disaster_report(Settings())
+    service = build_investigation_resources(Settings())
     catalog = StaticCountryCatalog()
     japan = catalog.get_by_alpha3("JPN")
     assert japan is not None
@@ -137,7 +137,7 @@ def test_country_tropical_cyclone_selection_includes_gdacs_for_japan_and_korea()
 
     for country in (japan, korea):
         query = DisasterQuery(Disaster.TROPICAL_CYCLONE, country, "recent", ("latest",))
-        selection = service.provider_registry.select(
+        selection = service.dependencies.provider_registry.select(
             query, ProviderRole.EVENT_DISCOVERY
         )
         assert [registration.name for registration in selection.registrations] == [
@@ -151,10 +151,10 @@ def test_reliefweb_is_optional_and_only_supports_named_country_situations() -> N
     assert japan is not None
     query = DisasterQuery(Disaster.EARTHQUAKE, japan, "recent", ("latest",))
 
-    disabled = build_current_disaster_report(
+    disabled = build_investigation_resources(
         Settings(_env_file=None, reliefweb_app_name=None), catalog
     )
-    unavailable = disabled.provider_registry.select(
+    unavailable = disabled.dependencies.provider_registry.select(
         query, ProviderRole.SITUATION_EVIDENCE
     )
     assert [registration.name for registration in unavailable.registrations] == [
@@ -162,21 +162,34 @@ def test_reliefweb_is_optional_and_only_supports_named_country_situations() -> N
         "GDACS situation reports",
     ]
     assert unavailable.unavailable_configuration == ("ReliefWeb",)
-    assert disabled.source_catalog.get("reliefweb-situation-reports") is not None
     assert (
-        disabled.source_catalog.get("reliefweb-situation-reports").configured is False
+        disabled.dependencies.source_catalog.get("reliefweb-situation-reports")
+        is not None
+    )
+    assert (
+        disabled.dependencies.source_catalog.get(
+            "reliefweb-situation-reports"
+        ).configured
+        is False
     )
 
-    enabled = build_current_disaster_report(
+    enabled = build_investigation_resources(
         Settings(_env_file=None, reliefweb_app_name="approved-test"), catalog
     )
-    available = enabled.provider_registry.select(query, ProviderRole.SITUATION_EVIDENCE)
+    available = enabled.dependencies.provider_registry.select(
+        query, ProviderRole.SITUATION_EVIDENCE
+    )
     assert [registration.name for registration in available.registrations] == [
         "Copernicus EMS Rapid Mapping earthquakes",
         "GDACS situation reports",
         "ReliefWeb",
     ]
-    assert enabled.source_catalog.get("reliefweb-situation-reports").configured is True
+    assert (
+        enabled.dependencies.source_catalog.get(
+            "reliefweb-situation-reports"
+        ).configured
+        is True
+    )
 
 
 @pytest.mark.asyncio

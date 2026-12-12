@@ -29,7 +29,13 @@ const api = vi.hoisted(() => ({
   selectGroundImageryObservation: vi.fn(),
 }));
 
-vi.mock('@/features/imagery/api/groundImageryClient', () => api);
+vi.mock(
+  import('@/features/imagery/api/groundImageryClient'),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    ...api,
+  }),
+);
 vi.mock('@/shared/hooks/useMonitoringReadiness', () => ({
   useMonitoringReadiness: () => ({
     available: true,

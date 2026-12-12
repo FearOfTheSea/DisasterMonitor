@@ -1,6 +1,5 @@
-import { matchesApiSchema } from '@/shared/api/generated/assistant';
+import { readApiResponse } from '@/shared/api/readApiResponse';
 import type { IndexedReportingResponse } from '@/shared/api/generated/assistant';
-import { readJsonResponse } from '@/shared/api/http';
 import { API_BASE_URL } from '@/shared/config/runtime';
 
 export async function fetchIndexedReporting(
@@ -17,10 +16,11 @@ export async function fetchIndexedReporting(
     `${API_BASE_URL}/discovery-scans/${encodeURIComponent(scanId)}/indexed-reporting?${params}`,
     { signal },
   );
-  const body = await readJsonResponse<unknown>(response);
-  if (!matchesApiSchema('IndexedReportingResponse', body))
-    throw new Error('Received invalid indexed reporting.');
-  const page = body as IndexedReportingResponse;
+  const page = await readApiResponse(
+    response,
+    'IndexedReportingResponse',
+    'Received invalid indexed reporting.',
+  );
   if (
     page.query !== selection ||
     !page.snapshot ||

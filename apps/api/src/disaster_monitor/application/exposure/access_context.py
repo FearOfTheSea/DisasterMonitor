@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from hashlib import sha256
-from math import asin, cos, radians, sin, sqrt
 
 from disaster_monitor.application.ports.exposure import AccessRouteProvider
 from disaster_monitor.domain.exposure import (
@@ -14,6 +13,7 @@ from disaster_monitor.domain.exposure import (
     InfrastructureAsset,
     RouteProfile,
 )
+from disaster_monitor.domain.geodesy import great_circle_km
 from disaster_monitor.domain.imagery.regions import Coordinate, contains_coordinate
 
 
@@ -109,16 +109,6 @@ def _distance_to_geometry(
         for polygon in geometry.geometry.polygons
         for point in polygon.exterior.coordinates
     )
-    return min(_distance_km(left, right) for left in candidates for right in boundary)
-
-
-def _distance_km(left: Coordinate, right: Coordinate) -> float:
-    latitude_delta = radians(right.latitude - left.latitude)
-    longitude_delta = radians(right.longitude - left.longitude)
-    value = (
-        sin(latitude_delta / 2) ** 2
-        + cos(radians(left.latitude))
-        * cos(radians(right.latitude))
-        * sin(longitude_delta / 2) ** 2
+    return min(
+        great_circle_km(left, right) for left in candidates for right in boundary
     )
-    return 2 * 6_371.0088 * asin(sqrt(value))

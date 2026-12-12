@@ -272,11 +272,6 @@ def replay_trace(
     )
 
 
-def validate_trace(trace: ExecutionTrace | Iterable[TraceEvent]) -> TraceReplay:
-    """Explicit spelling for callers interested in validation rather than replay."""
-    return replay_trace(trace)
-
-
 def _stable_value(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -294,5 +289,4 @@ __all__ = [
     "TraceReplay",
     "TraceValidationError",
     "replay_trace",
-    "validate_trace",
 ]

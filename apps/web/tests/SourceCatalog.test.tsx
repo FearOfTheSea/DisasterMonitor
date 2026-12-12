@@ -33,6 +33,43 @@ describe('SourceCatalog', () => {
     expect(screen.queryByText(/stale source catalog cached/)).not.toBeInTheDocument();
   });
 
+  it('renders cached sources with omitted optional catalog fields', async () => {
+    window.localStorage.setItem(
+      'disaster-monitor:pwa:source-catalog:v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        cachedAt: '2026-10-07T00:00:00Z',
+        value: {
+          catalog_version: '2.8.0',
+          sources: [
+            {
+              source_id: 'fixture',
+              provider: 'Fixture provider',
+              publisher: 'Fixture publisher',
+              authority: 'national_authority',
+              coverage_description: 'Fixture coverage',
+              freshness_semantics: 'Fixture freshness',
+              attribution: 'Fixture publisher',
+              operational_state: {
+                registered: false,
+                configured: false,
+                availability: 'maintained_only',
+                availability_detail: 'Retained source metadata.',
+              },
+            },
+          ],
+        },
+      }),
+    );
+    vi.mocked(fetchSourceCatalog).mockRejectedValue(new Error('Network unavailable.'));
+
+    render(<SourceCatalog onClose={vi.fn()} />);
+
+    expect(await screen.findByText('Fixture provider')).toBeVisible();
+    expect(screen.getByText(/role unspecified/i)).toBeVisible();
+    expect(screen.getByText(/stale source catalog cached/)).toBeVisible();
+  });
+
   it('is read-only and explains metadata separately from runtime state', async () => {
     vi.mocked(fetchSourceCatalog).mockResolvedValue({
       catalog_version: '2.8.0',

@@ -8,8 +8,6 @@ from disaster_monitor.application.ground_imagery.models import (
     GroundImageryRequestState,
     ImageryArtifactReference,
     ImageryPreparationFailure,
-)
-from disaster_monitor.application.ground_imagery.resolve_region import (
     RegionResolution,
     RegionResolutionState,
 )
@@ -17,18 +15,14 @@ from disaster_monitor.application.ground_imagery.select_observations import (
     select_observations,
 )
 from disaster_monitor.application.ground_imagery.temporal_policy import (
-    ImpactOnset,
     build_temporal_plan,
 )
 from disaster_monitor.application.ports.ground_imagery.rendering import ImageryGrid
-from disaster_monitor.application.ports.ground_imagery.repository_codec import (
-    request_from_document,
-    request_to_document,
-)
 from disaster_monitor.domain.disaster import Disaster
 from disaster_monitor.domain.imagery.observations import (
     AcquisitionIdentity,
     CaptureInterval,
+    ImpactOnset,
     Observation,
     ObservationQuality,
     ObservationReadiness,
@@ -43,6 +37,10 @@ from disaster_monitor.domain.imagery.regions import (
     RegionSource,
     RegionSourceKind,
     polygon_from_geojson,
+)
+from disaster_monitor.infrastructure.ground_imagery.repository_codec import (
+    request_from_document,
+    request_to_document,
 )
 
 
@@ -232,6 +230,20 @@ def test_request_codec_rejects_missing_selection_alternative() -> None:
     ] = ["missing-observation"]
 
     with pytest.raises(ValueError, match="alternative"):
+        request_from_document(document)
+
+
+def test_request_codec_rejects_unknown_impact_onset_precision() -> None:
+    document = request_to_document(_request_fixture())
+    document["temporal_plan"]["onset"]["precision"] = "indeterminate"
+
+    with pytest.raises(ValueError, match="Impact onset precision"):
+        request_from_document(document)
+
+
+@pytest.mark.parametrize("document", [None, [], "not a request"])
+def test_request_codec_rejects_a_non_object_document(document: object) -> None:
+    with pytest.raises(ValueError, match="non-object"):
         request_from_document(document)
 
 

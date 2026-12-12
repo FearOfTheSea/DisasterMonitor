@@ -4,18 +4,19 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from disaster_monitor.application.evidence.provenance_graph import (
     ProvenanceGraphBuilder,
 )
 from disaster_monitor.application.evidence.why_evidence import ExplainEvidenceTrace
-from disaster_monitor.application.incidents.active_incidents import (
-    ActiveIncidentsService,
-)
 from disaster_monitor.application.incidents.manage_incident_watches import (
     IncidentWatchNotFoundError,
     ManageIncidentWatches,
+)
+from disaster_monitor.application.incidents.models import (
+    ActiveIncident,
+    ActiveIncidentsSnapshot,
 )
 from disaster_monitor.application.interoperability.exports import (
     export_findings_csv,
@@ -30,24 +31,34 @@ from disaster_monitor.application.interoperability.incident_brief import (
 from disaster_monitor.application.interoperability.ogc_features import (
     OgcFeatureProjection,
 )
+from disaster_monitor.domain.disaster import IncidentWatchChange
 from disaster_monitor.presentation.http.incident_routes import (
-    get_active_incidents_service,
-    get_incident_watches,
+    ActiveIncidentsDep,
+    IncidentWatchesDep,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["interoperability"])
 
 
-@router.get("/incidents.geojson", tags=["interoperability"])
+def _find_incident(snapshot: ActiveIncidentsSnapshot, event_id: str) -> ActiveIncident:
+    incident = next(
+        (item for item in snapshot.incidents if item.event_id == event_id), None
+    )
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found.")
+    return incident
+
+
+@router.get("/incidents.geojson")
 async def incident_geojson(
-    service: Annotated[ActiveIncidentsService, Depends(get_active_incidents_service)],
+    service: ActiveIncidentsDep,
 ) -> dict[str, object]:
     return export_incidents_geojson(await service.execute())
 
 
-@router.get("/incidents.csv", tags=["interoperability"])
+@router.get("/incidents.csv")
 async def incident_csv(
-    service: Annotated[ActiveIncidentsService, Depends(get_active_incidents_service)],
+    service: ActiveIncidentsDep,
 ) -> Response:
     return Response(
         export_incidents_csv(await service.execute()),
@@ -55,17 +66,13 @@ async def incident_csv(
     )
 
 
-@router.get("/incidents/{event_id}/brief.html", tags=["interoperability"])
+@router.get("/incidents/{event_id}/brief.html")
 async def incident_brief(
     event_id: str,
-    service: Annotated[ActiveIncidentsService, Depends(get_active_incidents_service)],
+    service: ActiveIncidentsDep,
 ) -> Response:
     snapshot = await service.execute()
-    incident = next(
-        (item for item in snapshot.incidents if item.event_id == event_id), None
-    )
-    if incident is None:
-        raise HTTPException(status_code=404, detail="Incident not found.")
+    incident = _find_incident(snapshot, event_id)
     coverage = next(
         item for item in snapshot.coverage if item.disaster is incident.disaster
     )
@@ -78,7 +85,7 @@ async def incident_brief(
     return Response(brief.html, media_type="text/html; charset=utf-8")
 
 
-@router.get("/ogc", tags=["interoperability"])
+@router.get("/ogc")
 async def ogc_landing() -> dict[str, object]:
     return {
         "title": "DisasterMonitor OGC API Features projection",
@@ -86,7 +93,7 @@ async def ogc_landing() -> dict[str, object]:
     }
 
 
-@router.get("/ogc/collections", tags=["interoperability"])
+@router.get("/ogc/collections")
 async def ogc_collections() -> dict[str, object]:
     return {
         "collections": [
@@ -96,10 +103,10 @@ async def ogc_collections() -> dict[str, object]:
     }
 
 
-@router.get("/ogc/collections/{collection}/items", tags=["interoperability"])
+@router.get("/ogc/collections/{collection}/items")
 async def ogc_items(
     collection: str,
-    service: Annotated[ActiveIncidentsService, Depends(get_active_incidents_service)],
+    service: ActiveIncidentsDep,
     bbox: Annotated[str | None, Query()] = None,
     occurrence_start: Annotated[datetime | None, Query()] = None,
     occurrence_end: Annotated[datetime | None, Query()] = None,
@@ -118,65 +125,58 @@ async def ogc_items(
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
-@router.get("/incidents/{event_id}/provenance", tags=["interoperability"])
+@router.get("/incidents/{event_id}/provenance")
 async def incident_provenance(
     event_id: str,
-    service: Annotated[ActiveIncidentsService, Depends(get_active_incidents_service)],
+    service: ActiveIncidentsDep,
 ) -> dict[str, object]:
     snapshot = await service.execute()
-    incident = next(
-        (item for item in snapshot.incidents if item.event_id == event_id), None
-    )
-    if incident is None:
-        raise HTTPException(status_code=404, detail="Incident not found.")
+    incident = _find_incident(snapshot, event_id)
     return asdict(ProvenanceGraphBuilder().for_incident(incident))
 
 
-@router.get("/incidents/{event_id}/why", tags=["interoperability"])
+@router.get("/incidents/{event_id}/why")
 async def incident_why(
     event_id: str,
-    service: Annotated[ActiveIncidentsService, Depends(get_active_incidents_service)],
+    service: ActiveIncidentsDep,
 ) -> dict[str, object]:
     snapshot = await service.execute()
-    incident = next(
-        (item for item in snapshot.incidents if item.event_id == event_id), None
-    )
-    if incident is None:
-        raise HTTPException(status_code=404, detail="Incident not found.")
+    incident = _find_incident(snapshot, event_id)
     graph = ProvenanceGraphBuilder().for_incident(incident)
     return asdict(ExplainEvidenceTrace().for_event(event_id, graph))
 
 
-@router.get("/incident-watches/{watch_id}/feed.atom", tags=["interoperability"])
-async def watch_atom(
-    watch_id: str,
-    request: Request,
-    watches: Annotated[ManageIncidentWatches, Depends(get_incident_watches)],
-) -> Response:
+async def _watch_changes(
+    watches: ManageIncidentWatches, watch_id: str
+) -> tuple[IncidentWatchChange, ...]:
     try:
-        changes = await watches.timeline(watch_id, limit=500)
+        return await watches.timeline(watch_id, limit=500)
     except IncidentWatchNotFoundError as error:
         raise HTTPException(
             status_code=404, detail="Incident watch not found."
         ) from error
+
+
+@router.get("/incident-watches/{watch_id}/feed.atom")
+async def watch_atom(
+    watch_id: str,
+    request: Request,
+    watches: IncidentWatchesDep,
+) -> Response:
+    changes = await _watch_changes(watches, watch_id)
     return Response(
         export_watch_atom(watch_id, changes, base_url=str(request.base_url)),
         media_type="application/atom+xml; charset=utf-8",
     )
 
 
-@router.get("/incident-watches/{watch_id}/findings.{format}", tags=["interoperability"])
+@router.get("/incident-watches/{watch_id}/findings.{format}")
 async def watch_findings(
     watch_id: str,
     format: str,
-    watches: Annotated[ManageIncidentWatches, Depends(get_incident_watches)],
+    watches: IncidentWatchesDep,
 ) -> Response:
-    try:
-        changes = await watches.timeline(watch_id, limit=500)
-    except IncidentWatchNotFoundError as error:
-        raise HTTPException(
-            status_code=404, detail="Incident watch not found."
-        ) from error
+    changes = await _watch_changes(watches, watch_id)
     if format == "csv":
         return Response(export_findings_csv(changes), media_type="text/csv")
     if format == "geojson":

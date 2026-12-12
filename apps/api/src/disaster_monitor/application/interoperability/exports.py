@@ -12,7 +12,11 @@ from disaster_monitor.application.incidents.models import (
     ActiveIncident,
     ActiveIncidentsSnapshot,
 )
-from disaster_monitor.domain.disaster import EventGeometryKind, IncidentWatchChange
+from disaster_monitor.domain.disaster import (
+    EventGeometry,
+    EventGeometryKind,
+    IncidentWatchChange,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,11 +76,11 @@ class HumanitarianContextRow:
 
 def export_incidents_geojson(snapshot: ActiveIncidentsSnapshot) -> dict[str, Any]:
     features = [
-        _incident_feature(incident, record_type="incident")
+        incident_feature(incident, record_type="incident")
         for incident in snapshot.incidents
     ]
     features.extend(
-        _incident_feature(observation, record_type="observation")
+        incident_feature(observation, record_type="observation")
         for observation in snapshot.observations
     )
     return {
@@ -84,7 +88,7 @@ def export_incidents_geojson(snapshot: ActiveIncidentsSnapshot) -> dict[str, Any
         "features": features,
         "properties": {
             "snapshotVersion": snapshot.snapshot_version,
-            "retrievedAt": _utc(snapshot.retrieved_at),
+            "retrievedAt": utc_timestamp(snapshot.retrieved_at),
             "coverage": {
                 item.disaster.value: item.state.value for item in snapshot.coverage
             },
@@ -124,7 +128,7 @@ def export_incidents_csv(snapshot: ActiveIncidentsSnapshot) -> str:
                     "event_id": incident.event_id,
                     "physical_event_id": incident.physical_event_id or "",
                     "disaster": incident.disaster.value,
-                    "event_time": _utc(incident.event_time),
+                    "event_time": utc_timestamp(incident.event_time),
                     "location": incident.location,
                     "country_code": (
                         incident.country.country_code if incident.country else ""
@@ -136,7 +140,7 @@ def export_incidents_csv(snapshot: ActiveIncidentsSnapshot) -> str:
                     "source_id": incident.source.source_id,
                     "source_authority": incident.source_authority.value,
                     "source_url": incident.source.canonical_url,
-                    "retrieved_at": _utc(incident.source.retrieved_at),
+                    "retrieved_at": utc_timestamp(incident.source.retrieved_at),
                     "coverage_state": coverage.get(incident.disaster, "unavailable"),
                 }
             )
@@ -163,7 +167,7 @@ def export_findings_geojson(
                     "kind": change.kind.value,
                     "summary": change.summary,
                     "detail": change.detail,
-                    "createdAt": _utc(change.created_at),
+                    "createdAt": utc_timestamp(change.created_at),
                     "sourceIds": list(change.source_ids),
                 },
             }
@@ -195,7 +199,7 @@ def export_findings_csv(changes: tuple[IncidentWatchChange, ...]) -> str:
                 change.kind.value,
                 change.summary,
                 change.detail,
-                _utc(change.created_at),
+                utc_timestamp(change.created_at),
                 change.incident.event_id if change.incident is not None else "",
                 "|".join(change.source_ids),
             )
@@ -254,22 +258,22 @@ def export_hxl_csv(rows: tuple[HumanitarianContextRow, ...]) -> str:
                 row.value,
                 row.unit,
                 row.source_url,
-                _utc(row.as_of),
+                utc_timestamp(row.as_of),
             )
         )
     return output.getvalue()
 
 
-def _incident_feature(incident: ActiveIncident, *, record_type: str) -> dict[str, Any]:
+def incident_feature(incident: ActiveIncident, *, record_type: str) -> dict[str, Any]:
     return {
         "type": "Feature",
         "id": incident.event_id,
-        "geometry": _event_geojson(incident),
+        "geometry": _geometry_geojson(incident.geometry),
         "properties": {
             "recordType": record_type,
             "physicalEventId": incident.physical_event_id,
             "disaster": incident.disaster.value,
-            "eventTime": _utc(incident.event_time),
+            "eventTime": utc_timestamp(incident.event_time),
             "location": incident.location,
             "countryCode": (
                 incident.country.country_code if incident.country else None
@@ -284,11 +288,7 @@ def _incident_feature(incident: ActiveIncident, *, record_type: str) -> dict[str
     }
 
 
-def _event_geojson(incident: ActiveIncident) -> dict[str, Any] | None:
-    return _geometry_geojson(incident.geometry)
-
-
-def _geometry_geojson(geometry: Any) -> dict[str, Any] | None:
+def _geometry_geojson(geometry: EventGeometry | None) -> dict[str, Any] | None:
     if geometry is None or geometry.kind is EventGeometryKind.DESCRIPTIVE:
         return None
     coordinates = [
@@ -320,7 +320,7 @@ def _stac_item(record: StacArtifactRecord) -> dict[str, Any]:
         "geometry": record.geometry,
         "bbox": list(record.bbox),
         "properties": {
-            "datetime": _utc(record.datetime),
+            "datetime": utc_timestamp(record.datetime),
             "disaster-monitor:incident_id": record.incident_id,
             "disaster-monitor:source_product_ids": list(record.source_product_ids),
             "disaster-monitor:algorithm_version": record.algorithm_version,
@@ -336,7 +336,7 @@ def _stac_item(record: StacArtifactRecord) -> dict[str, Any]:
     }
 
 
-def _utc(value: datetime) -> str:
+def utc_timestamp(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
@@ -349,4 +349,6 @@ __all__ = [
     "export_incidents_csv",
     "export_incidents_geojson",
     "export_stac_catalog",
+    "incident_feature",
+    "utc_timestamp",
 ]

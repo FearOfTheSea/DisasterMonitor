@@ -10,13 +10,14 @@ from assistant_http_fixtures import (
     injected_capabilities,
 )
 from conftest import FakeLanguageModel
+from investigation_fixtures import fixture_investigation
 
 from disaster_monitor.application.disaster import (
     ProviderBatch,
 )
 from disaster_monitor.application.dto import ModelToolCall
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
+from disaster_monitor.application.ports.incident_projection import (
+    IncidentProjectionRecord,
 )
 from disaster_monitor.application.sources.provider_registry import (
     ProviderCapabilities,
@@ -38,6 +39,10 @@ from disaster_monitor.domain.disaster import (
     point_event_geometry,
 )
 from disaster_monitor.infrastructure.composition import AppDependencyOverrides
+from disaster_monitor.infrastructure.configuration import Settings
+from disaster_monitor.infrastructure.operations.memory_repository import (
+    InMemoryOperationalRepository,
+)
 from disaster_monitor.main import create_app
 
 
@@ -53,18 +58,52 @@ async def test_health_endpoint_does_not_need_the_model() -> None:
     assert response.json()["status"] == "ok"
 
 
+@pytest.mark.parametrize(
+    ("durable", "enabled", "projection", "expected_status"),
+    [
+        (False, True, "present", "degraded"),
+        (True, False, "present", "degraded"),
+        (True, True, "missing", "degraded"),
+        (True, True, "unreadable", "unavailable"),
+        (True, True, "present", "ready"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_monitoring_readiness_discloses_in_memory_mode() -> None:
-    app = create_app(overrides=AppDependencyOverrides(model=FakeLanguageModel()))
+async def test_monitoring_readiness_reports_configuration_and_projection_state(
+    durable: bool, enabled: bool, projection: str, expected_status: str
+) -> None:
+    class ReadinessRepository(InMemoryOperationalRepository):
+        def __init__(self) -> None:
+            super().__init__()
+            self.durable = durable
+            self.projection_reads = 0
+
+        async def latest_incident_projection(self) -> IncidentProjectionRecord | None:
+            self.projection_reads += 1
+            if projection == "unreadable":
+                raise OSError("Fixture storage unavailable")
+            if projection == "missing":
+                return None
+            return IncidentProjectionRecord("projection", "v1", NOW, NOW, "{}")
+
+    repository = ReadinessRepository()
+    app = create_app(
+        Settings(scheduled_monitoring_enabled=enabled),
+        overrides=AppDependencyOverrides(
+            model=FakeLanguageModel(), operational_repository=repository
+        ),
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         response = await client.get("/api/v1/operations/monitoring")
 
     assert response.status_code == 200
-    assert response.json()["status"] == "degraded"
-    assert response.json()["durable_storage"] is False
-    assert response.json()["scheduler_worker_configured"] is False
+    assert response.json()["status"] == expected_status
+    assert response.json()["durable_storage"] is durable
+    assert response.json()["scheduler_worker_configured"] is (durable and enabled)
+    assert response.json()["projection_available"] is (expected_status == "ready")
+    assert repository.projection_reads == int(durable and enabled)
 
 
 @pytest.mark.asyncio
@@ -152,7 +191,7 @@ async def test_current_cyclone_serializes_supplemental_forecast_geometry() -> No
             None,
         ),
     )
-    service = CurrentDisasterReportService(
+    service = fixture_investigation(
         EventProvider(),
         SituationProvider(),
         provider_capabilities=capabilities,
@@ -161,7 +200,7 @@ async def test_current_cyclone_serializes_supplemental_forecast_geometry() -> No
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(),
-            current_disaster_report=service,
+            investigation=service,
         )
     )
     async with httpx.AsyncClient(
@@ -383,7 +422,7 @@ async def test_current_disaster_request_returns_event_report_and_source_metadata
     app = create_app(
         overrides=AppDependencyOverrides(
             model=FakeLanguageModel(error=ConnectionError("model is not needed")),
-            current_disaster_report=build_current_service(),
+            investigation=build_current_service(),
         ),
     )
 
@@ -492,7 +531,7 @@ async def test_earthquake_news_never_falls_through_to_general_model(
             return ProviderBatch()
 
     model = FakeLanguageModel(error=AssertionError("general model must not be called"))
-    service = CurrentDisasterReportService(
+    service = fixture_investigation(
         CountryEventProvider(),
         EmptySituationProvider(),
         provider_capabilities=injected_capabilities(),
@@ -501,7 +540,7 @@ async def test_earthquake_news_never_falls_through_to_general_model(
     app = create_app(
         overrides=AppDependencyOverrides(
             model=model,
-            current_disaster_report=service,
+            investigation=service,
         )
     )
 

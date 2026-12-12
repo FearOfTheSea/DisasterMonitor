@@ -16,42 +16,31 @@ from defusedxml import ElementTree
 
 from disaster_monitor.application.disaster import (
     ProviderIssue,
-    WorldwideDisasterEvent,
 )
 from disaster_monitor.domain.disaster import (
     CycloneMapCoordinate,
     CycloneMapGeometryKind,
     CycloneMapLayer,
     CycloneMapSemanticRole,
-    Disaster,
-    DisasterEvent,
     EventCoordinate,
-    EventGeometryKind,
     SourceAuthority,
     SourceReference,
 )
 from disaster_monitor.infrastructure.disaster.errors import DisasterProviderError
 from disaster_monitor.infrastructure.disaster.http import (
     SnapshotCapture,
+    captured_snapshot_id,
 )
 
 _PROVIDER_NAME = "NOAA NHC/CPHC cyclone forecasts"
 _SOURCE_ID = "noaa-nhc-cyclone-forecast"
 
-_FEED_URLS = (
-    "https://www.nhc.noaa.gov/gis-at.xml",
-    "https://www.nhc.noaa.gov/gis-ep.xml",
-    "https://www.nhc.noaa.gov/gis-cp.xml",
-)
-_GDACS_SOURCE_ID = "gdacs-tropical-cyclones"
-_RIGHTS_ID = "noaa-nws-public-domain"
 _MAX_FEED_ITEMS = 30
 _MAX_CANDIDATES = 5
 _MAX_TRACK_POINTS = 20
 _MAX_CONE_POINTS = 5_000
 _MAX_ARCHIVE_ENTRIES = 20
 _MAX_UNCOMPRESSED_BYTES = 1_000_000
-_MAX_MATCH_DISTANCE_KM = 500.0
 _STORM_ID = re.compile(r"\b([A-Z]{2}\d{6})\b", re.IGNORECASE)
 _ADVISORY = re.compile(r"Advisory\s+#(\d{1,3})", re.IGNORECASE)
 _FORECAST_HOUR = re.compile(r"\b(\d{1,3})\s*hr\s+Forecast\b", re.IGNORECASE)
@@ -99,29 +88,6 @@ class _Candidate:
     feed_url: str
     feed_capture: SnapshotCapture | None
     products: tuple[_Product, ...]
-
-
-def _eligible(
-    event: DisasterEvent | WorldwideDisasterEvent, query_disaster: Disaster
-) -> bool:
-    return (
-        query_disaster is Disaster.TROPICAL_CYCLONE
-        and event.disaster is Disaster.TROPICAL_CYCLONE
-        and event.source.source_id == _GDACS_SOURCE_ID
-    )
-
-
-def _event_point(
-    event: DisasterEvent | WorldwideDisasterEvent,
-) -> EventCoordinate | None:
-    geometry = event.geometry
-    if (
-        geometry is None
-        or geometry.kind is not EventGeometryKind.POINT
-        or len(geometry.coordinates) != 1
-    ):
-        return None
-    return geometry.coordinates[0]
 
 
 def _parse_feed(
@@ -438,18 +404,6 @@ def _coordinate(value: str) -> tuple[float, float]:
     return latitude, longitude
 
 
-def _name_tokens(value: str) -> frozenset[str]:
-    return frozenset(
-        _normalized_name(token)
-        for token in re.findall(r"[A-Za-z][A-Za-z_-]*", value)
-        if _normalized_name(token)
-    )
-
-
-def _normalized_name(value: str) -> str:
-    return "".join(character for character in value.upper() if character.isalnum())
-
-
 def _feed_source(candidate: _Candidate, now: datetime) -> SourceReference:
     return SourceReference(
         source_id=_SOURCE_ID,
@@ -460,11 +414,7 @@ def _feed_source(candidate: _Candidate, now: datetime) -> SourceReference:
         updated_at=candidate.published_at,
         retrieved_at=now,
         authority=SourceAuthority.NATIONAL_AUTHORITY,
-        snapshot_id=(
-            candidate.feed_capture.snapshot.snapshot_id
-            if candidate.feed_capture and candidate.feed_capture.snapshot
-            else None
-        ),
+        snapshot_id=(captured_snapshot_id(candidate.feed_capture)),
     )
 
 
@@ -484,9 +434,7 @@ def _product_source(
         updated_at=product.published_at,
         retrieved_at=now,
         authority=SourceAuthority.NATIONAL_AUTHORITY,
-        snapshot_id=capture.snapshot.snapshot_id
-        if capture and capture.snapshot
-        else None,
+        snapshot_id=captured_snapshot_id(capture),
     )
 
 
@@ -524,14 +472,9 @@ def _products_unavailable() -> ProviderIssue:
 
 
 def _provider_error(kind: str, error: DisasterProviderError) -> ProviderIssue:
-    failure = error.failure
-    return ProviderIssue(
+    return error.as_issue(
         _PROVIDER_NAME,
         f"NOAA NHC/CPHC: The {kind} product could not be retrieved safely.",
-        reason_code=failure.reason_code,
-        retryable=failure.retryable,
-        http_status=failure.http_status,
-        detail=failure.detail,
     )
 
 

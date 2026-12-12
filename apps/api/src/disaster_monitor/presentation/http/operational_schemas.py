@@ -181,7 +181,7 @@ class WeatherAlertResponse(BaseModel):
     scope: str
     lifecycle_state: Literal["active", "expired", "cancelled"]
     languages: list[str] = Field(default_factory=list)
-    event_codes: list[list[str]] = Field(default_factory=list)
+    event_codes: list[tuple[str, str]] = Field(default_factory=list)
     superseded_identifiers: list[str] = Field(default_factory=list)
     profile: str | None = None
     signature_present: bool = False

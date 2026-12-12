@@ -1,11 +1,15 @@
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import psycopg
 import pytest
 
+from disaster_monitor.application.ingestion.provider_freshness import (
+    ProviderFreshnessService,
+)
 from disaster_monitor.application.ports.ground_imagery.jobs import (
     GroundImageryJobStatus,
     preparation_job,
@@ -13,7 +17,10 @@ from disaster_monitor.application.ports.ground_imagery.jobs import (
 from disaster_monitor.application.ports.incident_projection import (
     IncidentProjectionRecord,
 )
-from disaster_monitor.application.ports.ingest_jobs import IngestJobQueue
+from disaster_monitor.application.ports.ingest_jobs import (
+    IngestJobLeaseLostError,
+    IngestJobQueue,
+)
 from disaster_monitor.application.ports.provider_budget import ProviderBudgetExceeded
 from disaster_monitor.domain.imagery.observations import Sensor, TemporalRole
 from disaster_monitor.domain.operations import (
@@ -32,6 +39,9 @@ from disaster_monitor.domain.operations import (
 )
 from disaster_monitor.infrastructure.ground_imagery.postgres_jobs import (
     PostgresGroundImageryJobQueue,
+)
+from disaster_monitor.infrastructure.operations import (
+    postgres_provider_status_repository,
 )
 from disaster_monitor.infrastructure.operations.memory_repository import (
     InMemoryOperationalRepository,
@@ -109,6 +119,137 @@ async def test_memory_and_postgres_queues_agree_on_retry_and_terminal_failure(
             IngestJobStatus.DEAD_LETTER,
         )
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_expired_ingestion_lease_cannot_write_an_outcome_before_reclaim(
+    postgres_dsn: str,
+) -> None:
+    postgres = PostgresOperationalRepository(postgres_dsn)
+    await postgres.migrate()
+    job = replace(_job(), scheduled_for=NOW - timedelta(days=1))
+    for queue in (InMemoryOperationalRepository(), postgres):
+        assert await queue.enqueue(job)
+        claimed = await queue.claim("expired-worker", now=NOW, lease_seconds=1)
+        assert claimed is not None and claimed.job_id == job.job_id
+        expiry = NOW + timedelta(seconds=1)
+        with pytest.raises(IngestJobLeaseLostError):
+            await queue.complete(
+                job.job_id, completed_at=expiry, fencing_token=claimed.fencing_token
+            )
+        with pytest.raises(IngestJobLeaseLostError):
+            await queue.fail(
+                job.job_id,
+                failed_at=expiry,
+                fencing_token=claimed.fencing_token,
+                error_code="old_worker_failure",
+                retry_at=None,
+            )
+
+        reclaimed = await queue.claim("new-worker", now=expiry)
+        assert reclaimed is not None and reclaimed.job_id == job.job_id
+        assert reclaimed.fencing_token == claimed.fencing_token + 1
+        await queue.complete(
+            job.job_id, completed_at=expiry, fencing_token=reclaimed.fencing_token
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+@pytest.mark.parametrize("has_recovered", [False, True])
+async def test_provider_freshness_agrees_across_storage_adapters(
+    postgres_dsn: str, has_recovered: bool
+) -> None:
+    postgres = PostgresOperationalRepository(postgres_dsn)
+    await postgres.migrate()
+    source_id = f"provider-health:{uuid4().hex}"
+    expected_failures = 0 if has_recovered else 2
+
+    results = []
+    missing_source_id = f"provider-health-empty:{uuid4().hex}"
+    for repository in (InMemoryOperationalRepository(), postgres):
+        for index in range(2):
+            assert await repository.enqueue(
+                replace(
+                    _job(),
+                    source_id=source_id,
+                    status=IngestJobStatus.DEAD_LETTER,
+                    created_at=NOW + timedelta(seconds=index),
+                )
+            )
+        if has_recovered:
+            await repository.record_provider_attempt(
+                ProviderAttempt(
+                    source_id, NOW, ProviderAttemptOutcome.FAILED, "provider_failure"
+                )
+            )
+            await repository.record_provider_attempt(
+                ProviderAttempt(source_id, NOW, ProviderAttemptOutcome.SUCCESS)
+            )
+        results.append(
+            await ProviderFreshnessService(
+                repository,
+                expectations={
+                    source_id: timedelta(hours=1),
+                    missing_source_id: timedelta(hours=1),
+                },
+                clock=lambda: NOW + timedelta(minutes=1),
+            ).list()
+        )
+
+    memory, durable = results
+    assert memory == durable
+    assert len(durable) == 2
+    by_source = {item.source_id: item for item in durable}
+    assert by_source[source_id].consecutive_failures == expected_failures
+    assert by_source[missing_source_id].last_attempt_at is None
+    if has_recovered:
+        assert by_source[source_id].latest_error_code is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_provider_activity_reads_one_snapshot_across_sources(
+    postgres_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = PostgresOperationalRepository(postgres_dsn)
+    await repository.migrate()
+    first_id = f"provider-health:{uuid4().hex}"
+    second_id = f"provider-health:{uuid4().hex}"
+    first_attempt = ProviderAttempt(first_id, NOW, ProviderAttemptOutcome.SUCCESS)
+    second_attempt = ProviderAttempt(second_id, NOW, ProviderAttemptOutcome.SUCCESS)
+    await repository.record_provider_attempt(first_attempt)
+    await repository.record_provider_attempt(second_attempt)
+    later = NOW + timedelta(seconds=1)
+    updates = tuple(
+        ProviderAttempt(source_id, later, ProviderAttemptOutcome.FAILED, "late_failure")
+        for source_id in (first_id, second_id)
+    )
+    read_attempts = postgres_provider_status_repository._read_attempts
+
+    async def read_after_new_attempts(cursor, source_ids, limit):
+        for update in updates:
+            await repository.record_provider_attempt(update)
+        return await read_attempts(cursor, source_ids, limit)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            postgres_provider_status_repository,
+            "_read_attempts",
+            read_after_new_attempts,
+        )
+        before = await repository.read_provider_activity(
+            (first_id, second_id), history_limit=1
+        )
+    after = await repository.read_provider_activity(
+        (first_id, second_id), history_limit=1
+    )
+
+    assert before[first_id].attempts == (first_attempt,)
+    assert before[second_id].attempts == (second_attempt,)
+    assert after[first_id].attempts == (updates[0],)
+    assert after[second_id].attempts == (updates[1],)
 
 
 @pytest.mark.asyncio
@@ -210,10 +351,11 @@ async def test_postgres_ingestion_preserves_evidence_and_audit_semantics(
             http_status=503,
         )
     )
-    freshness = await repository.freshness(
-        now=NOW + timedelta(hours=2),
+    freshness = await ProviderFreshnessService(
+        repository,
         expectations={source_id: timedelta(hours=1)},
-    )
+        clock=lambda: NOW + timedelta(hours=2),
+    ).list()
     assert freshness[0].state.value == "stale"
     assert freshness[0].last_success_at == NOW
     assert freshness[0].consecutive_failures == 1

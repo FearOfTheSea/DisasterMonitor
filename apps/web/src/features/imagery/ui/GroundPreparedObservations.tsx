@@ -2,6 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element -- Evidence previews must retain their source URLs. */
 
+import { groundArtifactUrl } from '@/features/imagery/api/groundImageryClient';
 import { useState } from 'react';
 
 import { GroundCoverageMap } from '@/features/imagery/ui/GroundCoverageMap';
@@ -11,7 +12,6 @@ import {
   SENSOR_LABELS,
   type GroundImageryPanelRequest,
 } from '@/features/imagery/model/groundImagery';
-import { API_BASE_URL } from '@/shared/config/runtime';
 
 export function GroundPreparedObservations({
   request,
@@ -106,7 +106,7 @@ export function GroundPreparedObservations({
       </label>
       <figure className="ground-single-preview">
         <img
-          src={`${API_BASE_URL}/ground-imagery/artifacts/${encodeURIComponent(artifact.artifact_id)}/preview.png`}
+          src={groundArtifactUrl(artifact.artifact_id, 'preview.png')}
           alt={`${SENSOR_LABELS[artifact.sensor]} ${captureRelationship(request, observation)} capture`}
         />
         <figcaption>

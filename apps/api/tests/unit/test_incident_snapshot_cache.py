@@ -1,14 +1,19 @@
 """Browsing reuses acquisitions while retaining immutable pagination."""
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
 from disaster_monitor.application.disaster import ProviderBatch
-from disaster_monitor.application.incidents.models import ActiveIncidentsQuery
+from disaster_monitor.application.incidents.models import (
+    ActiveIncidentsQuery,
+    IncidentView,
+)
+from disaster_monitor.application.incidents.snapshot_paging import page_snapshot
 from disaster_monitor.application.sources.provider_registry import ProviderRegistry
-from disaster_monitor.domain.disaster import Disaster
+from disaster_monitor.domain.disaster import Disaster, IncidentActivityStatus
 
 from .active_incidents_support import (
     NOW,
@@ -42,6 +47,79 @@ async def test_filters_and_concurrent_reads_share_one_acquisition() -> None:
     filtered = await service.execute(ActiveIncidentsQuery(search="quake-1"))
     assert [incident.event_id for incident in filtered.incidents] == ["quake-1"]
     assert len(provider.queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_shared_acquisition_keeps_events_for_each_concurrent_view() -> None:
+    provider = FakeWorldwideProvider(
+        "quake-source",
+        ProviderBatch(
+            (
+                _event(
+                    "quake-source",
+                    Disaster.EARTHQUAKE,
+                    "ongoing",
+                    NOW,
+                    activity_status=IncidentActivityStatus.ONGOING,
+                ),
+                _event(
+                    "quake-source",
+                    Disaster.EARTHQUAKE,
+                    "ended",
+                    NOW,
+                    activity_status=IncidentActivityStatus.ENDED,
+                ),
+            )
+        ),
+    )
+    service = _active_incidents_service(
+        ProviderRegistry((_registration("Quakes", provider, Disaster.EARTHQUAKE),)),
+        clock=lambda: NOW,
+    )
+
+    ongoing, updated = await asyncio.gather(
+        service.execute(ActiveIncidentsQuery(view=IncidentView.ONGOING)),
+        service.execute(ActiveIncidentsQuery(view=IncidentView.RECENTLY_UPDATED)),
+    )
+
+    assert [incident.event_id for incident in ongoing.incidents] == ["ongoing"]
+    assert {incident.event_id for incident in updated.incidents} == {"ongoing", "ended"}
+    assert len(provider.queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_ongoing_view_reports_its_own_coverage_limit() -> None:
+    service, _ = _service()
+
+    ongoing = await service.execute(ActiveIncidentsQuery(view=IncidentView.ONGOING))
+    updated = await service.execute(
+        ActiveIncidentsQuery(view=IncidentView.RECENTLY_UPDATED)
+    )
+
+    assert not ongoing.incidents
+    assert any("does not establish" in warning for warning in ongoing.warnings)
+    assert updated.incidents
+    assert not any("ongoing view" in warning for warning in updated.warnings)
+
+
+@pytest.mark.asyncio
+async def test_retained_ongoing_notice_stays_out_of_other_views() -> None:
+    service, _ = _service()
+    snapshot = await service.refresh()
+    retained = replace(
+        snapshot,
+        warnings=(
+            "No source-backed ongoing lifecycle status was returned; an empty "
+            "ongoing view does not establish that no event is active.",
+            "Retained provider warning.",
+        ),
+    )
+
+    updated = page_snapshot(
+        retained, ActiveIncidentsQuery(view=IncidentView.RECENTLY_UPDATED)
+    )
+
+    assert updated.warnings == ("Retained provider warning.",)
 
 
 @pytest.mark.asyncio

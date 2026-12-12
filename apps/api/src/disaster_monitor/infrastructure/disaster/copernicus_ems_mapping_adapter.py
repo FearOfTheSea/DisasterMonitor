@@ -4,7 +4,6 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from math import asin, cos, radians, sin, sqrt
 
 import httpx
 
@@ -23,17 +22,21 @@ from disaster_monitor.domain.disaster import (
     CorrelationStatus,
     Disaster,
     DisasterEvent,
-    EventGeometryKind,
     FactStatus,
     ReportedFact,
     SituationReport,
     SourceAuthority,
     SourceReference,
 )
+from disaster_monitor.domain.events import (
+    EventCoordinate,
+    geographic_distance_km,
+    geometry_point,
+)
+from disaster_monitor.infrastructure.disaster.feed_adapter import FeedAdapter
 from disaster_monitor.infrastructure.disaster.http import (
     SourcePayloadRecorder,
-    build_snapshot_capture,
-    get_json,
+    captured_snapshot_id,
 )
 
 _ACTIVATION_INFO_URL = (
@@ -117,14 +120,12 @@ class _Activation:
     event_time: datetime
     activation_time: datetime | None
     updated_at: datetime | None
-    latitude: float
-    longitude: float
     distance_km: float
     provider_event_ids: tuple[str, ...]
     correlation: CorrelationStatus
 
 
-class CopernicusRapidMappingAdapter:
+class CopernicusRapidMappingAdapter(FeedAdapter):
     """Attach delivered crisis maps to a selected event of one hazard."""
 
     allowed_hosts = frozenset(
@@ -149,10 +150,12 @@ class CopernicusRapidMappingAdapter:
         self._profile = _HAZARD_PROFILES[disaster]
         self.provider_name = self._profile.provider_name
         self.source_id = self._profile.source_id
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._snapshot_recorder = snapshot_recorder
-        self._max_response_bytes = max_response_bytes
+        super().__init__(
+            client=client,
+            snapshot_recorder=snapshot_recorder,
+            timeout_seconds=timeout_seconds,
+            max_response_bytes=max_response_bytes,
+        )
 
     async def get_situation_reports(
         self,
@@ -203,25 +206,18 @@ class CopernicusRapidMappingAdapter:
         report_countries: tuple[str, ...],
         country_codes: tuple[str, ...],
     ) -> ProviderBatch[SituationReport]:
-        point = _event_point(event)
+        point = geometry_point(event.geometry)
         if point is None:
             return ProviderBatch(issues=(_geometry_unavailable(self.provider_name),))
-        latitude, longitude = point
-        list_capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        list_capture = self._capture(
             parameters={"category": self._profile.query_category, "limit": "100"},
             rights_id="copernicus-data-legal-notice",
             retrieved_at=now,
         )
-        payload = await get_json(
-            self._client,
+        payload = await self._get_json(
             _ACTIVATION_INFO_URL,
             params={"category": self._profile.query_category, "limit": 100},
             capture=list_capture,
-            allowed_hosts=self.allowed_hosts,
-            max_bytes=self._max_response_bytes,
-            provider_name=self.provider_name,
         )
         if not isinstance(payload, dict) or not isinstance(
             payload.get("results"), list
@@ -237,8 +233,7 @@ class CopernicusRapidMappingAdapter:
                 activation = _parse_activation(
                     item,
                     event_time=event.event_time,
-                    latitude=latitude,
-                    longitude=longitude,
+                    point=point,
                     required_country_names=required_country_names,
                     expected_category=self._profile.response_category,
                     selected_provider_ids=(event.event_id, *event.provider_ids),
@@ -263,21 +258,15 @@ class CopernicusRapidMappingAdapter:
             return ProviderBatch(issues=tuple(issues))
 
         for activation in candidates[:_MAX_CANDIDATES]:
-            detail_capture = build_snapshot_capture(
-                self._snapshot_recorder,
-                source_id=self.source_id,
+            detail_capture = self._capture(
                 parameters={"code": activation.code},
                 rights_id="copernicus-data-legal-notice",
                 retrieved_at=now,
             )
-            detail = await get_json(
-                self._client,
+            detail = await self._get_json(
                 _ACTIVATION_DETAIL_URL,
                 params={"code": activation.code},
                 capture=detail_capture,
-                allowed_hosts=self.allowed_hosts,
-                max_bytes=self._max_response_bytes,
-                provider_name=self.provider_name,
             )
             result = _detail_result(detail, activation.code)
             if result is None:
@@ -298,11 +287,7 @@ class CopernicusRapidMappingAdapter:
                 updated_at=activation.updated_at,
                 retrieved_at=now,
                 authority=SourceAuthority.SECONDARY,
-                snapshot_id=(
-                    detail_capture.snapshot.snapshot_id
-                    if detail_capture and detail_capture.snapshot
-                    else None
-                ),
+                snapshot_id=(captured_snapshot_id(detail_capture)),
             )
             product_label = ", ".join(product_types)
             facts = (
@@ -357,31 +342,12 @@ class CopernicusRapidMappingAdapter:
         issues.append(_no_qualifying_product(self.provider_name))
         return ProviderBatch(issues=tuple(issues))
 
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
-
-
-def _event_point(
-    event: DisasterEvent | WorldwideDisasterEvent,
-) -> tuple[float, float] | None:
-    geometry = event.geometry
-    if (
-        geometry is None
-        or geometry.kind is not EventGeometryKind.POINT
-        or len(geometry.coordinates) != 1
-    ):
-        return None
-    point = geometry.coordinates[0]
-    return point.latitude, point.longitude
-
 
 def _parse_activation(
     value: object,
     *,
     event_time: datetime,
-    latitude: float,
-    longitude: float,
+    point: EventCoordinate,
     required_country_names: tuple[str, ...],
     expected_category: str,
     selected_provider_ids: tuple[str, ...],
@@ -408,13 +374,7 @@ def _parse_activation(
     mapped_point = _wkt_point(value.get("centroid"))
     if mapped_point is None:
         raise ValueError("centroid is missing")
-    mapped_latitude, mapped_longitude = mapped_point
-    distance = _distance_km(
-        latitude,
-        longitude,
-        mapped_latitude,
-        mapped_longitude,
-    )
+    distance = geographic_distance_km(point, mapped_point)
     gdacs_id = _gdacs_provider_id(value.get("gdacsId"))
     selected_ids = {item.casefold() for item in selected_provider_ids}
     has_shared_id = gdacs_id is not None and gdacs_id.casefold() in selected_ids
@@ -435,8 +395,6 @@ def _parse_activation(
         event_time=mapped_time,
         activation_time=normalize_timestamp(value.get("activationTime")),
         updated_at=normalize_timestamp(value.get("lastUpdate")),
-        latitude=mapped_latitude,
-        longitude=mapped_longitude,
         distance_km=distance,
         provider_event_ids=(gdacs_id,) if gdacs_id is not None else (),
         correlation=(
@@ -507,7 +465,7 @@ def _country_names(value: object) -> tuple[str, ...]:
     return tuple(dict.fromkeys(names))
 
 
-def _wkt_point(value: object) -> tuple[float, float] | None:
+def _wkt_point(value: object) -> EventCoordinate | None:
     match = _POINT.fullmatch(_text(value))
     if match is None:
         return None
@@ -515,7 +473,7 @@ def _wkt_point(value: object) -> tuple[float, float] | None:
     longitude = float(match.group("longitude"))
     if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
         raise ValueError("centroid is outside WGS84")
-    return latitude, longitude
+    return EventCoordinate(latitude, longitude)
 
 
 def _positive_int(value: object) -> int | None:
@@ -535,22 +493,6 @@ def _text(value: object) -> str:
 def _normalized_name(value: str) -> str:
     folded = unicodedata.normalize("NFKD", value.casefold())
     return "".join(character for character in folded if character.isalnum())
-
-
-def _distance_km(
-    first_latitude: float,
-    first_longitude: float,
-    second_latitude: float,
-    second_longitude: float,
-) -> float:
-    latitude_delta = radians(second_latitude - first_latitude)
-    longitude_delta = radians(second_longitude - first_longitude)
-    start_latitude = radians(first_latitude)
-    end_latitude = radians(second_latitude)
-    value = sin(latitude_delta / 2) ** 2 + (
-        cos(start_latitude) * cos(end_latitude) * sin(longitude_delta / 2) ** 2
-    )
-    return 2 * 6_371.0088 * asin(min(1.0, sqrt(value)))
 
 
 def _geometry_unavailable(provider_name: str) -> ProviderIssue:

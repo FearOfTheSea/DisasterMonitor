@@ -79,14 +79,13 @@ async def execute_plan(
     execution_plan = plan or state.plan
     selected_step_ids = set(step_ids) if step_ids is not None else None
     completed = set(state.completed_steps)
-    state.pending_steps = [
-        step.step_id
+    steps = [
+        step
         for step in execution_plan.steps
         if selected_step_ids is None or step.step_id in selected_step_ids
     ]
-    for step in execution_plan.steps:
-        if selected_step_ids is not None and step.step_id not in selected_step_ids:
-            continue
+    state.pending_steps = [step.step_id for step in steps]
+    for step in steps:
         if stop_before_composition and step.tool_name == "compose_disaster_answer":
             break
         if state.tool_call_count >= maximum_tool_calls:
@@ -96,12 +95,15 @@ async def execute_plan(
                 phase=trace_phase,
             )
             raise RuntimeError("The agent tool-call budget was exhausted.")
+        step_attributes = {
+            "phase": trace_phase,
+            "step_id": step.step_id,
+            "tool": step.tool_name,
+        }
         if any(dependency not in completed for dependency in step.dependencies):
             state.trace.record(
                 TraceEventKind.TOOL_FAILED,
-                phase=trace_phase,
-                step_id=step.step_id,
-                tool=step.tool_name,
+                **step_attributes,
                 failure="prerequisite",
             )
             raise ValueError("An agent tool prerequisite was not completed.")
@@ -110,9 +112,7 @@ async def execute_plan(
         except Exception:
             state.trace.record(
                 TraceEventKind.TOOL_FAILED,
-                phase=trace_phase,
-                step_id=step.step_id,
-                tool=step.tool_name,
+                **step_attributes,
                 failure="unknown_tool",
             )
             raise
@@ -127,30 +127,18 @@ async def execute_plan(
                 f"Skipped step {step.step_id} ({step.purpose}): no selected event "
                 "was available."
             )
-            state.trace.record(
-                TraceEventKind.TOOL_SKIPPED,
-                phase=trace_phase,
-                step_id=step.step_id,
-                tool=step.tool_name,
-            )
+            state.trace.record(TraceEventKind.TOOL_SKIPPED, **step_attributes)
         else:
             try:
                 action = await tool.execute(state)
             except Exception:
                 state.trace.record(
                     TraceEventKind.TOOL_FAILED,
-                    phase=trace_phase,
-                    step_id=step.step_id,
-                    tool=step.tool_name,
+                    **step_attributes,
                     failure="execution_error",
                 )
                 raise
-            state.trace.record(
-                TraceEventKind.TOOL_COMPLETED,
-                phase=trace_phase,
-                step_id=step.step_id,
-                tool=step.tool_name,
-            )
+            state.trace.record(TraceEventKind.TOOL_COMPLETED, **step_attributes)
         state.completed_steps.append(step.step_id)
         completed.add(step.step_id)
         state.pending_steps.remove(step.step_id)

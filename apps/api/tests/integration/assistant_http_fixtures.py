@@ -1,12 +1,10 @@
 from datetime import UTC, datetime
 
+from investigation_fixtures import fixture_capabilities, fixture_investigation
+
 from disaster_monitor.application.disaster import DisasterQuery, ProviderBatch
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
 from disaster_monitor.application.sources.provider_registry import (
     ProviderCapabilities,
-    ProviderRole,
 )
 from disaster_monitor.domain.disaster import (
     Country,
@@ -20,6 +18,7 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     point_event_geometry,
 )
+from disaster_monitor.infrastructure.composition_models import InvestigationResources
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
 )
@@ -47,18 +46,7 @@ VENEZUELA = _required_country("VEN")
 
 
 def injected_capabilities() -> tuple[ProviderCapabilities, ProviderCapabilities]:
-    return (
-        ProviderCapabilities(
-            frozenset({ProviderRole.EVENT_DISCOVERY}),
-            frozenset({Disaster.EARTHQUAKE}),
-            None,
-        ),
-        ProviderCapabilities(
-            frozenset({ProviderRole.SITUATION_EVIDENCE}),
-            frozenset({Disaster.EARTHQUAKE}),
-            None,
-        ),
-    )
+    return fixture_capabilities(frozenset({Disaster.EARTHQUAKE}))
 
 
 def build_current_service(
@@ -68,7 +56,7 @@ def build_current_service(
     fact_label: str = "Buildings damaged",
     fact_value: str = "4",
     fact_status: FactStatus = FactStatus.CONFIRMED,
-) -> CurrentDisasterReportService:
+) -> InvestigationResources:
     event_source = SourceReference(
         source_id="fixture-events",
         publisher="Global Catalog",
@@ -137,7 +125,7 @@ def build_current_service(
                 )
             )
 
-    return CurrentDisasterReportService(
+    return fixture_investigation(
         EventProvider(),
         SituationProvider(),
         provider_capabilities=injected_capabilities(),

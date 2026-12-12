@@ -1,16 +1,17 @@
+import { readApiResponse } from '@/shared/api/readApiResponse';
 import type {
   ActiveIncident,
   ActiveIncidentsSnapshot,
+  DisasterType,
+  IncidentView,
 } from '@/features/incidents/model/activeIncidents';
-import type { DisasterType } from '@/features/incidents/model/activeIncidents';
 import { API_BASE_URL } from '@/shared/config/runtime';
-import { readJsonResponse } from '@/shared/api/http';
-import { matchesApiSchema } from '@/shared/api/generated/assistant';
+import { toActiveIncident, toActiveIncidentsSnapshot } from './incidentResponse';
 
 type ActiveIncidentsRequest = {
   timeWindowDays?: number;
   limitPerDisaster?: number;
-  view?: 'recent' | 'ongoing' | 'recently_updated' | 'historical';
+  view?: IncidentView;
   hazard?: DisasterType;
   country?: string;
   search?: string;
@@ -50,21 +51,13 @@ export async function fetchActiveIncidents({
   if (occurrenceEnd) parameters.set('occurrence_end', occurrenceEnd);
   if (refresh) parameters.set('refresh', 'true');
   const response = await fetch(`${API_BASE_URL}/incidents?${parameters}`, { signal });
-  const body = await readJsonResponse<unknown>(
+  const body = await readApiResponse(
     response,
+    'ActiveIncidentsSnapshotResponse',
+    'Active Incidents returned an invalid response.',
     `Active Incidents request failed with status ${response.status}.`,
   );
-  if (!matchesApiSchema('ActiveIncidentsSnapshotResponse', body)) {
-    throw new Error('Active Incidents returned an invalid response.');
-  }
-  const validated = body as ActiveIncidentsSnapshot;
-  return {
-    ...validated,
-    correlations: (validated.correlations ?? []).map((correlation) => ({
-      ...correlation,
-      source_ids: correlation.source_ids ?? [],
-    })),
-  };
+  return toActiveIncidentsSnapshot(body);
 }
 
 export async function fetchActiveIncident(
@@ -75,11 +68,12 @@ export async function fetchActiveIncident(
     `${API_BASE_URL}/incidents/${encodeURIComponent(identifier)}`,
     { signal },
   );
-  const body = await readJsonResponse<unknown>(response);
-  if (!matchesApiSchema('ActiveIncidentResponse', body))
-    throw new Error('Incident lookup returned an invalid response.');
-  const incident = body as ActiveIncident;
-  if (incident.reporting_detail === 'on_selection')
+  const body = await readApiResponse(
+    response,
+    'ActiveIncidentResponse',
+    'Incident lookup returned an invalid response.',
+  );
+  if (body.reporting_detail === 'on_selection')
     throw new Error('The selected incident’s source details are not available yet.');
-  return incident;
+  return toActiveIncident(body);
 }

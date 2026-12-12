@@ -4,6 +4,7 @@ from collections import defaultdict
 from hashlib import sha256
 
 from disaster_monitor.application.investigation.coordination_handoffs import (
+    known_investigation_provenance,
     validate_specialist_handoff,
 )
 from disaster_monitor.domain.coordination import (
@@ -101,7 +102,7 @@ class CollaborativeInvestigator:
                 ),
             )
         )
-        known_evidence, known_sources = _known_provenance(
+        known_evidence, known_sources = known_investigation_provenance(
             state, decision_support, multimodal_state
         )
         if any(
@@ -173,7 +174,7 @@ def validate_collaborative_investigation(
         raise ValueError("Collaboration escaped canonical evidence state.")
     if result.safety_policy_fingerprint != SAFETY_POLICY_FINGERPRINT:
         raise ValueError("Collaboration altered deterministic safety policy.")
-    known_evidence, known_sources = _known_provenance(
+    known_evidence, known_sources = known_investigation_provenance(
         state, decision_support, multimodal_state
     )
     if any(
@@ -371,47 +372,6 @@ def _multimodal_findings(
             source_ids,
         ),
     )
-
-
-def _known_provenance(
-    state: EvidenceWorldState,
-    decision_support: DecisionSupportArtifact | None,
-    multimodal_state: MultimodalEvidenceState | None,
-) -> tuple[set[str], set[str]]:
-    evidence_ids = {
-        state.physical_event.physical_event_id,
-        *(
-            item.observation.observation_id
-            for claim in state.claims
-            for item in claim.history
-        ),
-    }
-    source_ids = {
-        state.physical_event.event.source.source_id,
-        *(
-            item.observation.fact.source.source_id
-            for claim in state.claims
-            for item in claim.history
-        ),
-    }
-    if decision_support is not None:
-        evidence_ids.update(
-            evidence_id
-            for fact in decision_support.facts
-            for evidence_id in fact.evidence_ids
-        )
-        source_ids.update(
-            source_id
-            for fact in decision_support.facts
-            for source_id in fact.source_ids
-        )
-    if multimodal_state is not None:
-        evidence_ids.update(item.asset_id for item in multimodal_state.assets)
-        evidence_ids.update(
-            item.observation_id for item in multimodal_state.observations
-        )
-        source_ids.update(item.source.source_id for item in multimodal_state.assets)
-    return evidence_ids, source_ids
 
 
 def _finding(

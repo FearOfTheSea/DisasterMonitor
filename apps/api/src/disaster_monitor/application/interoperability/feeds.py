@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from xml.etree.ElementTree import Element, SubElement, tostring
 
+from disaster_monitor.application.interoperability.exports import utc_timestamp
 from disaster_monitor.domain.disaster import IncidentWatchChange
 
 _ATOM = "http://www.w3.org/2005/Atom"
@@ -23,7 +23,7 @@ def export_watch_atom(
     SubElement(feed, "title").text = f"DisasterMonitor Incident Watch {watch_id}"
     updated = max((item.created_at for item in changes), default=None)
     if updated is not None:
-        SubElement(feed, "updated").text = _utc(updated)
+        SubElement(feed, "updated").text = utc_timestamp(updated)
     SubElement(
         feed,
         "link",
@@ -38,16 +38,12 @@ def export_watch_atom(
             entry, "id"
         ).text = f"urn:disaster-monitor:finding:{change.change_id}"
         SubElement(entry, "title").text = change.summary
-        SubElement(entry, "updated").text = _utc(change.created_at)
+        SubElement(entry, "updated").text = utc_timestamp(change.created_at)
         SubElement(entry, "content", type="text").text = change.detail
         SubElement(entry, "category", term=change.kind.value)
     return '<?xml version="1.0" encoding="utf-8"?>' + tostring(
         feed, encoding="unicode", short_empty_elements=True
     )
-
-
-def _utc(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 __all__ = ["export_watch_atom"]

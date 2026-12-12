@@ -1,62 +1,16 @@
 # Agent runtime
 
-DisasterMonitor follows one rule:
-
-`LLM-first orchestration, evidence-first truth`
-
 The model interprets requests and can propose plans. Deterministic validation,
-allowlisted tools, provider capabilities, and normalized evidence establish
-current facts.
+allowlisted tools, and normalized provider evidence establish current facts.
+`RunDisasterAgent` owns assistant execution. General knowledge can use the
+general model. Current evidence requests use the bounded investigation pathway.
 
 ## Request flow
 
-```text
-User request
-    ↓
-Interpret task
-    ↓
-Validate and safety gate
-    ↓
-Plan investigation
-    ↓
-Run allowlisted tools
-    ↓
-Build evidence workspace
-    ↓
-Deterministic evidence-sufficiency gate
-    ↓
-Bounded policy-authorized follow-up, if selected
-    ↓
-Reassess sufficiency
-    ↓
-Compose grounded answer exactly once
-```
-
-`RunDisasterAgent` is the application entry point for assistant requests.
-
-Non-disaster and general-knowledge requests can use the general model path.
-Disaster investigations use the bounded agent runtime.
-
-## Runtime behavior
-
-- Validate agent interpretation against exact fields, enums, and known metadata.
-- Use deterministic disaster routing when interpretation is invalid but routing is
-  possible.
-- Prevent the agent from inventing trusted countries, providers, authorities, URLs,
-  or evidence.
-- Run the default investigation plan without Ollama.
-- Enforce tool prerequisites and write normalized artifacts to a request-scoped
-  evidence workspace.
-- Keep `CurrentDisasterReportService` as a compatibility facade over the same tool
-  path.
-
-Tool contracts, budgets, and typed state are shared. Implementations remain
-separate for source, evidence, decision, and coordination capabilities.
-
-Each tool receives the smallest applicable dependency bundle. The runtime has no
-dynamic plugin or service-locator path.
-
-The default disaster flow is:
+Validate the interpreted task against exact fields, known countries, and
+supported hazards. Use deterministic routing when interpretation fails and
+the user intent is clear. Eligible plans run the following default sequence,
+which also works without a model.
 
 ```text
 list_sources_for_task
@@ -65,6 +19,10 @@ retrieve_situation_evidence
 reconcile_disaster_evidence
 compose_disaster_answer
 ```
+
+Tool prerequisites control which artifacts enter the request workspace. A
+deterministic sufficiency gate may allow one policy-selected follow-up before
+the answer is composed. [Current-disaster reporting](current-disaster-reporting.md)
 
 ## Investigation Agent v1
 
@@ -181,36 +139,13 @@ The runtime does not allow:
 - generated SQL
 - unrestricted network access
 
-## Evidence
+## Evidence and authority
 
-Current answers use normalized evidence, not model memory.
-
-The evidence workspace can contain:
-
-- selected physical-event identity
-- provider observations
-- reconciled world state
-- evidence packets
-- gaps and conflicts
-- inferred hypotheses
-- triage and decision-support artifacts
-- admitted multimodal observations
-
-Keep verified facts, preliminary observations, disputed claims, estimates, and
-hypotheses distinct.
-
-Missing evidence is not zero evidence.
-
-## Authority
-
-The agent can reason about evidence. Deterministic policy controls authority.
-
-- The provider registry determines available sources.
-- Source metadata determines authority and scope.
-- High-consequence actions remain prohibited or require human review.
-- Analytical outputs cannot promote themselves to verified facts.
-- Multimodal observations cannot replace source-backed disaster evidence.
-- Source candidates cannot become trusted providers at runtime.
+The request workspace holds selected identities, provider observations,
+reconciled state, gaps, conflicts, and typed analytical artifacts. Distinguish
+verified, preliminary, disputed, estimated, and hypothesized claims. The
+registry sets source scope and authority. Model output, source candidates,
+and multimodal artifacts cannot promote themselves to current facts.
 
 ## Coordination
 
@@ -222,37 +157,12 @@ deterministic baseline, and draft-validation rules.
 
 ## State
 
-DisasterMonitor keeps five state categories separate.
+| State | Lifetime and authority |
+| --- | --- |
+| Transcript | Durable message IDs, roles, text, timestamps, and versioned assistant payloads. Conversation deletion atomically removes the transcript and dependent memory. |
+| Conversational context | Up to eight whole messages and 6,000 characters for applicable general-model requests. User turns can resolve referential follow-ups. Assistant text carries no disaster authority. |
+| Historical memory | Optional event references enabled by `LONG_TERM_MEMORY_ENABLED`. Recall provides non-authoritative context. |
+| Investigation workspace | Plans, evidence, handoffs, findings, and observations live for the current request. |
+| Operational evidence | Retained provider snapshots, normalized observations, and versioned event state keep their own source authority. |
 
-1. **Durable conversation transcripts.** `ConversationStore` retains message IDs,
-   roles, text, timestamps, and versioned assistant response payloads for the UI and
-   conversation lifecycle. Conversation deletion atomically and physically removes
-   its cascade-owned transcript and derived memory.
-
-   PostgreSQL performs one conversation delete in a transaction. It relies on the
-   maintained `ON DELETE CASCADE` ownership invariant. The in-memory implementation
-   has the same all-or-nothing behavior. Conversation deletion does not retain
-   memory tombstones.
-2. **Bounded conversational history.** For applicable general-model requests, the
-   runtime selects the newest whole transcript messages. It caps them at eight
-   messages and 6,000 characters. It sends them as non-authoritative prompt
-   context. User turns can resolve a narrowly referential disaster follow-up.
-   Assistant text cannot establish a disaster anchor or current fact.
-3. **Typed long-term historical memory.** When `LONG_TERM_MEMORY_ENABLED=true`,
-   `MemoryStore` retains validated, non-authoritative physical-event references
-   separately from transcripts and operational evidence. See
-   [memory.md](memory.md) for admission, lifecycle, recall, persistence, and
-   authority boundaries.
-4. **Request-scoped agent and evidence state.** Plans, tool state, workspaces,
-   handoffs, analytical findings, multimodal state, and recalled memory context
-   exist only for the current request. The runtime does not restore them as an
-   autonomous investigation.
-5. **Canonical operational evidence.** Provider snapshots, normalized
-   observations, physical-event identity, and versioned world state retain their
-   existing source, provenance, and authority rules. This persistence is separate
-   from transcripts and memory.
-
-Conversation history and typed long-term memory are historical, non-authoritative
-context. Neither can become a verified fact, provider observation, trusted source,
-or current world-state claim. The runtime has no continuous investigation loop or
-autonomous background monitoring.
+[Historical memory](memory.md) · [Operational runbook](operations/runbook.md)

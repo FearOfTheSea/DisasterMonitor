@@ -3,10 +3,9 @@
 import json
 from datetime import UTC, datetime, timedelta
 
-import uvicorn
 from system_test_country_catalog import build_system_country_catalog
 
-from disaster_monitor.application.agent.operator_actions import OPERATOR_ACTION_IDS
+from disaster_monitor.application.agent.tooling import DisasterToolDependencies
 from disaster_monitor.application.disaster import (
     DisasterQuery,
     GeographicScope,
@@ -23,9 +22,6 @@ from disaster_monitor.application.dto import (
 )
 from disaster_monitor.application.incidents.active_incidents import (
     ActiveIncidentsService,
-)
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
 )
 from disaster_monitor.application.ports.discovery import DiscoveryStore
 from disaster_monitor.application.sources.provider_registry import (
@@ -51,11 +47,14 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     point_event_geometry,
 )
-from disaster_monitor.infrastructure.composition import AppDependencyOverrides
-from disaster_monitor.infrastructure.llm.structured_agent_model import (
-    StructuredAgentModel,
+from disaster_monitor.infrastructure.app_dependencies import AppLifecycle
+from disaster_monitor.infrastructure.composition_models import InvestigationResources
+from disaster_monitor.infrastructure.disaster.composite import (
+    CompositeDisasterEventProvider,
 )
-from disaster_monitor.main import create_app
+from disaster_monitor.infrastructure.sources.static_source_catalog import (
+    StaticSourceCatalog,
+)
 
 NOW = datetime(2026, 8, 6, 3, 0, tzinfo=UTC)
 TARGET_TIME = datetime(2026, 8, 5, 14, 30, tzinfo=UTC)
@@ -120,6 +119,9 @@ class FakeSystemModel:
 
 
 class FakeSystemEventProvider:
+    source_id = "injected-event-provider"
+    allowed_hosts = frozenset[str]()
+
     async def find_recent_events(
         self, query: DisasterQuery, *, now: datetime
     ) -> ProviderBatch[DisasterEvent]:
@@ -289,6 +291,9 @@ class FakeSystemEventProvider:
 
 
 class FakeSystemSituationProvider:
+    source_id = "injected-situation-provider"
+    allowed_hosts = frozenset[str]()
+
     async def get_situation_reports(
         self, event: DisasterEvent, _query: DisasterQuery, *, now: datetime
     ) -> ProviderBatch[SituationReport]:
@@ -519,36 +524,38 @@ def build_system_active_incidents_service(
     )
 
 
-if __name__ == "__main__":
-    fake_model = FakeSystemModel()
-    uvicorn.run(
-        create_app(
-            overrides=AppDependencyOverrides(
-                model=fake_model,
-                agent_model=StructuredAgentModel(
-                    fake_model,
-                    operator_action_ids=tuple(sorted(OPERATOR_ACTION_IDS)),
+def build_system_investigation() -> InvestigationResources:
+    event_source = FakeSystemEventProvider()
+    event_provider = CompositeDisasterEventProvider((event_source,))
+    situation_provider = FakeSystemSituationProvider()
+    disasters = frozenset({Disaster.EARTHQUAKE, Disaster.FLOOD})
+    registry = ProviderRegistry(
+        (
+            ProviderRegistration(
+                "Injected event provider",
+                event_source,
+                ProviderCapabilities(
+                    frozenset({ProviderRole.EVENT_DISCOVERY}), disasters, None
                 ),
-                current_disaster_report=CurrentDisasterReportService(
-                    FakeSystemEventProvider(),
-                    FakeSystemSituationProvider(),
-                    provider_capabilities=(
-                        ProviderCapabilities(
-                            frozenset({ProviderRole.EVENT_DISCOVERY}),
-                            frozenset({Disaster.EARTHQUAKE, Disaster.FLOOD}),
-                            None,
-                        ),
-                        ProviderCapabilities(
-                            frozenset({ProviderRole.SITUATION_EVIDENCE}),
-                            frozenset({Disaster.EARTHQUAKE, Disaster.FLOOD}),
-                            None,
-                        ),
-                    ),
-                ),
-                active_incidents_service=build_system_active_incidents_service(),
+                event_provider=event_provider,
             ),
+            ProviderRegistration(
+                "Injected situation provider",
+                situation_provider,
+                ProviderCapabilities(
+                    frozenset({ProviderRole.SITUATION_EVIDENCE}), disasters, None
+                ),
+                situation_provider=situation_provider,
+            ),
+        )
+    )
+    return InvestigationResources(
+        DisasterToolDependencies(
+            registry,
+            StaticSourceCatalog(),
+            event_provider,
+            situation_provider,
+            clock=lambda: NOW,
         ),
-        host="127.0.0.1",
-        port=8787,
-        log_level="warning",
+        AppLifecycle(shutdown_hooks=(event_provider.aclose,)),
     )

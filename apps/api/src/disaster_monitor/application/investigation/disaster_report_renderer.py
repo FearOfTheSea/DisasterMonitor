@@ -21,10 +21,16 @@ from disaster_monitor.domain.disaster import (
 )
 
 
-def _format_timestamp(value: datetime | None) -> str:
-    if value is None:
-        return "unknown time"
+def render_sections(sections: Iterable[ReportSection]) -> str:
+    return "\n\n".join(f"## {section.title}\n{section.content}" for section in sections)
+
+
+def utc_text(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _format_timestamp(value: datetime | None) -> str:
+    return utc_text(value) if value is not None else "unknown time"
 
 
 def _citation(source: SourceReference) -> str:
@@ -372,9 +378,7 @@ class DisasterReportRenderer:
                 ),
             )
         )
-        message = "\n\n".join(
-            f"## {section.title}\n{section.content}" for section in sections
-        )
+        message = render_sections(sections)
         return message, tuple(sections)
 
 

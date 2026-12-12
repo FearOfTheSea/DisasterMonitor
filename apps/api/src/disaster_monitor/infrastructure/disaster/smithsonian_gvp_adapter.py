@@ -2,8 +2,6 @@
 
 from datetime import UTC, date, datetime, timedelta
 
-import httpx
-
 from disaster_monitor.application.disaster import (
     DisasterQuery,
     ProviderBatch,
@@ -12,7 +10,6 @@ from disaster_monitor.application.disaster import (
     WorldwideDisasterQuery,
     worldwide_retrieval_time_bounds,
 )
-from disaster_monitor.application.ports.geography import CountryCatalog
 from disaster_monitor.domain.disaster import (
     Country,
     Disaster,
@@ -28,14 +25,16 @@ from disaster_monitor.infrastructure.disaster.errors import (
     DisasterProviderError,
     DisasterProviderResponseError,
 )
+from disaster_monitor.infrastructure.disaster.feed_adapter import GeographicFeedAdapter
+from disaster_monitor.infrastructure.disaster.geojson import (
+    feature_collection,
+    parse_features,
+)
 from disaster_monitor.infrastructure.disaster.http import (
-    SourcePayloadRecorder,
-    build_snapshot_capture,
-    get_json,
+    captured_snapshot_id,
     get_text,
 )
 from disaster_monitor.infrastructure.disaster.smithsonian_gvp_parsing import (
-    _feature_collection,
     _GvpEruption,
     _GvpVolcano,
     _parse_eruption_feature,
@@ -61,27 +60,12 @@ _ADMITTED_REPORT_TYPES = frozenset(
 )
 
 
-class SmithsonianGvpAdapter:
+class SmithsonianGvpAdapter(GeographicFeedAdapter):
     """Discover explicit WVAR eruptive-activity candidates with GVP metadata."""
 
     provider_name = "Smithsonian / USGS Weekly Volcanic Activity Report"
     source_id = "smithsonian-usgs-volcanic-activity"
     allowed_hosts = frozenset({"volcano.si.edu", "webservices.volcano.si.edu"})
-
-    def __init__(
-        self,
-        *,
-        geography: CountryCatalog,
-        client: httpx.AsyncClient | None = None,
-        snapshot_recorder: SourcePayloadRecorder | None = None,
-        timeout_seconds: float = 10.0,
-        max_response_bytes: int = 1_000_000,
-    ) -> None:
-        self._geography = geography
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._snapshot_recorder = snapshot_recorder
-        self._max_response_bytes = max_response_bytes
 
     def _interval(
         self, query: DisasterQuery | WorldwideDisasterQuery, now: datetime
@@ -107,9 +91,7 @@ class SmithsonianGvpAdapter:
         self, week_start: date, now: datetime
     ) -> tuple[tuple[_WvarRow, ...], str | None]:
         weekstart = week_start.strftime("%Y%m%d")
-        capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        capture = self._capture(
             parameters={"weekstart": weekstart},
             rights_id="smithsonian-gvp-wvar-terms-2026-08",
             retrieved_at=now,
@@ -134,15 +116,13 @@ class SmithsonianGvpAdapter:
             )
         return (
             rows,
-            capture.snapshot.snapshot_id if capture and capture.snapshot else None,
+            captured_snapshot_id(capture),
         )
 
     async def _wvar_feed(
         self, now: datetime
     ) -> tuple[tuple[_WvarFeedEntry, ...], tuple[ProviderIssue, ...], str | None]:
-        capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        capture = self._capture(
             parameters={"format": "rss", "scope": "current_week"},
             rights_id="smithsonian-gvp-wvar-terms-2026-08",
             retrieved_at=now,
@@ -159,7 +139,7 @@ class SmithsonianGvpAdapter:
         return (
             entries,
             issues,
-            capture.snapshot.snapshot_id if capture and capture.snapshot else None,
+            captured_snapshot_id(capture),
         )
 
     async def _gvp_volcanoes(
@@ -179,9 +159,7 @@ class SmithsonianGvpAdapter:
             ),
             numbers,
         )
-        capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        capture = self._capture(
             parameters={
                 "layer": "volcanoes",
                 "volcano_numbers": ",".join(map(str, numbers)),
@@ -189,23 +167,16 @@ class SmithsonianGvpAdapter:
             rights_id="smithsonian-gvp-votw-terms-2026-08",
             retrieved_at=now,
         )
-        payload = await get_json(
-            self._client,
+        payload = await self._get_json(
             GVP_WFS_URL,
             params=params,
-            allowed_hosts=self.allowed_hosts,
-            max_bytes=self._max_response_bytes,
-            provider_name=self.provider_name,
             capture=capture,
         )
+        features = feature_collection(payload, "GVP volcano", reason="malformed_json")
+        volcanoes, issues = parse_features(features, _parse_volcano_feature)
         parsed: dict[int, _GvpVolcano] = {}
-        issues: list[ProviderIssue] = []
-        for index, raw in enumerate(_feature_collection(payload, "volcano")):
-            feature, issue = _parse_volcano_feature(raw, index)
-            if feature is not None and feature.number not in parsed:
-                parsed[feature.number] = feature
-            if issue is not None:
-                issues.append(issue)
+        for feature in volcanoes:
+            parsed.setdefault(feature.number, feature)
         return parsed, issues
 
     async def _gvp_eruptions(
@@ -229,9 +200,7 @@ class SmithsonianGvpAdapter:
             numbers,
             count=_MAX_ERUPTION_FEATURES,
         )
-        capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        capture = self._capture(
             parameters={
                 "layer": "eruptions",
                 "volcano_numbers": ",".join(map(str, numbers)),
@@ -239,23 +208,13 @@ class SmithsonianGvpAdapter:
             rights_id="smithsonian-gvp-votw-terms-2026-08",
             retrieved_at=now,
         )
-        payload = await get_json(
-            self._client,
+        payload = await self._get_json(
             GVP_WFS_URL,
             params=params,
-            allowed_hosts=self.allowed_hosts,
-            max_bytes=self._max_response_bytes,
-            provider_name=self.provider_name,
             capture=capture,
         )
-        records: list[_GvpEruption] = []
-        issues: list[ProviderIssue] = []
-        for index, raw in enumerate(_feature_collection(payload, "eruption")):
-            record, issue = _parse_eruption_feature(raw, index)
-            if record is not None:
-                records.append(record)
-            if issue is not None:
-                issues.append(issue)
+        features = feature_collection(payload, "GVP eruption", reason="malformed_json")
+        records, issues = parse_features(features, _parse_eruption_feature)
         return tuple(records), issues
 
     def _resolve_time(
@@ -632,10 +591,6 @@ class SmithsonianGvpAdapter:
             ),
             issues=batch.issues,
         )
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
 
 
 def _equivalent_duplicate(

@@ -18,6 +18,9 @@ from disaster_monitor.application.ports.geography import (
 from disaster_monitor.infrastructure.geography.country_catalog_source import (
     CountryCatalogSourceSnapshot,
 )
+from disaster_monitor.infrastructure.geography.country_catalog_values import (
+    json_object,
+)
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     parse_country_catalog_payload,
 )
@@ -58,7 +61,7 @@ def build_country_catalog_payload(
     minimum_country_count: int = 190,
 ) -> dict[str, object]:
     """Build deterministic application metadata from immutable upstream bytes."""
-    geography = _json_object(snapshot.natural_earth_bytes)
+    geography = json_object(snapshot.natural_earth_bytes)
     if geography.get("type") != "FeatureCollection":
         raise ValueError("Natural Earth payload is not a GeoJSON FeatureCollection.")
     raw_features = geography.get("features")
@@ -67,7 +70,7 @@ def build_country_catalog_payload(
     timezones, tzdata_version = _parse_tzdata(snapshot.tzdata_bytes)
     records: list[_CountryFeature] = []
     for feature in raw_features:
-        record = _feature_record(_json_object(feature))
+        record = _feature_record(json_object(feature))
         if record is not None:
             records.append(record)
     if len(records) < minimum_country_count:
@@ -184,8 +187,8 @@ class _TimezoneChoice:
 
 
 def _feature_record(feature: Mapping[str, Any]) -> _CountryFeature | None:
-    properties = _json_object(feature.get("properties"))
-    geometry = _json_object(feature.get("geometry"))
+    properties = json_object(feature.get("properties"))
+    geometry = json_object(feature.get("geometry"))
     alpha3 = _property_code(
         properties, ("ISO_A3", "ADM0_A3", "ISO_A3_EH", "SOV_A3"), _COUNTRY_CODE
     )
@@ -493,24 +496,6 @@ def _source_versions(
             f"sha256:{timezone_hash}",
         ),
     )
-
-
-def _json_object(value: object) -> Mapping[str, Any]:
-    if isinstance(value, bytes):
-        try:
-            value = json.loads(value.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise ValueError("Country catalog source returned invalid JSON.") from error
-    if not isinstance(value, Mapping):
-        raise ValueError("Country catalog source JSON must be an object.")
-    return cast(Mapping[str, Any], value)
-
-
-def _required_string(value: Mapping[str, Any], key: str) -> str:
-    item = value.get(key)
-    if not isinstance(item, str) or not item.strip():
-        raise ValueError(f"Country catalog source is missing {key}.")
-    return item.strip()
 
 
 def _property_code(

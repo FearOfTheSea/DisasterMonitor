@@ -9,11 +9,9 @@ import httpx
 from defusedxml import ElementTree
 
 from disaster_monitor.application.disaster import (
-    DisasterQuery,
     ProviderBatch,
     ProviderIssue,
     WorldwideDisasterEvent,
-    WorldwideDisasterQuery,
 )
 from disaster_monitor.domain.disaster import (
     CorrelationStatus,
@@ -24,26 +22,27 @@ from disaster_monitor.domain.disaster import (
     SituationReport,
     geographic_distance_km,
 )
+from disaster_monitor.domain.events import geometry_point
+from disaster_monitor.infrastructure.disaster.cyclone_supplement import (
+    GdacsCycloneSupplement,
+    normalized_storm_name,
+    storm_name_tokens,
+)
 from disaster_monitor.infrastructure.disaster.errors import DisasterProviderError
 from disaster_monitor.infrastructure.disaster.http import (
     SnapshotCapture,
     SourcePayloadRecorder,
-    build_snapshot_capture,
     get_bytes,
     get_text,
 )
 from disaster_monitor.infrastructure.disaster.nhc_forecast_parsing import (
     _Candidate,
     _deduplicate_candidates,
-    _eligible,
-    _event_point,
     _extract_kml,
     _feed_source,
     _geometry_unavailable,
     _identity_issue,
     _invalid_product,
-    _name_tokens,
-    _normalized_name,
     _parse_cone,
     _parse_feed,
     _parse_track,
@@ -61,7 +60,7 @@ _RIGHTS_ID = "noaa-nws-public-domain"
 _MAX_MATCH_DISTANCE_KM = 500.0
 
 
-class NhcCycloneForecastAdapter:
+class NhcCycloneForecastAdapter(GdacsCycloneSupplement):
     """Reconcile official NHC forecast products to one selected GDACS storm."""
 
     provider_name = "NOAA NHC/CPHC cyclone forecasts"
@@ -76,43 +75,11 @@ class NhcCycloneForecastAdapter:
         timeout_seconds: float = 10.0,
         max_response_bytes: int = 1_000_000,
     ) -> None:
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._snapshot_recorder = snapshot_recorder
-        self._max_response_bytes = max_response_bytes
-
-    async def get_situation_reports(
-        self,
-        event: DisasterEvent,
-        query: DisasterQuery,
-        *,
-        now: datetime,
-    ) -> ProviderBatch[SituationReport]:
-        if not _eligible(event, query.disaster):
-            return ProviderBatch()
-        if event.country.alpha3_code != query.country.alpha3_code:
-            return ProviderBatch()
-        return await self._get_reports(
-            event,
-            now=now,
-            countries=(query.country.canonical_name,),
-            country_codes=(query.country.alpha3_code,),
-        )
-
-    async def get_worldwide_situation_reports(
-        self,
-        event: WorldwideDisasterEvent,
-        query: WorldwideDisasterQuery,
-        *,
-        now: datetime,
-    ) -> ProviderBatch[SituationReport]:
-        if not _eligible(event, query.disaster):
-            return ProviderBatch()
-        return await self._get_reports(
-            event,
-            now=now,
-            countries=(),
-            country_codes=(),
+        super().__init__(
+            client=client,
+            snapshot_recorder=snapshot_recorder,
+            timeout_seconds=timeout_seconds,
+            max_response_bytes=max_response_bytes,
         )
 
     async def _get_reports(
@@ -123,14 +90,14 @@ class NhcCycloneForecastAdapter:
         countries: tuple[str, ...],
         country_codes: tuple[str, ...],
     ) -> ProviderBatch[SituationReport]:
-        event_point = _event_point(event)
+        event_point = geometry_point(event.geometry)
         if event_point is None:
             return ProviderBatch(issues=(_geometry_unavailable(),))
 
         candidates: list[_Candidate] = []
         issues: list[ProviderIssue] = []
         for feed_url in _FEED_URLS:
-            capture = self._capture(feed_url, now)
+            capture = self._product_capture(feed_url, now)
             feed_payload = await get_text(
                 self._client,
                 feed_url,
@@ -144,11 +111,11 @@ class NhcCycloneForecastAdapter:
             issues.extend(feed_issues)
 
         candidates = list(_deduplicate_candidates(candidates))
-        name_tokens = _name_tokens(event.source.title)
+        name_tokens = storm_name_tokens(event.source.title)
         matches = [
             candidate
             for candidate in candidates
-            if _normalized_name(candidate.name) in name_tokens
+            if normalized_storm_name(candidate.name) in name_tokens
             and geographic_distance_km(
                 event_point,
                 EventCoordinate(candidate.latitude, candidate.longitude),
@@ -166,7 +133,7 @@ class NhcCycloneForecastAdapter:
 
         layers: list[CycloneMapLayer] = []
         for product in candidate.products:
-            capture = self._capture(product.url, now)
+            capture = self._product_capture(product.url, now)
             try:
                 product_payload = await get_bytes(
                     self._client,
@@ -220,15 +187,9 @@ class NhcCycloneForecastAdapter:
         )
         return ProviderBatch((report,), tuple(issues))
 
-    def _capture(self, url: str, now: datetime) -> SnapshotCapture | None:
-        return build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+    def _product_capture(self, url: str, now: datetime) -> SnapshotCapture | None:
+        return self._capture(
             parameters={"url": url},
             rights_id=_RIGHTS_ID,
             retrieved_at=now,
         )
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()

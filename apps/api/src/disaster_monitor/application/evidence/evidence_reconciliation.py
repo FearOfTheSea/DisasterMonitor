@@ -346,13 +346,13 @@ def build_evidence_packet(
         completeness=completeness,
         partial=partial,
         world_state=world_state,
-        supplemental_geometry=_supplemental_geometry(projection_reports),
+        supplemental_geometry=supplemental_geometry(projection_reports),
         claims=claims,
         timeline=timeline,
     )
 
 
-def _supplemental_geometry(
+def supplemental_geometry(
     reports: tuple[SituationReport, ...],
 ) -> tuple[CycloneMapLayer, ...]:
     layers = {

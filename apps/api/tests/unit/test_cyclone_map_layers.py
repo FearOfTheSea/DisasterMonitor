@@ -1,15 +1,9 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from investigation_fixtures import fixture_capabilities, fixture_investigation
 
 from disaster_monitor.application.disaster import DisasterQuery, ProviderBatch
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
-from disaster_monitor.application.sources.provider_registry import (
-    ProviderCapabilities,
-    ProviderRole,
-)
 from disaster_monitor.domain.disaster import (
     CorrelationStatus,
     Country,
@@ -245,25 +239,16 @@ async def test_selected_event_flow_retains_supplemental_geometry_separately() ->
                 )
             )
 
-    service = CurrentDisasterReportService(
+    service = fixture_investigation(
         EventProvider(),
         SituationProvider(),
-        provider_capabilities=(
-            ProviderCapabilities(
-                frozenset({ProviderRole.EVENT_DISCOVERY}),
-                frozenset({Disaster.TROPICAL_CYCLONE}),
-                None,
-            ),
-            ProviderCapabilities(
-                frozenset({ProviderRole.SITUATION_EVIDENCE}),
-                frozenset({Disaster.TROPICAL_CYCLONE}),
-                None,
-            ),
+        provider_capabilities=fixture_capabilities(
+            frozenset({Disaster.TROPICAL_CYCLONE})
         ),
         clock=lambda: NOW,
     )
 
-    report = await service.execute(
+    report = await service.workflow.execute(
         DisasterQuery(
             Disaster.TROPICAL_CYCLONE,
             COUNTRY,

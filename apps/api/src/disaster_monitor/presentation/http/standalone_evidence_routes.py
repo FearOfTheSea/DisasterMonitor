@@ -9,6 +9,7 @@ from disaster_monitor.application.evidence.standalone import StandaloneEvidenceS
 from disaster_monitor.application.evidence.standalone_models import (
     StandaloneEvidenceResult,
 )
+from disaster_monitor.presentation.http.error_handlers import lookup_errors
 
 
 class SectionEvidenceResponse(BaseModel):
@@ -16,7 +17,7 @@ class SectionEvidenceResponse(BaseModel):
     contract_version: str = "1"
 
 
-router = APIRouter()
+router = APIRouter(tags=["incidents"])
 
 
 def _service(request: Request) -> StandaloneEvidenceService:
@@ -28,11 +29,7 @@ def _service(request: Request) -> StandaloneEvidenceService:
     return cast(StandaloneEvidenceService, service)
 
 
-@router.get(
-    "/incidents/{identifier}/evidence/{section}",
-    response_model=SectionEvidenceResponse,
-    tags=["incidents"],
-)
+@router.get("/incidents/{identifier}/evidence/{section}")
 async def section_evidence(
     identifier: str,
     section: str,
@@ -57,20 +54,12 @@ class ExposureInspectionRequest(BaseModel):
     bounds: tuple[float, float, float, float]
 
 
-@router.post(
-    "/incidents/{identifier}/evidence/exposure/inspection",
-    response_model=SectionEvidenceResponse,
-    tags=["incidents"],
-)
+@router.post("/incidents/{identifier}/evidence/exposure/inspection")
 async def inspection_exposure(
     identifier: str, body: ExposureInspectionRequest, request: Request
 ) -> SectionEvidenceResponse:
     service = _service(request)
-    try:
+    with lookup_errors():
         return SectionEvidenceResponse(
             evidence=await service.execute_inspection(identifier, body.bounds)
         )
-    except LookupError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error

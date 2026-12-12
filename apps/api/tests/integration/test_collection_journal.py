@@ -2,8 +2,11 @@
 
 import asyncio
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -18,6 +21,9 @@ from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.operations.sqlite_collection import (
     SQLiteCollectionJournal,
+)
+from disaster_monitor.infrastructure.operations.sqlite_collection_searches import (
+    initialize_search_priorities,
 )
 
 NOW = datetime(2026, 10, 19, 12, tzinfo=UTC)
@@ -73,6 +79,43 @@ async def test_fatality_hints_get_retrieval_priority_without_dropping_routine_wo
     second = await store.claim("retrieve", "other-reader", now=NOW)
     assert first.lead == fatal
     assert second.lead == routine
+
+
+async def test_two_search_priority_upgrades_can_open_the_same_legacy_journal(tmp_path):
+    path = tmp_path / "legacy.sqlite"
+    journal = SQLiteCollectionJournal(path)
+    search = partition()
+    await journal.attach(run(), (search,), now=NOW, budget=10)
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        db.execute("DROP INDEX work_acquisition_order")
+        db.execute("ALTER TABLE work DROP COLUMN priority")
+        db.execute("PRAGMA user_version=0")
+
+    begin_upgrade = Barrier(2, timeout=5)
+
+    class ConcurrentUpgradeConnection(sqlite3.Connection):
+        def execute(self, sql, parameters=()):
+            if sql == "BEGIN IMMEDIATE":
+                begin_upgrade.wait()
+            return super().execute(sql, parameters)
+
+    def upgrade():
+        with closing(
+            sqlite3.connect(
+                path, isolation_level=None, factory=ConcurrentUpgradeConnection
+            )
+        ) as db:
+            db.row_factory = sqlite3.Row
+            initialize_search_priorities(db)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        upgrades = [executor.submit(upgrade) for _ in range(2)]
+        for result in upgrades:
+            result.result(timeout=10)
+
+    reopened = SQLiteCollectionJournal(path)
+    claimed = await reopened.claim("search", "recovered", now=NOW)
+    assert claimed is not None and claimed.partition.key == search.key
 
 
 async def test_expired_shared_pass_needs_continue_without_losing_retrieval_budget(

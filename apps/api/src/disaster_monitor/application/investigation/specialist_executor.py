@@ -12,6 +12,7 @@ from disaster_monitor.application.investigation.collaborative_investigation impo
     SAFETY_POLICY_FINGERPRINT,
 )
 from disaster_monitor.application.investigation.coordination_handoffs import (
+    known_investigation_provenance,
     task_owner,
     validate_specialist_handoff,
 )
@@ -214,7 +215,9 @@ def _projection(
     decision_support: DecisionSupportArtifact | None,
 ) -> SpecialistArtifactProjection:
     reference = handoff.artifact_references[0]
-    known_evidence, known_sources = _known_provenance(state, decision_support)
+    known_evidence, known_sources = known_investigation_provenance(
+        state, decision_support
+    )
     if (
         reference.state_version != state.state_version
         or not set(reference.evidence_ids) <= known_evidence
@@ -377,40 +380,6 @@ def _item_provenance(
         if evidence_ids and source_ids:
             return evidence_ids, source_ids
     return fallback_evidence_ids, fallback_source_ids
-
-
-def _known_provenance(
-    state: EvidenceWorldState,
-    decision_support: DecisionSupportArtifact | None,
-) -> tuple[set[str], set[str]]:
-    evidence_ids = {
-        state.physical_event.physical_event_id,
-        *(
-            item.observation.observation_id
-            for claim in state.claims
-            for item in claim.history
-        ),
-    }
-    source_ids = {
-        state.physical_event.event.source.source_id,
-        *(
-            item.observation.fact.source.source_id
-            for claim in state.claims
-            for item in claim.history
-        ),
-    }
-    if decision_support is not None:
-        evidence_ids.update(
-            evidence_id
-            for fact in decision_support.facts
-            for evidence_id in fact.evidence_ids
-        )
-        source_ids.update(
-            source_id
-            for fact in decision_support.facts
-            for source_id in fact.source_ids
-        )
-    return evidence_ids, source_ids
 
 
 def _trusted_finding(

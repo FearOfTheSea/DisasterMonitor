@@ -1,3 +1,5 @@
+import { API_BASE_URL } from '@/shared/config/runtime';
+
 export class HttpResponseError extends Error {
   constructor(
     message: string,
@@ -37,4 +39,20 @@ function responseDetail(body: unknown): string | undefined {
   }
   const detail = body.detail;
   return typeof detail === 'string' && detail ? detail : undefined;
+}
+
+export async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  return readJsonResponse<T>(await fetch(`${API_BASE_URL}${path}`, init));
+}
+
+export function jsonRequest(
+  body: unknown,
+  options?: { method?: 'POST' | 'PUT'; signal?: AbortSignal },
+): RequestInit {
+  return {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    ...options,
+  };
 }

@@ -5,11 +5,9 @@ from typing import Protocol
 from disaster_monitor.application.agent.models import (
     AgentReview,
     DisasterTaskDraft,
+    EvidenceSufficiencyAssessment,
     InvestigationPlan,
     ValidatedDisasterTask,
-)
-from disaster_monitor.application.agent.sufficiency import (
-    EvidenceSufficiencyAssessment,
 )
 from disaster_monitor.application.disaster import DisasterReport
 

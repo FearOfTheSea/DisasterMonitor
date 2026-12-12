@@ -3,11 +3,11 @@
 import sqlite3
 from itertools import groupby
 
-from pydantic import TypeAdapter
-
 from disaster_monitor.domain.collection import CollectionPartition
+from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
+    SEARCH_PARTITION,
+)
 
-_PARTITION = TypeAdapter(CollectionPartition)
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS citation_lanes (
  id INTEGER PRIMARY KEY, provider TEXT NOT NULL, family TEXT NOT NULL,
@@ -80,8 +80,8 @@ def initialize_citation_schedule(db: sqlite3.Connection) -> None:
             register_citation_page(
                 db,
                 parent_id,
-                _PARTITION.validate_json(members[0]["parent"]),
-                tuple(_PARTITION.validate_json(row["child"]) for row in members),
+                SEARCH_PARTITION.validate_json(members[0]["parent"]),
+                tuple(SEARCH_PARTITION.validate_json(row["child"]) for row in members),
             )
         db.commit()
     except BaseException:

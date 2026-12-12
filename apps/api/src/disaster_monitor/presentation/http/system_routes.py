@@ -9,15 +9,15 @@ from disaster_monitor.application.dto import ModelReadiness
 from disaster_monitor.application.ingestion.provider_freshness import (
     ProviderFreshnessService,
 )
-from disaster_monitor.application.ingestion.queries import QueueStatusQuery
+from disaster_monitor.application.ingestion.queries import (
+    MonitoringReadinessQuery,
+    QueueStatusQuery,
+)
 from disaster_monitor.application.ports.geography import (
     CountryCatalogUpdateAutomation,
     CountryCatalogUpdateTrigger,
 )
 from disaster_monitor.application.ports.language_model import LanguageModel
-from disaster_monitor.application.ports.operational_state import (
-    MonitoringReadinessReader,
-)
 from disaster_monitor.application.ports.provider_budget import ProviderBudgetLedger
 from disaster_monitor.presentation.http.metrics import OperationalMetrics
 from disaster_monitor.presentation.http.response_serialization import (
@@ -43,6 +43,12 @@ def get_language_model(request: Request) -> LanguageModel:
 def get_queue_status_query(request: Request) -> QueueStatusQuery:
     """Retrieve the operational store built by the composition root."""
     return cast(QueueStatusQuery, request.app.state.dependencies.queue_status)
+
+
+def get_monitoring_readiness_query(request: Request) -> MonitoringReadinessQuery:
+    return cast(
+        MonitoringReadinessQuery, request.app.state.dependencies.monitoring_readiness
+    )
 
 
 def get_operational_metrics() -> OperationalMetrics:
@@ -71,13 +77,13 @@ def get_country_catalog_automation(request: Request) -> CountryCatalogUpdateAuto
     )
 
 
-@router.get("/health", response_model=HealthResponse, tags=["system"])
+@router.get("/health", tags=["system"])
 async def health() -> HealthResponse:
     """Return API liveness without contacting the model provider."""
     return HealthResponse(status="ok", service="disaster-monitor-api", version="0.1.0")
 
 
-@router.get("/ready", response_model=ReadinessResponse, tags=["system"])
+@router.get("/ready", tags=["system"])
 async def readiness(
     language_model: Annotated[LanguageModel, Depends(get_language_model)],
 ) -> ReadinessResponse:
@@ -95,63 +101,18 @@ async def readiness(
 
 @router.get(
     "/operations/monitoring",
-    response_model=MonitoringReadinessResponse,
     tags=["operations"],
 )
 async def monitoring_readiness(
-    request: Request,
+    query: Annotated[MonitoringReadinessQuery, Depends(get_monitoring_readiness_query)],
 ) -> MonitoringReadinessResponse:
     """Report durable monitoring posture without conflating it with model readiness."""
-    repository = cast(
-        MonitoringReadinessReader,
-        request.app.state.dependencies.operational_repository,
-    )
-    durable_storage = repository.durable
-    configured = request.app.state.dependencies.incident_watches.monitoring_available
-    if not durable_storage or not configured:
-        return MonitoringReadinessResponse(
-            status="degraded",
-            durable_storage=durable_storage,
-            scheduler_worker_configured=False,
-            projection_available=False,
-            detail=(
-                "Scheduled monitoring is unavailable. Durable operational storage "
-                "and explicitly configured scheduler/worker processes are required. "
-                "Manual browsing and retained local records remain available."
-            ),
-        )
-    try:
-        projection = await repository.latest_incident_projection()
-    except Exception:
-        return MonitoringReadinessResponse(
-            status="unavailable",
-            durable_storage=True,
-            scheduler_worker_configured=True,
-            projection_available=False,
-            detail=(
-                "Durable operational storage is configured but could not be read; "
-                "scheduler/worker monitoring is unavailable."
-            ),
-        )
-    projection_available = projection is not None
-    return MonitoringReadinessResponse(
-        status="ready" if projection_available else "degraded",
-        durable_storage=True,
-        scheduler_worker_configured=True,
-        projection_available=projection_available,
-        detail=(
-            "A durable incident projection is available; scheduler and worker "
-            "heartbeat lag remains an operational metric."
-            if projection_available
-            else "Durable storage is configured, but no incident projection has been "
-            "written by the worker yet."
-        ),
-    )
+    result = await query.execute()
+    return MonitoringReadinessResponse.model_validate(result, from_attributes=True)
 
 
 @router.get(
     "/operations/providers",
-    response_model=list[ProviderFreshnessResponse],
     tags=["operations"],
 )
 async def provider_freshness(
@@ -160,32 +121,13 @@ async def provider_freshness(
     """Expose upstream freshness and failures without hiding unavailable sources."""
     values = await service.list()
     return [
-        ProviderFreshnessResponse(
-            source_id=item.source_id,
-            state=item.state.value,
-            last_attempt_at=item.last_attempt_at,
-            last_success_at=item.last_success_at,
-            effective_at=item.effective_at,
-            age_seconds=item.age_seconds,
-            expected_freshness_seconds=item.expected_freshness_seconds,
-            consecutive_failures=item.consecutive_failures,
-            latest_error_code=item.latest_error_code,
-            health_state=item.health_state.value,
-            source_publication_age_seconds=item.source_publication_age_seconds,
-            retrieval_lag_seconds=item.retrieval_lag_seconds,
-            parse_failures=item.parse_failures,
-            admission_failures=item.admission_failures,
-            truncated=item.truncated,
-            stale_projection_age_seconds=item.stale_projection_age_seconds,
-            hazard=item.hazard,
-        )
+        ProviderFreshnessResponse.model_validate(item, from_attributes=True)
         for item in values
     ]
 
 
 @router.get(
     "/operations/provider-budgets",
-    response_model=list[ProviderBudgetResponse],
     tags=["operations"],
 )
 async def provider_budgets(request: Request) -> list[ProviderBudgetResponse]:
@@ -193,23 +135,13 @@ async def provider_budgets(request: Request) -> list[ProviderBudgetResponse]:
     ledger = get_provider_budget(request)
     values = await ledger.status(now=datetime.now(UTC))
     return [
-        ProviderBudgetResponse(
-            provider_id=value.provider_id,
-            budget_window=value.budget_window,
-            limit_units=value.limit_units,
-            reserved_units=value.reserved_units,
-            settled_units=value.settled_units,
-            released_units=value.released_units,
-            remaining_units=value.remaining_units,
-            reset_at=value.reset_at,
-        )
+        ProviderBudgetResponse.model_validate(value, from_attributes=True)
         for value in values
     ]
 
 
 @router.get(
     "/operations/country-catalog",
-    response_model=CountryCatalogUpdateResponse,
     tags=["operations"],
 )
 async def country_catalog_status(
@@ -223,7 +155,6 @@ async def country_catalog_status(
 
 @router.post(
     "/operations/country-catalog/update",
-    response_model=CountryCatalogUpdateResponse,
     tags=["operations"],
 )
 async def update_country_catalog(

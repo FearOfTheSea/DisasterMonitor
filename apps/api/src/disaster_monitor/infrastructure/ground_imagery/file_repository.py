@@ -10,12 +10,12 @@ from disaster_monitor.application.ground_imagery.models import (
     GroundImageryRequest,
     GroundImageryRequestState,
 )
-from disaster_monitor.application.ports.ground_imagery.repository_codec import (
-    request_from_document,
-    request_to_document,
-)
 from disaster_monitor.infrastructure.ground_imagery.memory_repository import (
     InMemoryGroundImageryRequestStore,
+)
+from disaster_monitor.infrastructure.ground_imagery.repository_codec import (
+    request_from_document,
+    request_to_document,
 )
 from disaster_monitor.infrastructure.private_files import (
     atomic_private_write,

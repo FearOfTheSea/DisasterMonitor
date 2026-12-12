@@ -7,6 +7,9 @@ from disaster_monitor.application.agent.investigation_cases import (
     InvestigationCaseReport,
 )
 from disaster_monitor.application.disaster import ReportSection
+from disaster_monitor.application.investigation.disaster_report_renderer import (
+    render_sections,
+)
 from disaster_monitor.domain.disaster import SourceReference
 
 
@@ -89,9 +92,7 @@ class InvestigationReportRenderer:
             )
         )
         return InvestigationCaseReport(
-            message="\n\n".join(
-                f"## {section.title}\n{section.content}" for section in sections
-            ),
+            message=render_sections(sections),
             sources=sources,
             warnings=warnings,
             sections=tuple(sections),

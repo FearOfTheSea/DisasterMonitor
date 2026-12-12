@@ -2,11 +2,9 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from math import isfinite
 from urllib.parse import parse_qs, quote, urlparse
-
-import httpx
 
 from disaster_monitor.application.disaster import (
     DisasterQuery,
@@ -14,9 +12,7 @@ from disaster_monitor.application.disaster import (
     ProviderIssue,
     WorldwideDisasterEvent,
     WorldwideDisasterQuery,
-    worldwide_retrieval_time_bounds,
 )
-from disaster_monitor.application.ports.geography import CountryCatalog
 from disaster_monitor.domain.disaster import (
     Country,
     Disaster,
@@ -35,19 +31,21 @@ from disaster_monitor.domain.disaster import (
 from disaster_monitor.infrastructure.disaster.errors import (
     DisasterProviderResponseError,
 )
-from disaster_monitor.infrastructure.disaster.http import (
-    SourcePayloadRecorder,
-    build_snapshot_capture,
-    get_json,
-)
+from disaster_monitor.infrastructure.disaster.http import captured_snapshot_id
 from disaster_monitor.infrastructure.disaster.nasa_eonet_geometry import (
     observation_matches_country,
+)
+from disaster_monitor.infrastructure.disaster.nasa_event_catalog import (
+    NasaEventCatalog,
+    catalog_time_window,
+    require_mapping,
+    strict_iso_timestamp,
+    trimmed_text,
 )
 
 EONET_EVENTS_URL = "https://eonet.gsfc.nasa.gov/api/v3/events"
 _EONET_EVENT_URL = "https://eonet.gsfc.nasa.gov/api/v3/events"
 _EONET_RIGHTS_ID = "nasa-eonet-api"
-_MAX_TIME_WINDOW_DAYS = 30
 _MAX_EVENTS = 500
 _WILDFIRE_CATEGORY = "wildfires"
 
@@ -60,31 +58,6 @@ class _Observation:
     magnitude_unit: str | None
 
 
-def _text(value: object) -> str:
-    return value.strip() if isinstance(value, str) else ""
-
-
-def _mapping(value: object, label: str) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{label} is not an object")
-    return value
-
-
-def _strict_timestamp(value: object, label: str) -> datetime:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{label} is missing")
-    text = value.strip()
-    if text.endswith("Z"):
-        text = f"{text[:-1]}+00:00"
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError as error:
-        raise ValueError(f"{label} is invalid") from error
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError(f"{label} is not timezone-aware")
-    return parsed.astimezone(UTC)
-
-
 def _number(value: object) -> float | int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -93,32 +66,13 @@ def _number(value: object) -> float | int | None:
     return value
 
 
-def _time_window(
-    query: DisasterQuery | WorldwideDisasterQuery, *, now: datetime
-) -> tuple[datetime, datetime]:
-    if now.tzinfo is None or now.utcoffset() is None:
-        raise ValueError("The provider clock must be timezone-aware")
-    if isinstance(query, WorldwideDisasterQuery):
-        start, end = worldwide_retrieval_time_bounds(query, now=now)
-    else:
-        end = query.date_to or now
-        start = query.date_from or now - timedelta(days=max(1, query.time_window_days))
-    start = start.astimezone(UTC)
-    end = end.astimezone(UTC)
-    if end < start:
-        raise ValueError("The query time window is inverted")
-    if end - start > timedelta(days=_MAX_TIME_WINDOW_DAYS):
-        start = end - timedelta(days=_MAX_TIME_WINDOW_DAYS)
-    return start, end
-
-
 def _category_ids(value: object) -> tuple[str, ...]:
     if not isinstance(value, list):
         raise ValueError("categories are missing")
     identifiers: list[str] = []
     for item in value:
-        category = _mapping(item, "category")
-        identifier = _text(category.get("id"))
+        category = require_mapping(item, "category")
+        identifier = trimmed_text(category.get("id"))
         if identifier:
             identifiers.append(identifier.casefold())
     return tuple(identifiers)
@@ -144,27 +98,15 @@ def _coordinate(value: object, label: str) -> tuple[float, float]:
     return float(latitude), float(longitude)
 
 
-class NasaEonetWildfireAdapter:
+class NasaEonetWildfireAdapter(NasaEventCatalog):
     """Discover source-backed wildfires from NASA's curated EONET registry."""
 
     provider_name = "NASA EONET Wildfires"
     source_id = "nasa-eonet-wildfires"
     allowed_hosts = frozenset({"eonet.gsfc.nasa.gov"})
 
-    def __init__(
-        self,
-        *,
-        geography: CountryCatalog | None = None,
-        client: httpx.AsyncClient | None = None,
-        snapshot_recorder: SourcePayloadRecorder | None = None,
-        timeout_seconds: float = 10.0,
-        max_response_bytes: int = 1_000_000,
-    ) -> None:
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-        self._geography = geography
-        self._snapshot_recorder = snapshot_recorder
-        self._max_response_bytes = max_response_bytes
+    _disaster = Disaster.WILDFIRE
+    _duplicate_label = "record"
 
     def _parse_event(
         self,
@@ -180,11 +122,13 @@ class NasaEonetWildfireAdapter:
         WorldwideDisasterEvent | DisasterEvent | None, tuple[ProviderIssue, ...]
     ]:
         try:
-            event = _mapping(raw_event, "event")
+            event = require_mapping(raw_event, "event")
             if _WILDFIRE_CATEGORY not in _category_ids(event.get("categories")):
                 return None, ()
-            raw_id = _text(event.get("id"))
-            location = _text(event.get("title")) or _text(event.get("description"))
+            raw_id = trimmed_text(event.get("id"))
+            location = trimmed_text(event.get("title")) or trimmed_text(
+                event.get("description")
+            )
             if not raw_id or not location:
                 raise ValueError("event identifier or title is missing")
             raw_geometry = event.get("geometry")
@@ -198,7 +142,7 @@ class NasaEonetWildfireAdapter:
         closed = event.get("closed")
         if closed is not None:
             try:
-                closed_at = _strict_timestamp(closed, "closed")
+                closed_at = strict_iso_timestamp(closed, "closed")
                 if closed_at <= now.astimezone(UTC):
                     activity_status = IncidentActivityStatus.ENDED
             except ValueError as error:
@@ -341,9 +285,9 @@ class NasaEonetWildfireAdapter:
         country: Country | None,
     ) -> ProviderBatch[WorldwideDisasterEvent | DisasterEvent]:
         try:
-            start, end = _time_window(query, now=now)
+            start, end = catalog_time_window(query, now=now)
         except ValueError as error:
-            return ProviderBatch(issues=(_invalid_query(error),))
+            return ProviderBatch(issues=(self._invalid_query(error),))
         params: dict[str, str | int] = {
             "category": _WILDFIRE_CATEGORY,
             "status": "all",
@@ -364,24 +308,18 @@ class NasaEonetWildfireAdapter:
                     area.min_latitude,
                 )
             )
-        capture = build_snapshot_capture(
-            self._snapshot_recorder,
-            source_id=self.source_id,
+        capture = self._capture(
             parameters={key: str(value) for key, value in params.items()},
             rights_id=_EONET_RIGHTS_ID,
             retrieved_at=now.astimezone(UTC),
         )
-        payload = await get_json(
-            self._client,
+        payload = await self._get_json(
             EONET_EVENTS_URL,
             params=params,
-            allowed_hosts=self.allowed_hosts,
-            max_bytes=self._max_response_bytes,
-            provider_name=self.provider_name,
             capture=capture,
             accepted_content_types=frozenset({"application/rss+xml"}),
         )
-        response = _mapping(payload, "EONET response")
+        response = require_mapping(payload, "EONET response")
         raw_events = response.get("events")
         if not isinstance(raw_events, list):
             raise DisasterProviderResponseError(
@@ -389,9 +327,7 @@ class NasaEonetWildfireAdapter:
             )
         records: list[WorldwideDisasterEvent | DisasterEvent] = []
         issues: list[ProviderIssue] = []
-        snapshot_id = (
-            capture.snapshot.snapshot_id if capture and capture.snapshot else None
-        )
+        snapshot_id = captured_snapshot_id(capture)
         result_limit = (
             min(_MAX_EVENTS, max(1, query.limit))
             if isinstance(query, WorldwideDisasterQuery)
@@ -410,16 +346,7 @@ class NasaEonetWildfireAdapter:
             if record is not None:
                 records.append(record)
             issues.extend(event_issues)
-        records, duplicate_issues = _deduplicate_records(records)
-        issues.extend(duplicate_issues)
-        if not records and not issues:
-            issues.append(
-                ProviderIssue(
-                    self.provider_name,
-                    f"{self.provider_name}: The provider returned no matching records.",
-                    reason_code="empty_result",
-                )
-            )
+        records, issues = self._finalize_records(records, issues)
         scan_reached_limit = (
             isinstance(query, WorldwideDisasterQuery)
             and len(raw_events) >= result_limit
@@ -431,53 +358,11 @@ class NasaEonetWildfireAdapter:
             records_seen=len(raw_events),
         )
 
-    async def find_recent_events(
-        self, query: DisasterQuery, *, now: datetime
-    ) -> ProviderBatch[DisasterEvent]:
-        if (
-            not isinstance(query, DisasterQuery)
-            or query.disaster is not Disaster.WILDFIRE
-        ):
-            return ProviderBatch()
-        result = await self._find(query, now=now, country=query.country)
-        return ProviderBatch(
-            records=tuple(
-                item for item in result.records if isinstance(item, DisasterEvent)
-            ),
-            issues=result.issues,
-            scan_complete=result.scan_complete,
-            records_seen=result.records_seen,
-        )
-
-    async def find_worldwide_events(
-        self, query: WorldwideDisasterQuery, *, now: datetime
-    ) -> ProviderBatch[WorldwideDisasterEvent]:
-        if (
-            not isinstance(query, WorldwideDisasterQuery)
-            or query.disaster is not Disaster.WILDFIRE
-        ):
-            return ProviderBatch()
-        result = await self._find(query, now=now, country=None)
-        return ProviderBatch(
-            records=tuple(
-                item
-                for item in result.records
-                if isinstance(item, WorldwideDisasterEvent)
-            ),
-            issues=result.issues,
-            scan_complete=result.scan_complete,
-            records_seen=result.records_seen,
-        )
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
-
 
 def _parse_observation(raw_observation: object) -> _Observation:
-    observation = _mapping(raw_observation, "geometry observation")
-    observed_at = _strict_timestamp(observation.get("date"), "geometry date")
-    geometry_type = _text(observation.get("type"))
+    observation = require_mapping(raw_observation, "geometry observation")
+    observed_at = strict_iso_timestamp(observation.get("date"), "geometry date")
+    geometry_type = trimmed_text(observation.get("type"))
     raw_coordinates = observation.get("coordinates")
     if geometry_type == "Point":
         latitude, longitude = _coordinate(raw_coordinates, "point coordinates")
@@ -522,7 +407,7 @@ def _parse_observation(raw_observation: object) -> _Observation:
     else:
         raise ValueError("geometry type is unsupported")
     value = _number(observation.get("magnitudeValue"))
-    unit = _text(observation.get("magnitudeUnit")) or None
+    unit = trimmed_text(observation.get("magnitudeUnit")) or None
     return _Observation(observed_at, geometry, value, unit)
 
 
@@ -533,7 +418,7 @@ def _source_lineage_ids(value: object) -> tuple[str, ...]:
     for item in value:
         if not isinstance(item, Mapping):
             continue
-        raw_url = _text(item.get("url"))
+        raw_url = trimmed_text(item.get("url"))
         parsed = urlparse(raw_url)
         if parsed.scheme != "https" or parsed.hostname not in {
             "gdacs.org",
@@ -541,8 +426,8 @@ def _source_lineage_ids(value: object) -> tuple[str, ...]:
         }:
             continue
         parameters = parse_qs(parsed.query)
-        event_type = _text(parameters.get("eventtype", [""])[0]).casefold()
-        event_id = _text(parameters.get("eventid", [""])[0])
+        event_type = trimmed_text(parameters.get("eventtype", [""])[0]).casefold()
+        event_id = trimmed_text(parameters.get("eventid", [""])[0])
         if (
             event_type in {"eq", "fl", "tc", "vo", "wf"}
             and event_id
@@ -554,38 +439,6 @@ def _source_lineage_ids(value: object) -> tuple[str, ...]:
     return tuple(sorted(identifiers))
 
 
-def _deduplicate_records(
-    records: list[WorldwideDisasterEvent | DisasterEvent],
-) -> tuple[
-    list[WorldwideDisasterEvent | DisasterEvent],
-    tuple[ProviderIssue, ...],
-]:
-    unique: dict[str, WorldwideDisasterEvent | DisasterEvent] = {}
-    conflicting: set[str] = set()
-    issues: list[ProviderIssue] = []
-    for index, record in enumerate(records):
-        if record.event_id in conflicting:
-            continue
-        previous = unique.get(record.event_id)
-        if previous is None:
-            unique[record.event_id] = record
-            continue
-        if previous == record:
-            continue
-        del unique[record.event_id]
-        conflicting.add(record.event_id)
-        issues.append(
-            ProviderIssue(
-                NasaEonetWildfireAdapter.provider_name,
-                f"{NasaEonetWildfireAdapter.provider_name}: Conflicting duplicate "
-                "event identities were excluded.",
-                reason_code="duplicate_identity",
-                detail=f"normalized event {record.event_id!r} at record {index}",
-            )
-        )
-    return list(unique.values()), tuple(issues)
-
-
 def _invalid_record(index: int, error: Exception) -> ProviderIssue:
     return ProviderIssue(
         NasaEonetWildfireAdapter.provider_name,
@@ -593,14 +446,4 @@ def _invalid_record(index: int, error: Exception) -> ProviderIssue:
         "was skipped.",
         reason_code="invalid_record",
         detail=f"event[{index}]: {error}",
-    )
-
-
-def _invalid_query(error: Exception) -> ProviderIssue:
-    return ProviderIssue(
-        NasaEonetWildfireAdapter.provider_name,
-        f"{NasaEonetWildfireAdapter.provider_name}: The normalized query "
-        "window is invalid.",
-        reason_code="invalid_query",
-        detail=str(error),
     )

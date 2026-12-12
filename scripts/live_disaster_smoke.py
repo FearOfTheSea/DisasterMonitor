@@ -11,17 +11,14 @@ from disaster_monitor.application.disaster import DisasterReport, ProviderIssue
 from disaster_monitor.application.incidents.active_incidents import (
     ActiveIncidentsService,
 )
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
 from disaster_monitor.application.investigation.worldwide_disaster import (
     WorldwideDisasterReportService,
 )
 from disaster_monitor.domain.disaster import Disaster
 from disaster_monitor.infrastructure.composition import (
     build_country_catalog,
-    build_current_disaster_report,
     build_disaster_query_parser,
+    build_investigation_resources,
 )
 from disaster_monitor.infrastructure.configuration import Settings
 from disaster_monitor.infrastructure.disaster.composite import (
@@ -136,11 +133,11 @@ async def main() -> None:
     settings = Settings()
     country_catalog = build_country_catalog(settings)
     query_parser = build_disaster_query_parser(country_catalog)
-    service: CurrentDisasterReportService = build_current_disaster_report(
-        settings, country_catalog
-    )
+    service = build_investigation_resources(settings, country_catalog)
     try:
-        worldwide_service = WorldwideDisasterReportService(service.provider_registry)
+        worldwide_service = WorldwideDisasterReportService(
+            service.dependencies.provider_registry
+        )
         for case in CASES:
             for named_country_question in case.named_country_questions:
                 named_query = query_parser.parse(named_country_question).query
@@ -149,9 +146,9 @@ async def main() -> None:
                         "Could not normalize named-country live smoke question: "
                         f"{named_country_question}"
                     )
-                named_result = await service.execute(named_query)
-                event_provider = service.event_provider
-                situation_provider = service.situation_report_provider
+                named_result = await service.workflow.execute(named_query)
+                event_provider = service.dependencies.event_provider
+                situation_provider = service.dependencies.situation_provider
                 if isinstance(event_provider, CompositeDisasterEventProvider):
                     _print_provider_status(
                         "named_event",
@@ -178,7 +175,7 @@ async def main() -> None:
             _print_report("worldwide", case.worldwide_question, worldwide_result)
 
         snapshot = await ActiveIncidentsService(
-            service.provider_registry,
+            service.dependencies.provider_registry,
             country_catalog=country_catalog,
         ).execute()
         print(f"active_incidents_retrieved_at={snapshot.retrieved_at.isoformat()}")
@@ -191,7 +188,7 @@ async def main() -> None:
         for warning in snapshot.warnings:
             print(f"active_incidents_warning={warning}")
     finally:
-        await service.aclose()
+        await service.lifecycle.shutdown()
 
 
 if __name__ == "__main__":

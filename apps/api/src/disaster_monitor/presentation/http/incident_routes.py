@@ -1,5 +1,7 @@
 """FastAPI routes for the MVP."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Annotated, cast
 
@@ -23,9 +25,6 @@ from disaster_monitor.application.incidents.manage_incident_watches import (
 from disaster_monitor.application.incidents.snapshot_cache import (
     IncidentCursorExpiredError,
 )
-from disaster_monitor.application.ports.operator_identity import (
-    TrustedOperatorIdentityPolicy,
-)
 from disaster_monitor.domain.disaster import (
     Disaster,
     WatchScopeKind,
@@ -34,13 +33,20 @@ from disaster_monitor.presentation.http.active_incident_serialization import (
     active_incident_response,
 )
 from disaster_monitor.presentation.http.common_response_serialization import (
-    _source_response,
+    project_response,
+)
+from disaster_monitor.presentation.http.error_handlers import (
+    input_errors,
+    lookup_errors,
 )
 from disaster_monitor.presentation.http.event_schemas import (
     RetainedReportingPageResponse,
 )
+from disaster_monitor.presentation.http.incident_response_serialization import (
+    retained_reporting_response,
+)
 from disaster_monitor.presentation.http.operator_identity import (
-    get_trusted_operator_identity_policy,
+    OperatorPolicy,
     trusted_operator_id,
 )
 from disaster_monitor.presentation.http.response_serialization import (
@@ -86,13 +92,20 @@ def get_record_operator_action(request: Request) -> RecordOperatorAction:
     )
 
 
+ActiveIncidentsDep = Annotated[
+    ActiveIncidentsService, Depends(get_active_incidents_service)
+]
+
+
+IncidentWatchesDep = Annotated[ManageIncidentWatches, Depends(get_incident_watches)]
+
+
 @router.get(
     "/incidents",
-    response_model=ActiveIncidentsSnapshotResponse,
     tags=["incidents"],
 )
 async def active_incidents(
-    service: Annotated[ActiveIncidentsService, Depends(get_active_incidents_service)],
+    service: ActiveIncidentsDep,
     time_window_days: Annotated[int, Query(ge=1, le=30)] = 7,
     limit_per_disaster: Annotated[int, Query(ge=1, le=20)] = 10,
     acquisition_limit_per_disaster: Annotated[int, Query(ge=1, le=500)] = 500,
@@ -129,8 +142,9 @@ async def active_incidents(
     except (ValueError, KeyError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
-    return ActiveIncidentsSnapshotResponse(
-        retrieved_at=snapshot.retrieved_at,
+    return project_response(
+        ActiveIncidentsSnapshotResponse,
+        snapshot,
         incidents=[
             active_incident_response(incident) for incident in snapshot.incidents
         ],
@@ -138,208 +152,121 @@ async def active_incidents(
             active_incident_response(incident) for incident in snapshot.observations
         ],
         coverage=[
-            DisasterIncidentCoverageResponse(
-                disaster=item.disaster,
-                state=item.state.value,
-                incident_count=item.incident_count,
-                providers=list(item.providers),
-                detail=item.detail,
-                scan_complete=item.scan_complete,
-                records_seen=item.records_seen,
-                truncated=item.truncated,
-            )
+            DisasterIncidentCoverageResponse.model_validate(item, from_attributes=True)
             for item in snapshot.coverage
         ],
-        warnings=list(snapshot.warnings),
-        snapshot_version=snapshot.snapshot_version,
-        next_cursor=snapshot.next_cursor,
-        has_more=snapshot.has_more,
-        total_incident_count=snapshot.total_incident_count,
-        historical_limitations=list(snapshot.historical_limitations),
-        refresh_state=snapshot.refresh_state,
-        is_stale=snapshot.is_stale,
         correlations=[
-            CompoundHazardCorrelationResponse(
-                correlation_id=item.correlation_id,
-                rule_id=item.rule_id,
-                relationship=item.relationship.value,
-                first_event_id=item.first_event_id,
-                first_physical_event_id=item.first_physical_event_id,
-                first_disaster=item.first_disaster,
-                second_event_id=item.second_event_id,
-                second_physical_event_id=item.second_physical_event_id,
-                second_disaster=item.second_disaster,
-                distance_km=item.distance_km,
-                time_delta_seconds=item.time_delta_seconds,
-                source_ids=list(item.source_ids),
-                summary=item.summary,
-                limitation=item.limitation,
-            )
+            CompoundHazardCorrelationResponse.model_validate(item, from_attributes=True)
             for item in snapshot.correlations
         ],
     )
 
 
-@router.get(
-    "/incidents/{identifier}", response_model=ActiveIncidentResponse, tags=["incidents"]
-)
+@router.get("/incidents/{identifier}", tags=["incidents"])
 async def lookup_incident(
     identifier: str,
-    service: Annotated[ActiveIncidentsService, Depends(get_active_incidents_service)],
+    service: ActiveIncidentsDep,
 ) -> ActiveIncidentResponse:
-    try:
+    with lookup_errors(invalid_status=409):
         return active_incident_response(await service.lookup(identifier))
-    except LookupError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @router.get(
     "/incidents/{identifier}/reporting/{capture_id}",
-    response_model=RetainedReportingPageResponse,
     tags=["incidents"],
 )
 async def retained_reporting(
     identifier: str,
     capture_id: str,
-    service: Annotated[ActiveIncidentsService, Depends(get_active_incidents_service)],
+    service: ActiveIncidentsDep,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> RetainedReportingPageResponse:
-    try:
+    with lookup_errors(invalid_status=409):
         incident = await service.lookup(identifier)
-    except LookupError as error:
-        raise HTTPException(404, str(error)) from error
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from error
-    try:
+    with lookup_errors():
         page = await service.reporting_text(incident, capture_id, offset=offset)
-    except LookupError as error:
-        raise HTTPException(404, str(error)) from error
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
-    return RetainedReportingPageResponse(
-        capture_id=page.capture_id,
-        source=_source_response(page.article.source),
-        bylines=list(page.article.bylines),
-        origin=page.article.origin,
-        original_url=page.article.original_url,
-        text=page.text,
-        offset=page.offset,
-        total_characters=page.total_characters,
-        next_offset=page.next_offset,
-        unavailable_reason=page.unavailable_reason,
-    )
+    return retained_reporting_response(page)
 
 
-@router.post(
-    "/incident-watches",
-    response_model=IncidentWatchResponse,
-    status_code=status.HTTP_201_CREATED,
-    tags=["incident-watches"],
-)
+@contextmanager
+def _existing_watch() -> Iterator[None]:
+    try:
+        yield
+    except IncidentWatchNotFoundError:
+        raise HTTPException(
+            status_code=404, detail="Incident watch not found."
+        ) from None
+
+
+watches = APIRouter(prefix="/incident-watches", tags=["incident-watches"])
+
+
+@watches.post("", status_code=status.HTTP_201_CREATED)
 async def create_incident_watch(
     body: IncidentWatchCreateRequest,
-    use_case: Annotated[ManageIncidentWatches, Depends(get_incident_watches)],
+    use_case: IncidentWatchesDep,
 ) -> IncidentWatchResponse:
     """Create one bounded local watch for a disaster and canonical scope."""
-    try:
+    with input_errors():
         watch = await use_case.create(
             disaster=body.disaster,
             scope_kind=WatchScopeKind(body.scope.kind),
             country=getattr(body.scope, "country", None),
             refresh_interval_seconds=body.refresh_interval_seconds,
         )
-    except (InvalidIncidentWatchScopeError, ValueError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
     return _incident_watch_response(watch)
 
 
-@router.get(
-    "/incident-watches",
-    response_model=list[IncidentWatchResponse],
-    tags=["incident-watches"],
-)
+@watches.get("")
 async def list_incident_watches(
-    use_case: Annotated[ManageIncidentWatches, Depends(get_incident_watches)],
+    use_case: IncidentWatchesDep,
 ) -> list[IncidentWatchResponse]:
     return [_incident_watch_response(item) for item in await use_case.list()]
 
 
-@router.post(
-    "/incident-watches/{watch_id}/enabled",
-    response_model=IncidentWatchResponse,
-    tags=["incident-watches"],
-)
+@watches.post("/{watch_id}/enabled")
 async def set_incident_watch_enabled(
     watch_id: str,
     body: IncidentWatchEnabledRequest,
-    use_case: Annotated[ManageIncidentWatches, Depends(get_incident_watches)],
+    use_case: IncidentWatchesDep,
 ) -> IncidentWatchResponse:
     try:
-        watch = await use_case.set_enabled(watch_id, enabled=body.enabled)
-    except IncidentWatchNotFoundError:
-        raise HTTPException(
-            status_code=404, detail="Incident watch not found."
-        ) from None
+        with _existing_watch():
+            watch = await use_case.set_enabled(watch_id, enabled=body.enabled)
     except InvalidIncidentWatchScopeError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return _incident_watch_response(watch)
 
 
-@router.delete(
-    "/incident-watches/{watch_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    tags=["incident-watches"],
-)
+@watches.delete("/{watch_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_incident_watch(
     watch_id: str,
-    use_case: Annotated[ManageIncidentWatches, Depends(get_incident_watches)],
+    use_case: IncidentWatchesDep,
 ) -> Response:
-    try:
+    with _existing_watch():
         await use_case.delete(watch_id)
-    except IncidentWatchNotFoundError:
-        raise HTTPException(
-            status_code=404, detail="Incident watch not found."
-        ) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get(
-    "/incident-watches/{watch_id}/timeline",
-    response_model=list[IncidentWatchChangeResponse],
-    tags=["incident-watches"],
-)
+@watches.get("/{watch_id}/timeline")
 async def incident_watch_timeline(
     watch_id: str,
-    use_case: Annotated[ManageIncidentWatches, Depends(get_incident_watches)],
+    use_case: IncidentWatchesDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[IncidentWatchChangeResponse]:
-    try:
+    with _existing_watch():
         values = await use_case.timeline(watch_id, limit=limit)
-    except IncidentWatchNotFoundError:
-        raise HTTPException(
-            status_code=404, detail="Incident watch not found."
-        ) from None
     return [_incident_watch_change_response(item) for item in values]
 
 
-@router.post(
-    "/incident-watches/{watch_id}/timeline/read",
-    response_model=IncidentWatchMarkReadResponse,
-    tags=["incident-watches"],
-)
+@watches.post("/{watch_id}/timeline/read")
 async def mark_incident_watch_timeline_read(
     watch_id: str,
     body: IncidentWatchMarkReadRequest,
-    use_case: Annotated[ManageIncidentWatches, Depends(get_incident_watches)],
+    use_case: IncidentWatchesDep,
 ) -> IncidentWatchMarkReadResponse:
-    try:
+    with _existing_watch():
         marked, watch = await use_case.mark_read(watch_id, tuple(body.change_ids))
-    except IncidentWatchNotFoundError:
-        raise HTTPException(
-            status_code=404, detail="Incident watch not found."
-        ) from None
     return IncidentWatchMarkReadResponse(
         watch_id=watch.watch_id,
         marked_read_count=marked,
@@ -347,9 +274,11 @@ async def mark_incident_watch_timeline_read(
     )
 
 
+router.include_router(watches)
+
+
 @router.get(
     "/operations/evidence-history",
-    response_model=list[EvidenceSnapshotResponse],
     tags=["operations"],
 )
 async def evidence_history(
@@ -358,44 +287,23 @@ async def evidence_history(
     limit: int = 100,
 ) -> list[EvidenceSnapshotResponse]:
     """Return bounded immutable snapshot metadata, newest first."""
-    try:
+    with input_errors():
         snapshots = await repository.execute(source_id=source_id, limit=limit)
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
     return [
-        EvidenceSnapshotResponse(
-            snapshot_id=item.snapshot_id,
-            source_id=item.source_id,
-            provider_revision=item.provider_revision,
-            retrieved_at=item.retrieved_at,
-            published_at=item.published_at,
-            observed_at=item.observed_at,
-            effective_at=item.effective_at,
-            content_type=item.content_type,
-            payload_sha256=item.payload_sha256,
-            payload_size_bytes=item.payload_size_bytes,
-            rights_id=item.rights_id,
-            content_available=item.content_available,
-            content_deleted_at=item.content_deleted_at,
-            content_deletion_reason=item.content_deletion_reason,
-        )
+        EvidenceSnapshotResponse.model_validate(item, from_attributes=True)
         for item in snapshots
     ]
 
 
 @router.post(
     "/operations/operator-actions",
-    response_model=OperatorActionResponse,
     status_code=status.HTTP_201_CREATED,
     tags=["operations"],
 )
 async def operator_action(
     body: OperatorActionRequest,
     request: Request,
-    policy: Annotated[
-        TrustedOperatorIdentityPolicy,
-        Depends(get_trusted_operator_identity_policy),
-    ],
+    policy: OperatorPolicy,
     use_case: Annotated[RecordOperatorAction, Depends(get_record_operator_action)],
 ) -> OperatorActionResponse:
     """Record an attributable bounded review from a trusted identity boundary."""
@@ -414,11 +322,8 @@ async def operator_action(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The reviewed evidence state does not exist.",
         ) from None
-    return OperatorActionResponse(
-        action_id=result.action.action_id,
-        operator_id=result.action.operator_id,
-        state_version=result.action.state_version,
-        decision=result.action.decision,
-        reviewed_at=result.action.reviewed_at,
+    return project_response(
+        OperatorActionResponse,
+        result.action,
         created=result.created,
     )

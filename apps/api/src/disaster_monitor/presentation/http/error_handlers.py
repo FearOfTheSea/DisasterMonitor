@@ -1,18 +1,42 @@
 """Stable HTTP translations for application errors."""
 
-from fastapi import FastAPI, Request
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from disaster_monitor.application.ports.monitoring import (
     ScheduledMonitoringUnavailableError,
 )
 from disaster_monitor.domain.errors import (
+    ConversationChangedError,
     ConversationNotFoundError,
     InvalidQuestionError,
     ModelResponseError,
     ModelRuntimeError,
     MultimodalInputError,
 )
+
+
+@contextmanager
+def lookup_errors(*, invalid_status: int = 422) -> Iterator[None]:
+    """Map only lookup failures whose messages are part of the public API."""
+    try:
+        yield
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(invalid_status, str(error)) from error
+
+
+@contextmanager
+def input_errors() -> Iterator[None]:
+    """Expose an application input error only within the scoped operation."""
+    try:
+        yield
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 def register_error_handlers(app: FastAPI) -> None:
@@ -37,6 +61,20 @@ def register_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=404,
             content={"detail": "The requested conversation does not exist."},
+        )
+
+    @app.exception_handler(ConversationChangedError)
+    async def handle_conversation_changed(
+        _request: Request, _error: ConversationChangedError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": (
+                    "The conversation changed while the assistant was responding. "
+                    "Try your question again."
+                )
+            },
         )
 
     @app.exception_handler(ModelRuntimeError)

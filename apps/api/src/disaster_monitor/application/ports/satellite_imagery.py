@@ -9,6 +9,14 @@ SatelliteAccessMode = Literal["direct_gibs", "api"]
 SatelliteRightsAccessModel = Literal["public", "free_account", "self_hosted", "paid"]
 
 
+class SatelliteImageryError(Exception):
+    """Base class for presentation-safe imagery failures."""
+
+
+class SatelliteImageryInputError(SatelliteImageryError):
+    """A request escaped the configured product or tile bounds."""
+
+
 @dataclass(frozen=True, slots=True)
 class SatelliteProductAvailability:
     source_id: str

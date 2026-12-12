@@ -60,3 +60,40 @@ async def test_claim_waits_for_this_journals_admitted_write_without_losing_work(
         await holder
         if pending is not None:
             await asyncio.gather(pending, return_exceptions=True)
+
+
+async def test_repeated_cancellation_drains_a_dispatched_page_commit(tmp_path):
+    writing = Event()
+    release = Event()
+
+    class HeldJournal(SQLiteCollectionJournal):
+        def _commit_page(self, work, page, now):
+            writing.set()
+            assert release.wait(5)
+            return super()._commit_page(work, page, now)
+
+    journal = HeldJournal(tmp_path / "journal.sqlite")
+    run = DiscoveryRun("controlled", ReportingInterval.at_start(1, NOW))
+    partition = CollectionPartition("controlled", "flood", run.interval.start, NOW)
+    await journal.attach(run, (partition,), now=NOW, budget=1)
+    work = await journal.claim("search", "worker", now=NOW, provider="controlled")
+    assert work is not None
+    committing = asyncio.create_task(
+        journal.commit_page(work, CollectionPage(), now=NOW)
+    )
+    try:
+        assert await asyncio.to_thread(writing.wait, 2)
+        for _ in range(2):
+            committing.cancel()
+            await asyncio.sleep(0)
+            assert not committing.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await committing
+        await journal.finish_pass(now=NOW)
+        snapshot = await journal.snapshot(run.scan_id, now=NOW)
+        assert snapshot.progress.pages_acquired == 1
+        assert snapshot.progress.searches_pending == 0
+    finally:
+        release.set()
+        await asyncio.gather(committing, return_exceptions=True)

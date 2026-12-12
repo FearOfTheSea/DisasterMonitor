@@ -1,25 +1,38 @@
-"""Ports for durable evidence snapshots, jobs, history, and attribution."""
+"""Read provider activity and retain attributable acquisition attempts."""
 
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from disaster_monitor.domain.operations import (
+    IngestJobStatus,
     ProviderAttempt,
-    ProviderFreshness,
+    SourceSnapshotRecord,
 )
 
 
-class ProviderStatusReader(Protocol):
-    async def provider_attempts(
-        self, *, source_id: str, limit: int = 100
-    ) -> tuple[ProviderAttempt, ...]: ...
+@dataclass(frozen=True, slots=True)
+class ProviderJobStatus:
+    occurred_at: datetime
+    status: IngestJobStatus
+    last_error_code: str | None
 
-    async def freshness(
-        self,
-        *,
-        now: datetime,
-        expectations: dict[str, timedelta],
-    ) -> tuple[ProviderFreshness, ...]: ...
+
+@dataclass(frozen=True, slots=True)
+class ProviderActivity:
+    """Latest snapshot and bounded activity records, ordered newest first."""
+
+    snapshot: SourceSnapshotRecord | None
+    attempts: tuple[ProviderAttempt, ...]
+    jobs: tuple[ProviderJobStatus, ...]
+
+
+class ProviderStatusReader(Protocol):
+    async def read_provider_activity(
+        self, source_ids: tuple[str, ...], *, history_limit: int
+    ) -> dict[str, ProviderActivity]:
+        """Read bounded activity for each requested source from one store snapshot."""
+        ...
 
 
 class ProviderAttemptWriter(Protocol):

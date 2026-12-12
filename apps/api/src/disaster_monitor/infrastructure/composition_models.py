@@ -1,9 +1,14 @@
-"""Manual composition root for the local API."""
+"""Typed inputs and resources for API composition."""
 
-from dataclasses import dataclass
+from __future__ import annotations
+
+from dataclasses import dataclass, field
 
 from disaster_monitor.application.agent.diagnostics import AgentDiagnostics
-from disaster_monitor.application.agent.tooling import DisasterToolDependencies
+from disaster_monitor.application.agent.tooling import (
+    DisasterToolDependencies,
+    build_disaster_tool_registry,
+)
 from disaster_monitor.application.earthquake_context import EarthquakeContextService
 from disaster_monitor.application.evidence.operational_evidence import (
     OperationalEvidenceRecorder,
@@ -21,9 +26,6 @@ from disaster_monitor.application.incidents.active_incidents import (
     ActiveIncidentsService,
 )
 from disaster_monitor.application.incidents.discovery_scan import DiscoveryScanService
-from disaster_monitor.application.investigation.current_disaster_report import (
-    CurrentDisasterReportService,
-)
 from disaster_monitor.application.investigation.disaster_query_parser import (
     DisasterQueryParser,
 )
@@ -54,8 +56,8 @@ from disaster_monitor.application.ports.provider_budget import ProviderBudgetLed
 from disaster_monitor.application.ports.specialist_model import SpecialistModel
 from disaster_monitor.application.ports.visual_analysis import VisualAnalyzer
 from disaster_monitor.application.satellite_imagery import SatelliteImageryService
-from disaster_monitor.application.source_catalog import SourceCatalogService
-from disaster_monitor.application.weather_alerts import WeatherAlertsService
+from disaster_monitor.application.sources.catalog_projection import SourceCatalogService
+from disaster_monitor.application.warnings.service import WeatherAlertsService
 from disaster_monitor.infrastructure.app_dependencies import AppLifecycle
 
 
@@ -81,7 +83,7 @@ class AppDependencyOverrides:
 
     model: LanguageModel | None = None
     discovery_scans: DiscoveryScanService | None = None
-    current_disaster_report: CurrentDisasterReportService | None = None
+    investigation: InvestigationResources | None = None
     disaster_query_parser: DisasterQueryParser | None = None
     agent_model: AgentModel | None = None
     visual_analyzer: VisualAnalyzer | None = None
@@ -111,5 +113,14 @@ class AppDependencyOverrides:
 @dataclass(frozen=True, slots=True)
 class InvestigationResources:
     dependencies: DisasterToolDependencies
-    workflow: DisasterInvestigationWorkflow
-    lifecycle: AppLifecycle
+    lifecycle: AppLifecycle = field(default_factory=AppLifecycle)
+    workflow: DisasterInvestigationWorkflow = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "workflow",
+            DisasterInvestigationWorkflow(
+                build_disaster_tool_registry(self.dependencies)
+            ),
+        )
