@@ -29,14 +29,16 @@ def partition(provider, **changes):
 
 
 def record(**changes):
-    return dict(
-        ID=1,
-        date="2026-10-22T12:31:00.000Z",
-        lang="en",
-        title="Seven people drowned after floods hit a mine",
-        url="https://regional.example/flood",
-        img="https://images.example/unattributed.jpg",
-        **changes,
+    return (
+        dict(
+            ID=1,
+            date="2026-10-22T12:31:00.000Z",
+            lang="en",
+            title="Seven people drowned after floods hit a mine",
+            url="https://regional.example/flood",
+            img="https://images.example/unattributed.jpg",
+        )
+        | changes
     )
 
 
@@ -44,37 +46,30 @@ def payload(rows):
     return "\n".join(json.dumps(row) for row in rows).encode()
 
 
-async def test_archive_keeps_native_headline_and_index_clock_as_lead_only():
-    requests = []
-    data = payload(
-        [
-            record(),
-            {
-                **record(),
-                "ID": 2,
-                "title": "Football team wins cup",
-                "url": "https://sport.example/result",
-            },
-        ]
-    )
-
-    def respond(request):
-        requests.append(request)
-        return httpx.Response(200, content=gzip.compress(data))
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+async def fetch(body, **options):
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+    ) as client:
         provider = GdeltArchiveCollectionProvider(
-            client=client, minimum_interval=0, clock=lambda: NOW
+            client=client, minimum_interval=0, clock=lambda: NOW, **options
         )
-        page = await provider.fetch_page(partition(provider))
-    assert requests[0].url.path.endswith("/20261022123100.toc.json.gz")
+        return await provider.fetch_page(partition(provider))
+
+
+@pytest.mark.parametrize("compress", [False, True])
+async def test_archive_keeps_native_headline_and_index_clock_as_lead_only(compress):
+    sport = record(
+        ID=2, title="Football team wins cup", url="https://sport.example/result"
+    )
+    body = payload([record(), sport])
+    page = await fetch(gzip.compress(body) if compress else body)
     (lead,) = page.leads
     assert lead.published_at is None and lead.updated_at is None
     assert lead.indexed_at == START + timedelta(minutes=1)
     assert lead.search_title == lead.title
     assert lead.canonical_url == "https://regional.example/flood"
     assert lead.publisher == "regional.example"
-    assert "20261022123100" in lead.external_id
+    assert lead.external_id.endswith("/20261022123100.toc.json.gz#1")
     assert not page.articles and not page.supplemental
     assert page.next_cursor and page.saturated
     assert any("publication" in notice for notice in page.notices)
@@ -155,37 +150,14 @@ async def test_cursor_freezes_index_cutoff_across_later_resume():
     ],
 )
 async def test_invalid_or_future_cursor_is_rejected_before_request(cursor):
-    requests = []
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(
-            lambda request: requests.append(request) or httpx.Response(404)
+            lambda _: pytest.fail("unexpected archive request")
         )
     ) as client:
-        provider = GdeltArchiveCollectionProvider(
-            client=client, minimum_interval=0, clock=lambda: NOW
-        )
+        provider = GdeltArchiveCollectionProvider(client=client, clock=lambda: NOW)
         with pytest.raises(CollectionProviderError, match="continuation"):
             await provider.fetch_page(partition(provider, cursor=cursor))
-    assert not requests
-
-
-@pytest.mark.parametrize(
-    "status,outcome",
-    [(429, "rate_limited"), (403, "access_refused"), (503, "transport_failed")],
-)
-async def test_archive_failures_are_not_treated_as_empty_minutes(status, outcome):
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(status, headers={"Retry-After": "60"})
-        )
-    ) as client:
-        provider = GdeltArchiveCollectionProvider(
-            client=client, minimum_interval=0, clock=lambda: NOW
-        )
-        with pytest.raises(CollectionProviderError) as error:
-            await provider.fetch_page(partition(provider))
-    assert error.value.outcome == outcome
-    assert error.value.retry_after_seconds == 60
 
 
 @pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
@@ -193,83 +165,57 @@ async def test_unicode_inside_a_title_does_not_split_an_archive_record(separator
     title = f"Deadly flood in Riverton{separator}response reviewed"
     rows = [
         record(),
-        {**record(), "ID": 2, "title": title, "url": "https://another.example/flood"},
+        record(ID=2, title=title, url="https://another.example/flood"),
     ]
     body = "\r\n".join(json.dumps(row, ensure_ascii=False) for row in rows).encode()
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body))
-    ) as client:
-        provider = GdeltArchiveCollectionProvider(
-            client=client, minimum_interval=0, clock=lambda: NOW
-        )
-        page = await provider.fetch_page(partition(provider))
+    page = await fetch(body)
     assert tuple(lead.title for lead in page.leads) == (record()["title"], title)
     assert page.next_cursor
     assert not page.articles
 
 
-@pytest.mark.parametrize("body", [b"{broken", b"[]", b"\xff", gzip.compress(b"broken")])
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"{broken",
+        b"[]",
+        b"\xff",
+        gzip.compress(b"broken"),
+        gzip.compress(b"test")[:10] + b"\x07",
+        b"[" * 20000 + b"]" * 20000,
+    ],
+    ids=[
+        "malformed-json",
+        "array",
+        "invalid-utf8",
+        "gzip-malformed-json",
+        "invalid-deflate",
+        "excessive-nesting",
+    ],
+)
 async def test_malformed_archive_is_not_acknowledged(body):
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda _, body=body: httpx.Response(200, content=body)
-        )
-    ) as client:
-        provider = GdeltArchiveCollectionProvider(
-            client=client, minimum_interval=0, clock=lambda: NOW
-        )
-        with pytest.raises(CollectionProviderError, match="archive"):
-            await provider.fetch_page(partition(provider))
+    with pytest.raises(CollectionProviderError, match="archive"):
+        await fetch(body)
 
 
-async def test_gzip_and_plain_ndjson_are_supported_but_expansion_is_bounded():
-    for compressed in (False, True):
-        body = payload([record()])
-        body = gzip.compress(body) if compressed else body
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(
-                lambda _, body=body: httpx.Response(200, content=body)
-            )
-        ) as client:
-            provider = GdeltArchiveCollectionProvider(
-                client=client, minimum_interval=0, clock=lambda: NOW
-            )
-            assert len((await provider.fetch_page(partition(provider))).leads) == 1
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(200, content=gzip.compress(b"x" * 10001))
-        )
-    ) as client:
-        provider = GdeltArchiveCollectionProvider(
-            client=client,
-            minimum_interval=0,
-            clock=lambda: NOW,
-            maximum_decoded_bytes=10000,
-        )
-        with pytest.raises(CollectionProviderError, match="byte"):
-            await provider.fetch_page(partition(provider))
+async def test_gzip_expansion_is_bounded():
+    with pytest.raises(CollectionProviderError, match="byte"):
+        await fetch(gzip.compress(b"x" * 10001), maximum_decoded_bytes=10000)
 
 
 async def test_unsafe_links_wrong_index_clock_and_duplicates_do_not_supply_leads():
     rows = [
         record(),
-        {**record(), "ID": 2},
-        {**record(), "ID": 3, "url": "http://regional.example/flood"},
-        {**record(), "ID": 4, "url": "https://127.0.0.1/private"},
-        {**record(), "ID": 5, "date": "2026-10-22T12:32:00Z"},
-        {**record(), "ID": 6, "url": "https://other.example/a", "title": ""},
+        record(ID=2),
+        record(ID=3, url="http://regional.example/flood"),
+        record(ID=4, url="https://127.0.0.1/private"),
+        record(ID=5, date="2026-10-22T12:32:00Z"),
+        record(ID=7, date="0001-01-01T00:00:00+01:00"),
+        record(ID=6, url="https://other.example/a", title=""),
     ]
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(200, content=payload(rows))
-        )
-    ) as client:
-        provider = GdeltArchiveCollectionProvider(
-            client=client, minimum_interval=0, clock=lambda: NOW
-        )
-        page = await provider.fetch_page(partition(provider))
+    page = await fetch(payload(rows))
     assert len(page.leads) == 1
-    assert any("4 invalid" in notice for notice in page.notices)
+    assert any("5 invalid" in notice for notice in page.notices)
 
 
 async def test_durable_archive_cursor_and_lead_survive_restart(tmp_path):
@@ -322,9 +268,7 @@ async def test_normal_scan_uses_publisher_publication_instead_of_archive_clock(
     def respond(request):
         name = request.url.path.rsplit("/", 1)[1].split(".")[0]
         stamp = datetime.strptime(name, "%Y%m%d%H%M%S").replace(tzinfo=UTC)
-        return httpx.Response(
-            200, content=payload([{**record(), "date": stamp.isoformat()}])
-        )
+        return httpx.Response(200, content=payload([record(date=stamp.isoformat())]))
 
     class Reader:
         async def retrieve(self, lead):

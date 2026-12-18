@@ -119,7 +119,10 @@ async def test_transient_query_timeout_retries_once_then_collects_other_categori
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         feed = ReliefWebDiscoveryFeed(
-            app_name="configured-test", client=client, minimum_request_interval=0
+            app_name="configured-test",
+            client=client,
+            minimum_request_interval=0,
+            timeout_seconds=0.5,
         )
         batches = [
             batch
@@ -282,3 +285,34 @@ async def test_reliefweb_missing_access_is_explicit_and_does_not_request(app_nam
         ]
     assert sum(batch.failed_operations for batch in batches) == 1
     assert "appname" in batches[0].issues[0]
+
+
+async def test_same_url_does_not_reuse_another_scans_index_metadata():
+    class Reader:
+        async def read(self, url):
+            return "<article><p>Publisher text without a headline</p></article>"
+
+    def respond(request):
+        start = request.url.params["startdatetime"]
+        row = {
+            "url": "https://daily.example/a",
+            "title": "Report " + start,
+            "seendate": start,
+        }
+        return httpx.Response(200, json={"articles": [row]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        feed = GdeltDiscoveryFeed(
+            client=client,
+            reader=Reader(),
+            maximum_queries=1,
+            minimum_request_interval=0,
+        )
+        for days in (1, 7):
+            interval = ReportingInterval.at_start(days, NOW)
+            batches = [b async for b in feed.discover(interval=interval)]
+            article = batches[0].articles[0]
+            assert article.indexed_at == interval.start
+            assert article.source.title == "Report " + interval.start.strftime(
+                "%Y%m%d%H%M%S"
+            )

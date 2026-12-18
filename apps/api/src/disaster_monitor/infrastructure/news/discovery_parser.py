@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urlsplit
 
 from disaster_monitor.domain.discovery import DiscoveryArticle
 from disaster_monitor.domain.events import (
@@ -17,25 +16,17 @@ from disaster_monitor.domain.events import (
     EventGeometryKind,
 )
 from disaster_monitor.domain.evidence_types import SourceReference
-from disaster_monitor.infrastructure.news.article_metadata import (
-    article_bylines,
-    primary_news,
-)
-from disaster_monitor.infrastructure.news.article_publication import (
-    scoped_article_publication,
-    visible_article_publication,
-)
-from disaster_monitor.infrastructure.news.flight_article_metadata import (
-    FlightArticleMetadata,
-)
-from disaster_monitor.infrastructure.news.headline_narrative import (
+
+from .article_metadata import article_bylines, primary_news
+from .article_publication import scoped_article_publication, visible_article_publication
+from .flight_article_metadata import FlightArticleMetadata
+from .headline_narrative import (
     headline_owned_paragraphs,
     is_article_decoration,
     is_photograph_caption,
 )
-from disaster_monitor.infrastructure.news.publisher_document_links import (
-    publisher_document_leads,
-)
+from .public_documents import original_article_url
+from .publisher_document_links import publisher_document_leads
 
 
 @dataclass
@@ -618,8 +609,13 @@ def _date(value: Any) -> datetime | None:
         value = f"{day}T{clock}{offset}"
     try:
         result = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return result if result.tzinfo is not None else None
-    except ValueError:
+        if result.tzinfo is None:
+            return None
+        result.astimezone(
+            UTC
+        )  # Check representability without losing the source offset.
+        return result
+    except (ValueError, OverflowError):
         return None
 
 
@@ -633,6 +629,12 @@ def _publication_date(value: Any) -> tuple[datetime | None, bool]:
         except ValueError:
             return None, False
     return _date(value), False
+
+
+def _coordinate(value: Any) -> float:
+    if isinstance(value, bool) or (isinstance(value, str) and "_" in value):
+        raise ValueError("Invalid geographic coordinate")
+    return float(value)
 
 
 def parse_discovery_article(
@@ -694,7 +696,9 @@ def parse_discovery_article(
             geometry = EventGeometry(
                 kind=EventGeometryKind.POINT,
                 coordinates=(
-                    EventCoordinate(float(geo["latitude"]), float(geo["longitude"])),
+                    EventCoordinate(
+                        _coordinate(geo["latitude"]), _coordinate(geo["longitude"])
+                    ),
                 ),
                 source=SourceReference(
                     source_id="open-news",
@@ -706,17 +710,11 @@ def parse_discovery_article(
                     retrieved_at=retrieved_at,
                 ),
             )
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             pass
     origin = news.get("isBasedOn")
     if isinstance(origin, dict):
         origin = origin.get("@id") or origin.get("url")
-    if (
-        not isinstance(origin, str)
-        or not origin.startswith("https://")
-        or urlsplit(origin).path in ("", "/")
-    ):
-        origin = None
     publication, day_publication = None, False
     for candidate in (
         parser.meta.get("article:published_time"),
@@ -749,14 +747,18 @@ def parse_discovery_article(
         or _date(news.get("dateModified")),
         retrieved_at=retrieved_at,
     )
+    body = news.get("articleBody")
+    fallback = (
+        body
+        if isinstance(body, str) and body.strip()
+        else parser.meta.get("og:description", "")
+    )
     return DiscoveryArticle(
         source=source,
         text="\n".join(
             " ".join(line.split()) for line in " ".join(narrative).splitlines()
         )[:20_000]
-        or str(news.get("articleBody") or parser.meta.get("og:description") or "")[
-            :20_000
-        ],
+        or fallback[:20_000],
         indexed_at=indexed_at,
         event_time=_date(event.get("startDate")),
         location=location.get("name")
@@ -764,7 +766,7 @@ def parse_discovery_article(
         else None,
         geometry=geometry,
         event_key=event.get("@id") if isinstance(event.get("@id"), str) else None,
-        origin=origin if isinstance(origin, str) and origin else None,
+        origin=original_article_url(origin),
         bylines=article_bylines(news, parser.byline_metadata),
         photograph_captions=tuple(
             " ".join(parts).strip() for parts in parser.caption_parts if any(parts)

@@ -1,10 +1,9 @@
-import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
+from provider_fixtures import client_for, load_fixture
 
 from disaster_monitor.application.disaster import (
     DisasterQuery,
@@ -31,29 +30,6 @@ NOW = datetime(2026, 8, 18, 12, tzinfo=UTC)
 CATALOG = StaticCountryCatalog()
 JAPAN = CATALOG.get_by_alpha3("JPN")
 assert JAPAN is not None
-FIXTURE_PATH = Path(__file__).parents[1] / "fixtures" / "emsc_earthquakes.json"
-
-
-def emsc_payload() -> dict[str, object]:
-    return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
-
-
-def client_for(
-    payload: object,
-    requests: list[httpx.Request],
-    *,
-    status: int = 200,
-) -> httpx.AsyncClient:
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(
-            status,
-            headers={"content-type": "application/json"},
-            content=json.dumps(payload).encode(),
-            request=request,
-        )
-
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
 def country_query() -> DisasterQuery:
@@ -75,7 +51,7 @@ async def test_emsc_translates_scientific_event_with_snapshot_provenance() -> No
         snapshots.append(payload)
         return SimpleNamespace(snapshot_id="snapshot:emsc-fixture")
 
-    client = client_for(emsc_payload(), requests)
+    client = client_for(load_fixture("emsc_earthquakes.json"), requests)
     adapter = EmscEarthquakeAdapter(
         geography=CATALOG,
         client=client,
@@ -117,7 +93,7 @@ async def test_emsc_translates_scientific_event_with_snapshot_provenance() -> No
 @pytest.mark.asyncio
 async def test_emsc_country_query_is_bounded_and_country_validated() -> None:
     requests: list[httpx.Request] = []
-    payload = emsc_payload()
+    payload = load_fixture("emsc_earthquakes.json")
     client = client_for(payload, requests)
     adapter = EmscEarthquakeAdapter(geography=CATALOG, client=client)
 
@@ -154,7 +130,7 @@ async def test_emsc_country_query_is_bounded_and_country_validated() -> None:
 @pytest.mark.asyncio
 async def test_emsc_worldwide_query_preserves_scope_and_selection_intent() -> None:
     requests: list[httpx.Request] = []
-    client = client_for(emsc_payload(), requests)
+    client = client_for(load_fixture("emsc_earthquakes.json"), requests)
     adapter = EmscEarthquakeAdapter(geography=CATALOG, client=client)
 
     result = await adapter.find_worldwide_events(
@@ -184,7 +160,7 @@ async def test_emsc_worldwide_query_preserves_scope_and_selection_intent() -> No
 
 @pytest.mark.asyncio
 async def test_emsc_skips_malformed_sibling_and_rejects_invalid_schema() -> None:
-    payload = emsc_payload()
+    payload = load_fixture("emsc_earthquakes.json")
     payload["features"].append({})  # type: ignore[union-attr]
     client = client_for(payload, [])
     result = await EmscEarthquakeAdapter(
@@ -219,3 +195,21 @@ async def test_emsc_empty_no_content_response_is_a_no_match() -> None:
     assert result.issues[0].reason_code == "empty_result"
     assert len(requests) == 1
     await client.aclose()
+
+
+async def test_emsc_worldwide_ignores_coordinates_outside_wgs84():
+    payload = load_fixture("emsc_earthquakes.json")
+    features = payload["features"]
+    features.append(
+        {
+            **features[0],
+            "id": "invalid",
+            "geometry": {"type": "Point", "coordinates": [181, 0]},
+        }
+    )
+    async with client_for(payload, []) as client:
+        result = await EmscEarthquakeAdapter(
+            geography=CATALOG, client=client
+        ).find_worldwide_events(WorldwideDisasterQuery(Disaster.EARTHQUAKE), now=NOW)
+    assert [event.event_id for event in result.records] == ["emsc:20260818_0000100"]
+    assert result.issues[0].reason_code == "invalid_record"

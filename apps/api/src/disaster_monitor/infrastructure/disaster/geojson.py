@@ -4,9 +4,9 @@ from collections.abc import Callable, Mapping
 
 from disaster_monitor.application.disaster import ProviderIssue
 from disaster_monitor.application.ports.provider_failures import ProviderFailureReason
-from disaster_monitor.infrastructure.disaster.errors import (
-    DisasterProviderResponseError,
-)
+
+from .errors import DisasterProviderResponseError
+from .feed_fields import require_mapping, require_number, trimmed_text
 
 
 def feature_list(
@@ -35,6 +35,31 @@ def feature_collection(
             reason_code=reason,
         )
     return feature_list(payload, list_label or label, reason)
+
+
+def point_feature(
+    feature: Mapping[str, object],
+) -> tuple[Mapping[str, object], list[object]]:
+    if trimmed_text(feature.get("type")) != "Feature":
+        raise ValueError("feature type is invalid")
+    geometry = require_mapping(feature.get("geometry"), "geometry")
+    if trimmed_text(geometry.get("type")) != "Point":
+        raise ValueError("geometry is not a point")
+    coordinates = geometry.get("coordinates")
+    if not isinstance(coordinates, list):
+        raise ValueError("coordinates are invalid")
+    return require_mapping(feature.get("properties"), "properties"), coordinates
+
+
+def position(value: object, label: str) -> tuple[float, float]:
+    """Validate GeoJSON longitude/latitude and return domain latitude/longitude."""
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        raise ValueError(f"{label} is incomplete")
+    longitude = require_number(value[0], "longitude")
+    latitude = require_number(value[1], "latitude")
+    if not -180 <= longitude <= 180 or not -90 <= latitude <= 90:
+        raise ValueError(f"{label} is outside WGS84")
+    return latitude, longitude
 
 
 def parse_features[T](

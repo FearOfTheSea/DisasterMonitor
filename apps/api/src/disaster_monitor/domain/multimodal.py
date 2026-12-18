@@ -3,7 +3,8 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from math import isfinite
+
+from disaster_monitor.domain.geodesy import validate_wgs84
 
 
 class AssetModality(StrEnum):
@@ -106,12 +107,7 @@ class GeoPoint:
     latitude: float
 
     def __post_init__(self) -> None:
-        if not isfinite(self.longitude) or not isfinite(self.latitude):
-            raise ValueError("Coordinates must be finite.")
-        if not -180 <= self.longitude <= 180:
-            raise ValueError("Longitude must be between -180 and 180.")
-        if not -90 <= self.latitude <= 90:
-            raise ValueError("Latitude must be between -90 and 90.")
+        validate_wgs84(latitude=self.latitude, longitude=self.longitude)
 
 
 @dataclass(frozen=True, slots=True)

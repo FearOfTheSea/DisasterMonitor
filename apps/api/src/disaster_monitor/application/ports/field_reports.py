@@ -10,6 +10,10 @@ from disaster_monitor.domain.field_reports import (
 )
 
 
+class FieldReportConflictError(RuntimeError):
+    """A report identity or review revision was already committed."""
+
+
 class FieldReportStore(Protocol):
     async def add_report(self, report: UnverifiedFieldReport) -> bool: ...
 

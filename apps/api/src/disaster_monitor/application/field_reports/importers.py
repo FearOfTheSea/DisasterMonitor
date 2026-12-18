@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import csv
 import io
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, fields, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from hashlib import sha256
+from itertools import islice
 from typing import Any
 
 from disaster_monitor.domain.field_reports import (
@@ -34,17 +35,11 @@ class ExternalFieldMapping:
     external_verification: str | None = None
 
     def __post_init__(self) -> None:
-        required = (
-            self.external_id,
-            self.report_type,
-            self.text,
-            self.captured_at,
-            self.source_created_at,
-            self.latitude,
-            self.longitude,
-        )
-        if any(not value.strip() for value in required):
+        names = [name for _, name in self.pairs()]
+        if any(not name.strip() for name in names):
             raise ValueError("Field imports require an explicit complete mapping.")
+        if names.count(self.longitude) != 1 or names.count(self.latitude) != 1:
+            raise ValueError("Field import coordinate columns must be distinct.")
 
     def pairs(self) -> tuple[tuple[str, str], ...]:
         return tuple(
@@ -62,12 +57,15 @@ class FieldReportImportResult:
     rejected_rows: tuple[str, ...]
 
 
+_MAXIMUM_ROWS = 1000
+
+
 class FieldReportImportService:
     def __init__(
         self,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-        maximum_rows: int = 1_000,
+        maximum_rows: int = _MAXIMUM_ROWS,
     ) -> None:
         self._clock = clock
         self._maximum_rows = maximum_rows
@@ -81,12 +79,19 @@ class FieldReportImportService:
         reviewed_by: str,
         media_by_external_id: Mapping[str, tuple[FieldMediaLineage, ...]] | None = None,
     ) -> FieldReportImportResult:
-        reader = csv.DictReader(io.StringIO(content))
-        rows = list(reader)
-        if len(rows) > self._maximum_rows:
-            raise ValueError("Field-report import exceeds the row limit.")
+        reader = csv.DictReader(
+            io.StringIO(content.removeprefix("\ufeff"), newline=""), strict=True
+        )
+        try:
+            headers = reader.fieldnames
+            if not headers or len(headers) != len(set(headers)):
+                raise ValueError("Field-report CSV requires unique column headers.")
+            rows = list(islice(reader, self._maximum_rows + 1))
+        except csv.Error as error:
+            raise ValueError("Malformed field-report CSV.") from error
         return self._import_rows(
             rows,
+            parse=_csv_row,
             source_system=source_system,
             mapping=mapping,
             reviewed_by=reviewed_by,
@@ -107,25 +112,9 @@ class FieldReportImportService:
             features, list
         ):
             raise ValueError("Field-report GeoJSON must be a FeatureCollection.")
-        if len(features) > self._maximum_rows:
-            raise ValueError("Field-report import exceeds the row limit.")
-        rows: list[dict[str, object]] = []
-        for feature in features:
-            if not isinstance(feature, dict) or not isinstance(
-                feature.get("properties"), dict
-            ):
-                rows.append({})
-                continue
-            row = dict(feature["properties"])
-            geometry = feature.get("geometry")
-            if isinstance(geometry, dict) and geometry.get("type") == "Point":
-                coordinates = geometry.get("coordinates")
-                if isinstance(coordinates, list) and len(coordinates) >= 2:
-                    row[mapping.longitude] = coordinates[0]
-                    row[mapping.latitude] = coordinates[1]
-            rows.append(row)
         return self._import_rows(
-            rows,
+            features,
+            parse=_geojson_row,
             source_system=source_system,
             mapping=mapping,
             reviewed_by=reviewed_by,
@@ -134,13 +123,16 @@ class FieldReportImportService:
 
     def _import_rows(
         self,
-        rows: list[dict[str, object]],
+        rows: Sequence[object],
         *,
+        parse: Callable[[object, ExternalFieldMapping], _Row],
         source_system: str,
         mapping: ExternalFieldMapping,
         reviewed_by: str,
         media_by_external_id: Mapping[str, tuple[FieldMediaLineage, ...]],
     ) -> FieldReportImportResult:
+        if len(rows) > self._maximum_rows:
+            raise ValueError("Field-report import exceeds the row limit.")
         if source_system.casefold() not in {"kobotoolbox", "odk", "ushahidi"}:
             raise ValueError("Unsupported field-report import source.")
         if not reviewed_by.strip():
@@ -150,10 +142,12 @@ class FieldReportImportService:
             f"{source_system}|{imported_at.isoformat()}|{len(rows)}".encode()
         ).hexdigest()[:24]
         import_id = f"field-import:{digest}"
+        field_mapping = mapping.pairs()
         reports: list[UnverifiedFieldReport] = []
         rejected: list[str] = []
-        for index, row in enumerate(rows, start=1):
+        for index, raw in enumerate(rows, start=1):
             try:
+                row, tags = parse(raw, mapping)
                 external_id = _required(row, mapping.external_id)
                 captured_at = _timestamp(_required(row, mapping.captured_at))
                 source_created_at = _timestamp(
@@ -169,34 +163,35 @@ class FieldReportImportService:
                 identity = sha256(
                     f"{source_system}|{external_id}".encode()
                 ).hexdigest()[:24]
-                reports.append(
-                    UnverifiedFieldReport(
-                        report_id=f"field-report:{identity}",
-                        report_type=_required(row, mapping.report_type),
-                        text=_required(row, mapping.text),
-                        captured_at=captured_at,
-                        source_created_at=source_created_at,
-                        received_at=imported_at,
-                        submitter_channel=f"import:{source_system.casefold()}",
-                        geometry=FieldReportGeometry(
-                            FieldReportGeometryKind.POINT,
-                            (FieldCoordinate(longitude, latitude),),
-                        ),
-                        location_precision=LocationPrecision.APPROXIMATE,
-                        location_uncertainty_m=1_000,
-                        media=media_by_external_id.get(external_id, ()),
-                        import_provenance=FieldImportProvenance(
-                            import_id=import_id,
-                            source_system=source_system,
-                            source_record_id=external_id,
-                            imported_at=imported_at,
-                            reviewed_by=reviewed_by.strip(),
-                            field_mapping=mapping.pairs(),
-                            external_verification=verification,
-                        ),
-                        review_state=FieldReportReviewState.PENDING_REVIEW,
-                    )
+                report = UnverifiedFieldReport(
+                    report_id=f"field-report:{identity}",
+                    report_type=_required(row, mapping.report_type),
+                    text=_required(row, mapping.text),
+                    captured_at=captured_at,
+                    source_created_at=source_created_at,
+                    received_at=imported_at,
+                    submitter_channel=f"import:{source_system.casefold()}",
+                    geometry=FieldReportGeometry(
+                        FieldReportGeometryKind.POINT,
+                        (FieldCoordinate(longitude, latitude),),
+                    ),
+                    location_precision=LocationPrecision.APPROXIMATE,
+                    location_uncertainty_m=1_000,
+                    tags=tags,
+                    media=media_by_external_id.get(external_id, ()),
+                    import_provenance=FieldImportProvenance(
+                        import_id=import_id,
+                        source_system=source_system,
+                        source_record_id=external_id,
+                        imported_at=imported_at,
+                        reviewed_by=reviewed_by.strip(),
+                        field_mapping=field_mapping,
+                        external_verification=verification,
+                    ),
+                    review_state=FieldReportReviewState.PENDING_REVIEW,
                 )
+                report.validate_capture_time()
+                reports.append(report)
             except (TypeError, ValueError) as error:
                 rejected.append(f"row {index}: {error}")
         return FieldReportImportResult(
@@ -216,43 +211,9 @@ class UshahidiMapper:
         raw_results = document.get("results")
         if not isinstance(raw_results, list):
             raise ValueError("Ushahidi import requires a results list.")
-        rows: list[dict[str, object]] = []
-        categories_by_id: dict[str, tuple[str, ...]] = {}
-        for raw in raw_results:
-            if not isinstance(raw, dict):
-                rows.append({})
-                continue
-            external_id = str(raw.get("id") or "")
-            categories = tuple(
-                str(item).strip()
-                for item in raw.get("categories", [])
-                if str(item).strip()
-            )
-            geometry = raw.get("geometry")
-            coordinates = (
-                geometry.get("coordinates") if isinstance(geometry, dict) else None
-            )
-            row = {
-                "id": external_id,
-                "kind": categories[0] if categories else "ushahidi_report",
-                "text": " — ".join(
-                    item
-                    for item in (
-                        str(raw.get("title") or "").strip(),
-                        str(raw.get("content") or "").strip(),
-                    )
-                    if item
-                ),
-                "captured": raw.get("created"),
-                "created": raw.get("created"),
-                "longitude": coordinates[0] if isinstance(coordinates, list) else None,
-                "latitude": coordinates[1] if isinstance(coordinates, list) else None,
-                "verification": raw.get("status"),
-            }
-            rows.append(row)
-            categories_by_id[external_id] = categories
-        result = FieldReportImportService(clock=self._clock)._import_rows(
-            rows,
+        return FieldReportImportService(clock=self._clock)._import_rows(
+            raw_results,
+            parse=_ushahidi_row,
             source_system="ushahidi",
             mapping=ExternalFieldMapping(
                 external_id="id",
@@ -266,20 +227,6 @@ class UshahidiMapper:
             ),
             reviewed_by=reviewed_by,
             media_by_external_id={},
-        )
-        enriched = tuple(
-            replace(
-                report,
-                tags=categories_by_id.get(
-                    report.import_provenance.source_record_id, ()
-                ),
-            )
-            if report.import_provenance is not None
-            else report
-            for report in result.reports
-        )
-        return FieldReportImportResult(
-            result.import_id, result.source_system, enriched, result.rejected_rows
         )
 
     def export_posts(
@@ -307,9 +254,66 @@ class UshahidiMapper:
         }
 
 
+_Row = tuple[Mapping[str, object], tuple[str, ...]]
+
+
+def _csv_row(raw: object, _: ExternalFieldMapping) -> _Row:
+    if not isinstance(raw, dict) or None in raw:
+        raise ValueError("unexpected CSV columns")
+    return raw, ()
+
+
+def _geojson_row(raw: object, mapping: ExternalFieldMapping) -> _Row:
+    if (
+        not isinstance(raw, dict)
+        or raw.get("type") != "Feature"
+        or not isinstance(raw.get("properties"), dict)
+    ):
+        raise ValueError("expected a GeoJSON Feature with properties")
+    point = _point(raw.get("geometry"))
+    return {
+        **raw["properties"],
+        mapping.longitude: point.longitude,
+        mapping.latitude: point.latitude,
+    }, ()
+
+
+def _ushahidi_row(raw: object, _: ExternalFieldMapping) -> _Row:
+    if not isinstance(raw, dict):
+        raise ValueError("expected an Ushahidi post")
+    categories = raw.get("categories", [])
+    if not isinstance(categories, list) or not all(
+        isinstance(item, str) for item in categories
+    ):
+        raise ValueError("expected a list of category names")
+    tags = tuple(item.strip() for item in categories if item.strip())
+    point = _point(raw.get("geometry"))
+    text = " — ".join(
+        part for field in ("title", "content") if (part := _optional(raw, field))
+    )
+    return {
+        "id": raw.get("id"),
+        "kind": tags[0] if tags else "ushahidi_report",
+        "text": text,
+        "captured": raw.get("created"),
+        "created": raw.get("created"),
+        "longitude": point.longitude,
+        "latitude": point.latitude,
+        "verification": raw.get("status"),
+    }, tags
+
+
+def _point(geometry: object) -> FieldCoordinate:
+    if not isinstance(geometry, dict) or geometry.get("type") != "Point":
+        raise ValueError("Field imports require a point geometry.")
+    return FieldCoordinate.from_geojson(geometry.get("coordinates"))
+
+
 def _required(row: Mapping[str, object], field: str) -> str:
     value = row.get(field)
-    result = str(value).strip() if value is not None else ""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError(f"missing or invalid mapped field {field}")
+    result = str(value).strip()
     if not result:
         raise ValueError(f"missing mapped field {field}")
     return result
@@ -317,8 +321,11 @@ def _required(row: Mapping[str, object], field: str) -> str:
 
 def _optional(row: Mapping[str, object], field: str) -> str | None:
     value = row.get(field)
-    result = str(value).strip() if value is not None else ""
-    return result or None
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"invalid mapped field {field}")
+    return value.strip() or None
 
 
 def _timestamp(value: str) -> datetime:

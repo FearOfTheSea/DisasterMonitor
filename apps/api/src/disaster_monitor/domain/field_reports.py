@@ -5,9 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
+from itertools import pairwise
 from math import isfinite
 
 from disaster_monitor.domain.disaster_types import _is_aware
+from disaster_monitor.domain.geodesy import geojson_pair, validate_wgs84
 
 
 class FieldReportGeometryKind(StrEnum):
@@ -42,10 +44,11 @@ class FieldCoordinate:
     latitude: float
 
     def __post_init__(self) -> None:
-        if not isfinite(self.longitude) or not isfinite(self.latitude):
-            raise ValueError("Field-report coordinates must be finite.")
-        if not -180 <= self.longitude <= 180 or not -90 <= self.latitude <= 90:
-            raise ValueError("Field-report coordinates are outside WGS84 bounds.")
+        validate_wgs84(latitude=self.latitude, longitude=self.longitude)
+
+    @classmethod
+    def from_geojson(cls, value: object) -> FieldCoordinate:
+        return cls(*geojson_pair(value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,16 +64,45 @@ class FieldReportGeometry:
         ):
             raise ValueError("Polygon field reports require a closed exterior ring.")
 
+    @classmethod
+    def from_geojson(cls, kind: str, coordinates: list[object]) -> FieldReportGeometry:
+        if kind == "Point":
+            return cls(
+                FieldReportGeometryKind.POINT,
+                (FieldCoordinate.from_geojson(coordinates),),
+            )
+        if (
+            kind != "Polygon"
+            or len(coordinates) != 1
+            or not isinstance(coordinates[0], list)
+        ):
+            raise ValueError("Polygon geometry requires exactly one exterior ring.")
+        ring = tuple(FieldCoordinate.from_geojson(value) for value in coordinates[0])
+        polygon = cls(FieldReportGeometryKind.POLYGON, ring)
+        vertices = polygon._vertices()
+        area = sum(x * v - u * y for (x, y), (u, v) in pairwise(vertices))
+        if not area:
+            raise ValueError("A field polygon must enclose a nonzero area.")
+        return polygon
+
+    def _vertices(self) -> list[tuple[float, float]]:
+        # Unwrap local polygons across the dateline before measuring their extent.
+        longitudes = [point.longitude for point in self.coordinates]
+        crosses = max(longitudes) - min(longitudes) > 180
+        return [
+            (point.longitude % 360 if crosses else point.longitude, point.latitude)
+            for point in self.coordinates
+        ]
+
     @property
     def centroid(self) -> FieldCoordinate:
-        points = (
-            self.coordinates[:-1]
-            if self.kind is FieldReportGeometryKind.POLYGON
-            else self.coordinates
-        )
+        if self.kind is FieldReportGeometryKind.POINT:
+            return self.coordinates[0]
+        points = self._vertices()[:-1]
+        longitude = sum(x for x, _ in points) / len(points)
         return FieldCoordinate(
-            longitude=sum(point.longitude for point in points) / len(points),
-            latitude=sum(point.latitude for point in points) / len(points),
+            longitude=longitude - 360 if longitude > 180 else longitude,
+            latitude=sum(y for _, y in points) / len(points),
         )
 
 
@@ -150,6 +182,11 @@ class UnverifiedFieldReport:
     tags: tuple[str, ...] = ()
     associated_event_id: str | None = None
     review_revision: int = 0
+
+    def validate_capture_time(self) -> None:
+        """Apply to newly received reports, leaving historic clock skew readable."""
+        if self.captured_at > self.received_at:
+            raise ValueError("Field-report capture time cannot follow receipt time.")
 
     def __post_init__(self) -> None:
         if not self.report_id.strip() or not self.report_type.strip():
@@ -271,6 +308,9 @@ class FieldReportDuplicateCandidate:
 def apply_field_report_review(
     report: UnverifiedFieldReport, review: FieldReportReview
 ) -> UnverifiedFieldReport:
+    for identifier in (review.event_id, review.authority_policy_id):
+        if identifier is not None and not identifier.strip():
+            raise ValueError("Review identifiers must not be blank.")
     if review.report_id != report.report_id:
         raise ValueError("Field-report review targets a different report.")
     if review.revision != report.review_revision + 1:

@@ -1,12 +1,12 @@
 import copy
 import json
 from datetime import UTC, datetime
-from pathlib import Path
 
 import httpx
 import pytest
+from provider_fixtures import client_for, five_day_query, load_fixture
 
-from disaster_monitor.application.disaster import DisasterQuery, WorldwideDisasterQuery
+from disaster_monitor.application.disaster import WorldwideDisasterQuery
 from disaster_monitor.domain.disaster import (
     Disaster,
     DisasterEvent,
@@ -24,36 +24,6 @@ from disaster_monitor.infrastructure.geography.static_country_catalog import (
 )
 
 NOW = datetime(2026, 8, 18, 12, tzinfo=UTC)
-FIXTURES = Path(__file__).parents[1] / "fixtures"
-
-
-def load_fixture(name: str) -> dict[str, object]:
-    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
-
-
-def query(disaster: Disaster, country_code: str = "JPN") -> DisasterQuery:
-    country = StaticCountryCatalog().get_by_alpha3(country_code)
-    assert country is not None
-    return DisasterQuery(disaster, country, "recent", ("latest",), time_window_days=5)
-
-
-def client_for(
-    payload: object,
-    requests: list[httpx.Request],
-    *,
-    status: int = 200,
-    content_type: str = "application/json",
-) -> httpx.AsyncClient:
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(
-            status,
-            headers={"content-type": content_type},
-            content=json.dumps(payload).encode(),
-            request=request,
-        )
-
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
 @pytest.mark.asyncio
@@ -62,7 +32,9 @@ async def test_coolr_translates_report_and_requests_exact_bounded_fields() -> No
     client = client_for(load_fixture("nasa_coolr_landslides.json"), requests)
     adapter = NasaCoolrLandslideAdapter(client=client, geography=StaticCountryCatalog())
 
-    result = await adapter.find_recent_events(query(Disaster.LANDSLIDE), now=NOW)
+    result = await adapter.find_recent_events(
+        five_day_query(Disaster.LANDSLIDE), now=NOW
+    )
 
     assert len(result.records) == 1
     event = result.records[0]
@@ -211,13 +183,17 @@ async def test_coolr_valid_sibling_survives_rejected_no_location_feature() -> No
     await client.aclose()
 
 
-@pytest.mark.asyncio
-async def test_coolr_malformed_sibling_insertion_does_not_change_valid_record() -> None:
+@pytest.mark.parametrize("field", [None, "latitude", "event_date"])
+async def test_coolr_malformed_sibling_insertion_does_not_change_valid_record(
+    field,
+) -> None:
     payload = load_fixture("nasa_coolr_landslides.json")
     features = payload["features"]
     assert isinstance(features, list)
     valid = copy.deepcopy(features[0])
-    malformed = {}
+    malformed = copy.deepcopy(valid) if field else {}
+    if field:
+        malformed["attributes"][field] = 10**400
     results = []
     for ordered_features in ([valid, malformed], [malformed, valid]):
         client = client_for({"features": copy.deepcopy(ordered_features)}, [])
@@ -302,7 +278,9 @@ async def test_coolr_rejects_conflicting_coordinates_and_polygon_mismatch() -> N
     client = client_for(payload, requests)
     adapter = NasaCoolrLandslideAdapter(client=client, geography=StaticCountryCatalog())
 
-    result = await adapter.find_recent_events(query(Disaster.LANDSLIDE), now=NOW)
+    result = await adapter.find_recent_events(
+        five_day_query(Disaster.LANDSLIDE), now=NOW
+    )
 
     assert result.records == ()
     assert any(issue.reason_code == "country_mismatch" for issue in result.issues)
@@ -346,7 +324,7 @@ async def test_coolr_uses_objectid_fallback_and_keeps_http_failure_typed() -> No
     failing_client = httpx.AsyncClient(transport=httpx.MockTransport(failing_handler))
     failing_adapter = NasaCoolrLandslideAdapter(client=failing_client)
     batch = await CompositeDisasterEventProvider((failing_adapter,)).find_recent_events(
-        query(Disaster.LANDSLIDE), now=NOW
+        five_day_query(Disaster.LANDSLIDE), now=NOW
     )
     assert batch.records == ()
     assert batch.issues[0].reason_code == "http_server_error"

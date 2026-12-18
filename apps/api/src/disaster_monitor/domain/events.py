@@ -7,7 +7,7 @@ from datetime import datetime
 from enum import StrEnum
 from math import isfinite
 
-from disaster_monitor.domain.disaster_types import (
+from .disaster_types import (
     Country,
     Disaster,
     EventGeographyStatus,
@@ -18,11 +18,8 @@ from disaster_monitor.domain.disaster_types import (
     _is_aware,
     validate_event_temporality,
 )
-from disaster_monitor.domain.evidence_types import (
-    EventAssignmentStatus,
-    SourceReference,
-)
-from disaster_monitor.domain.geodesy import great_circle_km
+from .evidence_types import EventAssignmentStatus, SourceReference
+from .geodesy import great_circle_km, validate_wgs84
 
 
 class MeasurementKind(StrEnum):
@@ -80,13 +77,7 @@ class EventCoordinate:
     longitude: float
 
     def __post_init__(self) -> None:
-        if (
-            not isfinite(self.latitude)
-            or not isfinite(self.longitude)
-            or not -90 <= self.latitude <= 90
-            or not -180 <= self.longitude <= 180
-        ):
-            raise ValueError("An event coordinate is outside the WGS84 extent.")
+        validate_wgs84(latitude=self.latitude, longitude=self.longitude)
 
 
 def geographic_distance_km(first: EventCoordinate, second: EventCoordinate) -> float:

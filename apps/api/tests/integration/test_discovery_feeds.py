@@ -85,7 +85,8 @@ async def test_article_boundary_rejects_redirects_non_html_and_oversize(kind):
             await reader.read("https://publisher.example/report")
 
 
-async def test_article_budget_attempts_every_category_and_marks_dropped_partitions():
+@pytest.mark.parametrize("budget", [0, 2, 7])
+async def test_article_budget_limits_reads_across_all_categories(budget):
     queries = []
 
     def respond(request):
@@ -117,7 +118,7 @@ async def test_article_budget_attempts_every_category_and_marks_dropped_partitio
             client=client,
             reader=Reader(),
             maximum_records=1,
-            maximum_articles=7,
+            maximum_articles=budget,
             minimum_request_interval=0,
         )
         batches = [
@@ -127,7 +128,8 @@ async def test_article_budget_attempts_every_category_and_marks_dropped_partitio
             )
         ]
     assert len(set(queries)) == 7
-    assert sum(len(batch.articles) for batch in batches) == 7
+    assert sum(len(batch.articles) for batch in batches) == budget
+    assert sum(a.article_attempts for b in batches for a in b.acquisition) == budget
     assert any(batch.truncated for batch in batches)
 
 
@@ -258,3 +260,39 @@ async def test_gdelt_partitions_caps_and_preserves_partial_batches():
         batches[0].articles[0].source.published_at != batches[0].articles[0].indexed_at
         or batches[0].articles[0].source.published_at is not None
     )
+
+
+async def test_excluded_lead_can_still_be_read_by_a_later_category():
+    first = {
+        "url": "https://daily.example/a",
+        "title": "Flood",
+        "seendate": "20261017T110000Z",
+    }
+    second = {**first, "url": "https://daily.example/b"}
+    responses = iter([[first, second, second], [second]])
+
+    class Reader:
+        async def read(self, url):
+            return "<article>Source text</article>"
+
+    def respond(request):
+        return httpx.Response(200, json={"articles": next(responses)})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        feed = GdeltDiscoveryFeed(
+            client=client,
+            reader=Reader(),
+            maximum_articles=7,
+            maximum_queries=2,
+            minimum_request_interval=0,
+        )
+        batches = [
+            b async for b in feed.discover(interval=ReportingInterval.at_start(1, NOW))
+        ]
+    assert [a.source.canonical_url for b in batches for a in b.articles] == [
+        first["url"],
+        second["url"],
+    ]
+    audit = batches[0].acquisition[0]
+    assert audit.duplicate_urls == audit.budget_excluded == 1
+    assert batches[1].acquisition[0].duplicate_urls == 0

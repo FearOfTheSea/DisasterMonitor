@@ -3,7 +3,6 @@
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from math import isfinite
 from urllib.parse import quote
 
 from disaster_monitor.application.disaster import (
@@ -24,20 +23,15 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     point_event_geometry,
 )
-from disaster_monitor.infrastructure.disaster.errors import (
-    DisasterProviderResponseError,
-)
-from disaster_monitor.infrastructure.disaster.geojson import (
-    feature_list,
-    projection_issue,
-)
-from disaster_monitor.infrastructure.disaster.http import captured_snapshot_id
-from disaster_monitor.infrastructure.disaster.nasa_event_catalog import (
+
+from .errors import DisasterProviderResponseError
+from .feed_fields import feed_identifier, require_mapping, require_number, trimmed_text
+from .geojson import feature_list, projection_issue
+from .http import captured_snapshot_id
+from .nasa_event_catalog import (
     NasaEventCatalog,
     catalog_time_window,
-    require_mapping,
     strict_iso_timestamp,
-    trimmed_text,
 )
 
 COOLR_QUERY_URL = (
@@ -76,26 +70,13 @@ _OUT_FIELDS = (
 
 
 def _strict_timestamp(value: object, label: str) -> datetime:
-    if isinstance(value, bool):
-        raise ValueError(f"{label} is invalid")
     if isinstance(value, (int, float)):
-        milliseconds = float(value)
-        if not isfinite(milliseconds):
-            raise ValueError(f"{label} is invalid")
+        milliseconds = require_number(value, label)
         try:
             return datetime.fromtimestamp(milliseconds / 1_000, tz=UTC)
         except (OverflowError, OSError, ValueError) as error:
             raise ValueError(f"{label} is invalid") from error
     return strict_iso_timestamp(value, label)
-
-
-def _coordinate(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} is invalid")
-    number = float(value)
-    if not isfinite(number):
-        raise ValueError(f"{label} is invalid")
-    return number
 
 
 def _point_from_fields(attributes: Mapping[str, object]) -> tuple[float, float] | None:
@@ -105,8 +86,8 @@ def _point_from_fields(attributes: Mapping[str, object]) -> tuple[float, float] 
         return None
     if latitude_value is None or longitude_value is None:
         raise ValueError("explicit latitude and longitude must be paired")
-    latitude = _coordinate(latitude_value, "latitude")
-    longitude = _coordinate(longitude_value, "longitude")
+    latitude = require_number(latitude_value, "latitude")
+    longitude = require_number(longitude_value, "longitude")
     if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
         raise ValueError("explicit coordinates are outside WGS84")
     return latitude, longitude
@@ -124,8 +105,8 @@ def _point_from_geometry(raw_geometry: object) -> tuple[float, float] | None:
             raise ValueError("feature geometry is not WGS84")
     if geometry.get("x") is None or geometry.get("y") is None:
         raise ValueError("feature point geometry is incomplete")
-    longitude = _coordinate(geometry.get("x"), "feature longitude")
-    latitude = _coordinate(geometry.get("y"), "feature latitude")
+    longitude = require_number(geometry.get("x"), "feature longitude")
+    latitude = require_number(geometry.get("y"), "feature latitude")
     if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
         raise ValueError("feature geometry is outside WGS84")
     return latitude, longitude
@@ -237,8 +218,8 @@ class NasaCoolrLandslideAdapter(NasaEventCatalog):
             if point is None:
                 raise ValueError("no source-backed point coordinate is available")
             latitude, longitude = point
-            event_identifier = _identifier(attributes.get("event_id"))
-            object_identifier = _identifier(attributes.get("objectid"))
+            event_identifier = feed_identifier(attributes.get("event_id"))
+            object_identifier = feed_identifier(attributes.get("objectid"))
             if not event_identifier and not object_identifier:
                 raise ValueError("event_id and objectid are missing")
             location = _location(attributes)
@@ -396,14 +377,6 @@ class NasaCoolrLandslideAdapter(NasaEventCatalog):
             scan_complete=scan_complete,
             records_seen=len(raw_features),
         )
-
-
-def _identifier(value: object) -> str:
-    if isinstance(value, bool):
-        return ""
-    if isinstance(value, int):
-        return str(value)
-    return trimmed_text(value)
 
 
 def _longitude_distance(first: float, second: float) -> float:

@@ -1,7 +1,6 @@
 """Provider protocols return one resumable page without publisher retrieval."""
 
 import asyncio
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -15,94 +14,86 @@ from disaster_monitor.infrastructure.news.collection_providers import (
     GdeltCollectionProvider,
     ReliefWebCollectionProvider,
 )
+from disaster_monitor.infrastructure.news.gdelt_archive import (
+    GdeltArchiveCollectionProvider,
+)
+from disaster_monitor.infrastructure.news.gdelt_gkg import GdeltGkgCollectionProvider
 
 NOW = datetime(2026, 10, 19, 12, tzinfo=UTC)
+ARTICLE = {
+    "title": "Flood in Riverton",
+    "seendate": "20261018T120000Z",
+    "url": "https://publisher.example/flood",
+}
 
 
-async def test_saturated_gdelt_page_saves_leads_and_split_children():
-    requests = []
-
+async def gdelt_page(response, *, window=timedelta(days=1), limit=100):
     def respond(request):
-        requests.append(request)
-        return httpx.Response(
-            200,
-            json={
-                "articles": [
-                    {
-                        "url": "https://publisher.example/flood",
-                        "title": "Flood in Riverton",
-                        "domain": "publisher.example",
-                        "seendate": "20261018T120000Z",
-                    }
-                ]
-            },
-        )
+        assert request.url.params["maxrecords"] == str(limit)
+        return response
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        provider = GdeltCollectionProvider(client=client, limit=1, minimum_interval=0)
-        part = CollectionPartition(
-            provider.source_id, "flood", NOW - timedelta(days=1), NOW
+        provider = GdeltCollectionProvider(
+            client=client, limit=limit, minimum_interval=0
         )
-        page = await provider.fetch_page(part)
-    assert len(requests) == 1
+        part = CollectionPartition(provider.source_id, "flood", NOW - window, NOW)
+        return await provider.fetch_page(part)
+
+
+@pytest.mark.parametrize("minutes", [5, 30, 1440])
+async def test_capped_page_keeps_leads_and_splits_only_at_thirty_minutes_or_more(
+    minutes,
+):
+    window = timedelta(minutes=minutes)
+    page = await gdelt_page(
+        httpx.Response(200, json={"articles": [ARTICLE]}), window=window, limit=1
+    )
     assert len(page.leads) == 1
     assert not page.articles
     assert page.leads[0].published_at is None
-    assert len(page.children) == 2
-    assert page.children[0].end == page.children[1].start
-    assert page.children[0].start == part.start
-    assert page.children[1].end == part.end
-    assert not page.saturated
+    assert page.saturated is (minutes < 30)
+    if page.saturated:
+        assert not page.children
+    else:
+        left, right = page.children
+        assert left.start == NOW - window
+        assert left.end == right.start == NOW - window / 2
+        assert right.end == NOW
 
 
-async def test_irreducible_saturation_is_distinct_from_empty_success():
-    def respond(request):
-        return httpx.Response(
-            200,
-            json={
-                "articles": [
-                    {
-                        "url": "https://publisher.example/a",
-                        "title": "Flood",
-                        "seendate": "20261018T120000Z",
-                    }
-                ]
-            },
+async def reliefweb_page(handler, *, cursor="", limit=20):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ReliefWebCollectionProvider(
+            app_name="approved-test", client=client, limit=limit
         )
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        provider = GdeltCollectionProvider(client=client, limit=1, minimum_interval=0)
         part = CollectionPartition(
-            provider.source_id, "flood", NOW - timedelta(minutes=5), NOW
+            provider.source_id, "Flood", NOW - timedelta(days=7), NOW, cursor=cursor
         )
-        assert (await provider.fetch_page(part)).saturated
+        return await provider.fetch_page(part)
 
 
 async def test_reliefweb_continuation_has_no_permanent_two_page_ceiling():
-    offsets = []
-
     def respond(request):
-        offsets.append(request.url.params["offset"])
+        assert request.url.params["offset"] == "40"
         return httpx.Response(200, json={"totalCount": 61, "data": []})
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        provider = ReliefWebCollectionProvider(
-            app_name="approved-test", client=client, minimum_interval=0
-        )
-        part = CollectionPartition(
-            provider.source_id, "Flood", NOW - timedelta(days=7), NOW
-        )
-        page = await provider.fetch_page(replace(part, cursor="40"))
-    assert offsets == ["40"]
-    assert page.next_cursor == "60"
+    assert (await reliefweb_page(respond, cursor="40")).next_cursor == "60"
 
 
+@pytest.mark.parametrize(
+    "provider_type",
+    [
+        GdeltCollectionProvider,
+        GdeltArchiveCollectionProvider,
+        GdeltGkgCollectionProvider,
+    ],
+)
 @pytest.mark.parametrize(
     "status,outcome",
     [(429, "rate_limited"), (403, "access_refused"), (503, "transport_failed")],
 )
 async def test_provider_outcomes_preserve_retry_after_and_do_not_retry_internally(
-    status, outcome
+    provider_type, status, outcome
 ):
     calls = []
 
@@ -111,9 +102,9 @@ async def test_provider_outcomes_preserve_retry_after_and_do_not_retry_internall
         return httpx.Response(status, headers={"Retry-After": "1800"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        provider = GdeltCollectionProvider(client=client, minimum_interval=0)
+        provider = provider_type(client=client, minimum_interval=0)
         part = CollectionPartition(
-            provider.source_id, "flood", NOW - timedelta(days=1), NOW
+            provider.source_id, provider.queries[0], NOW - timedelta(days=1), NOW
         )
         with pytest.raises(CollectionProviderError) as error:
             await provider.fetch_page(part)
@@ -215,3 +206,57 @@ async def test_provider_queue_wait_does_not_consume_the_network_timeout():
             *(http.get_json("https://provider.example/search", {}) for _ in range(3))
         )
         assert len(responses) == 3
+
+
+async def test_bad_gdelt_rows_do_not_discard_valid_leads():
+    rows = [
+        {**ARTICLE, "title": "  "},
+        {**ARTICLE, "url": "https://"},
+        {**ARTICLE, "seendate": "20261018T12000Z"},
+        {**ARTICLE, "url_mobile": " "},
+    ]
+    page = await gdelt_page(httpx.Response(200, json={"articles": rows}))
+    assert [lead.external_id for lead in page.leads] == [ARTICLE["url"]]
+    assert page.notices == ("GDELT excluded 3 invalid leads.",)
+
+
+@pytest.mark.parametrize("header", ["inf", "NaN", "1e300", "9" * 20])
+async def test_unusable_retry_delay_preserves_rate_limit_with_default_backoff(header):
+    with pytest.raises(CollectionProviderError) as caught:
+        await gdelt_page(httpx.Response(429, headers={"Retry-After": header}))
+    assert caught.value.outcome == "rate_limited"
+    assert caught.value.retry_after_seconds is None
+
+
+async def test_deeply_nested_metadata_is_an_invalid_response():
+    with pytest.raises(CollectionProviderError) as caught:
+        await gdelt_page(httpx.Response(200, content=b"[" * 20000 + b"]" * 20000))
+    assert caught.value.outcome == "invalid_response"
+
+
+async def test_invalid_content_encoding_is_not_a_transport_failure():
+    response = httpx.Response(
+        200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"broken")
+    )
+    with pytest.raises(CollectionProviderError) as caught:
+        await gdelt_page(response)
+    assert caught.value.outcome == "invalid_response"
+
+
+@pytest.mark.parametrize("cursor", ["-1", "2.5", "1_0", " 20", "abc"])
+async def test_reliefweb_invalid_offset_fails_before_the_request(cursor):
+    with pytest.raises(CollectionProviderError, match="continuation"):
+        await reliefweb_page(
+            lambda _: pytest.fail("invalid cursor sent"), cursor=cursor
+        )
+
+
+@pytest.mark.parametrize("total", [False, -1, "unknown", None])
+async def test_invalid_reliefweb_total_does_not_hide_the_next_page(total):
+    fields = {"title": "Flood report", "url": "https://reliefweb.int/node/1"}
+    rows = [{"fields": fields}, {"fields": {**fields, "title": " "}}]
+    response = httpx.Response(200, json={"data": rows, "totalCount": total})
+    page = await reliefweb_page(lambda _: response, limit=2)
+    assert page.next_cursor == "2"
+    assert len(page.articles) == 1
+    assert page.notices == ("ReliefWeb excluded 1 malformed reports.",)

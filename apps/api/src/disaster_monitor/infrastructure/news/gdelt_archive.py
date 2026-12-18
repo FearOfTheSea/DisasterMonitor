@@ -3,11 +3,9 @@
 import gzip
 import io
 import json
-from collections.abc import Callable
+import zlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
-
-import httpx
 
 from disaster_monitor.domain.collection import (
     CollectionProviderError,
@@ -46,26 +44,10 @@ class GdeltArchiveCollectionProvider(GdeltIndexProvider):
     )
     _invalid_notice = "GDELT archive excluded {} invalid metadata rows."
     _cursor_error = "GDELT archive continuation is invalid."
-    _decoded_limit_error = "Archive decoded byte bound must be between1000 and16000000."
+    _default_timeout = 15
+    _default_decoded_bytes = 8_000_000
     _decoded_limit = 16_000_000
     _download_limit = 2_000_000
-
-    def __init__(
-        self,
-        *,
-        client: httpx.AsyncClient | None = None,
-        timeout_seconds: float = 15,
-        minimum_interval: float = 1,
-        maximum_decoded_bytes: int = 8_000_000,
-        clock: Callable[[], datetime] | None = None,
-    ) -> None:
-        super().__init__(
-            client=client,
-            timeout_seconds=timeout_seconds,
-            minimum_interval=minimum_interval,
-            maximum_decoded_bytes=maximum_decoded_bytes,
-            clock=clock,
-        )
 
     def _floor(self, stamp: datetime) -> datetime:
         return stamp.replace(second=0, microsecond=0)
@@ -96,24 +78,30 @@ class GdeltArchiveCollectionProvider(GdeltIndexProvider):
                     "invalid_response", "GDELT archive exceeded the decoded byte limit."
                 )
             # Unicode separators can be literal characters inside JSON strings.
-            lines = [line.decode("utf8") for line in body.splitlines()]
-            if len(lines) > 50_000 or not any(line.strip() for line in lines):
-                raise ValueError("Archive has no bounded record list")
-            rows = [json.loads(line) for line in lines if line.strip()]
-            if any(not isinstance(row, dict) for row in rows):
-                raise ValueError("Archive rows must be objects")
-        except (ValueError, UnicodeError, OSError, EOFError) as error:
+            leads: dict[str, NewsFeedItem] = {}
+            invalid = 0
+            has_records = False
+            with io.TextIOWrapper(io.BytesIO(body), encoding="utf8") as lines:
+                for number, line in enumerate(lines, 1):
+                    if number > 50_000:
+                        raise ValueError("Archive row limit exceeded")
+                    if not line.strip():
+                        continue
+                    has_records = True
+                    row = json.loads(line)
+                    if not isinstance(row, dict):
+                        raise ValueError("Archive rows must be objects")
+                    lead = _lead(row, stamp, url)
+                    if lead is None:
+                        invalid += 1
+                    elif disasters_in_text(lead.title):
+                        leads.setdefault(lead.canonical_url, lead)
+            if not has_records:
+                raise ValueError("Empty archive")
+        except (ValueError, OSError, EOFError, zlib.error, RecursionError) as error:
             raise CollectionProviderError(
                 "invalid_response", "GDELT archive is malformed or invalid."
             ) from error
-        leads: dict[str, NewsFeedItem] = {}
-        invalid = 0
-        for row in rows:
-            lead = _lead(row, stamp, url)
-            if lead is None:
-                invalid += 1
-            elif disasters_in_text(lead.title):
-                leads.setdefault(lead.canonical_url, lead)
         return tuple(leads.values()), invalid
 
 
@@ -150,5 +138,5 @@ def _lead(
             discovery_hint=title.strip(),
             search_title=" ".join(title.split())[:300],
         )
-    except ValueError:
+    except (ValueError, OverflowError):
         return None

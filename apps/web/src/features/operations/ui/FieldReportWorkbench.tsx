@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   createFieldReport,
@@ -44,18 +44,30 @@ function toIsoDatetime(value: string) {
   return parsed.toISOString();
 }
 
+function parsePoint(parts: string[]): [number, number] {
+  const [longitude, latitude] = parts.map(Number);
+  if (
+    parts.length !== 2 ||
+    parts.some(
+      (part) => !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(part.trim()),
+    ) ||
+    Math.abs(longitude) > 180 ||
+    Math.abs(latitude) > 90
+  ) {
+    throw new Error(
+      'Enter a longitude from −180 to 180 and a latitude from −90 to 90.',
+    );
+  }
+  return [longitude, latitude];
+}
+
 function parsePolygon(value: string): number[][][] {
   const ring = value
     .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => line.split(',').map((part) => Number(part.trim())));
+    .filter((line) => line.trim())
+    .map((line) => parsePoint(line.split(',')));
   if (
     ring.length < 4 ||
-    ring.some(
-      (coordinate) =>
-        coordinate.length !== 2 || coordinate.some((value) => !Number.isFinite(value)),
-    ) ||
     ring[0][0] !== ring.at(-1)?.[0] ||
     ring[0][1] !== ring.at(-1)?.[1]
   ) {
@@ -107,7 +119,9 @@ export function FieldReportWorkbench({
     'exact' | 'approximate' | 'unknown'
   >('approximate');
   const [uncertainty, setUncertainty] = useState('100');
-  const [attachment, setAttachment] = useState<File | null>(null);
+  const attachment = useRef<HTMLInputElement>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, ReviewDraft>>({});
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -117,7 +131,12 @@ export function FieldReportWorkbench({
     reason: string | null;
   }>({ available: false, reason: 'checking' });
 
-  const refresh = useCallback(async (signal?: AbortSignal) => {
+  const queueRequest = useRef<AbortController | null>(null);
+  const refresh = useCallback(async () => {
+    queueRequest.current?.abort();
+    const controller = new AbortController();
+    queueRequest.current = controller;
+    const { signal } = controller;
     setLoading(true);
     try {
       const [nextReports, nextDuplicates, capability] = await Promise.all([
@@ -125,43 +144,37 @@ export function FieldReportWorkbench({
         fetchDuplicateCandidates(signal),
         fetchFieldReviewCapability(signal),
       ]);
+      if (signal.aborted) return;
       setReports(nextReports);
       setDuplicates(nextDuplicates);
       setReviewCapability(capability);
       setError(null);
     } catch (caught) {
+      if (signal.aborted) return;
       setReviewCapability({ available: false, reason: 'unavailable' });
-      if (!(caught instanceof DOMException && caught.name === 'AbortError')) {
-        setError(
-          caught instanceof Error ? caught.message : 'Field reports failed to load.',
-        );
-      }
+      setError(
+        caught instanceof Error ? caught.message : 'Field reports failed to load.',
+      );
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => void refresh(controller.signal), 0);
+    const timer = window.setTimeout(() => void refresh(), 0);
     return () => {
       window.clearTimeout(timer);
-      controller.abort();
+      queueRequest.current?.abort();
     };
   }, [refresh]);
 
   async function submitReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setStatus('Submitting…');
     setError(null);
     try {
-      const point = [Number(longitude), Number(latitude)];
-      if (
-        geometryMode === 'point' &&
-        (longitude.trim() === '' || latitude.trim() === '' || point.some(Number.isNaN))
-      ) {
-        throw new Error('Point reports require a longitude and latitude.');
-      }
       const body: NewFieldReportRequest = {
         report_type: reportType,
         text: text.trim(),
@@ -170,21 +183,23 @@ export function FieldReportWorkbench({
         submitter_channel: 'operator-form',
         geometry:
           geometryMode === 'point'
-            ? { type: 'Point', coordinates: point }
+            ? { type: 'Point', coordinates: parsePoint([longitude, latitude]) }
             : { type: 'Polygon', coordinates: parsePolygon(polygon) },
         location_precision: locationPrecision,
         location_uncertainty_m:
           locationPrecision === 'approximate' ? Number(uncertainty) : null,
-        attachments: await attachmentRequest(attachment),
+        attachments: await attachmentRequest(attachment.current?.files?.[0] ?? null),
       };
       await createFieldReport(body);
       setText('');
-      setAttachment(null);
+      if (attachment.current) attachment.current.value = '';
       setStatus('Report queued as unverified.');
       await refresh();
     } catch (caught) {
       setStatus(null);
       setError(caught instanceof Error ? caught.message : 'Report submission failed.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -196,6 +211,7 @@ export function FieldReportWorkbench({
   }
 
   async function submitFieldReview(reportId: string) {
+    if (reviewing || !reviewCapability.available) return;
     const draft = reviewDrafts[reportId] ?? EMPTY_REVIEW;
     const needsEvent = ['associate_to_event', 'admit_operator_observation'].includes(
       draft.decision,
@@ -206,6 +222,7 @@ export function FieldReportWorkbench({
     }
     try {
       setError(null);
+      setReviewing(true);
       setStatus('Recording review…');
       await reviewFieldReport(reportId, {
         decision: draft.decision,
@@ -216,6 +233,14 @@ export function FieldReportWorkbench({
             ? 'operator-observation-admission.v1'
             : null,
       });
+      setReports((current) =>
+        current.filter((report) => report.report_id !== reportId),
+      );
+      setReviewDrafts((current) => {
+        const next = { ...current };
+        delete next[reportId];
+        return next;
+      });
       setStatus('Field report review recorded.');
       await refresh();
     } catch (caught) {
@@ -223,9 +248,12 @@ export function FieldReportWorkbench({
       setError(
         caught instanceof Error ? caught.message : 'Review could not be recorded.',
       );
+    } finally {
+      setReviewing(false);
     }
   }
 
+  const reviewDisabled = !reviewCapability.available || reviewing;
   const duplicateReportIds = new Set(duplicates.flatMap((item) => item.report_ids));
 
   return (
@@ -263,6 +291,7 @@ export function FieldReportWorkbench({
             <span>Report text</span>
             <textarea
               aria-label="Field report text"
+              disabled={submitting}
               required
               maxLength={10_000}
               rows={3}
@@ -365,14 +394,15 @@ export function FieldReportWorkbench({
             <input
               accept="image/jpeg,image/png"
               type="file"
-              onChange={(event) => setAttachment(event.target.files?.[0] ?? null)}
+              disabled={submitting}
+              ref={attachment}
             />
           </label>
           <p className="field-report-boundary">
             Authority: unverified · source time, receipt time, channel, uncertainty,
             media lineage, and retention are preserved.
           </p>
-          <button type="submit" disabled={!text.trim()}>
+          <button type="submit" disabled={submitting || !text.trim()}>
             Submit unverified report
           </button>
         </form>
@@ -423,7 +453,7 @@ export function FieldReportWorkbench({
                   <select
                     aria-label={`Review decision for ${report.report_id}`}
                     value={draft.decision}
-                    disabled={!reviewCapability.available}
+                    disabled={reviewDisabled}
                     onChange={(event) =>
                       updateReview(report.report_id, {
                         decision: event.target.value as FieldReportReviewDecision,
@@ -446,14 +476,14 @@ export function FieldReportWorkbench({
                   rows={2}
                   placeholder="Required rationale"
                   value={draft.rationale}
-                  disabled={!reviewCapability.available}
+                  disabled={reviewDisabled}
                   onChange={(event) =>
                     updateReview(report.report_id, { rationale: event.target.value })
                   }
                 />
                 <button
                   type="button"
-                  disabled={!reviewCapability.available || !draft.rationale.trim()}
+                  disabled={reviewDisabled || !draft.rationale.trim()}
                   onClick={() => void submitFieldReview(report.report_id)}
                 >
                   Record field report review

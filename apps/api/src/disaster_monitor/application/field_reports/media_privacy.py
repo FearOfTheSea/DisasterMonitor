@@ -99,10 +99,16 @@ def _strip_jpeg_app1(content: bytes) -> tuple[bytes, bool]:
     output = bytearray(content[:2])
     position = 2
     removed = False
+    in_scan = False
     while position < len(content):
-        if content[position] != 0xFF:
-            output.extend(content[position:])
-            break
+        if in_scan:
+            marker_position = content.find(b"\xff", position)
+            if marker_position < 0:
+                break
+            output.extend(content[position:marker_position])
+            position = marker_position
+        elif content[position] != 0xFF:
+            raise ValueError("Field JPEG expected a segment marker.")
         marker_start = position
         while position < len(content) and content[position] == 0xFF:
             position += 1
@@ -110,13 +116,17 @@ def _strip_jpeg_app1(content: bytes) -> tuple[bytes, bool]:
             raise ValueError("Field JPEG marker is truncated.")
         marker = content[position]
         position += 1
-        if marker in {0xD8, 0xD9} or 0xD0 <= marker <= 0xD7:
+        if marker == 0xD9:
+            if position != len(content):
+                raise ValueError("Field JPEG has trailing bytes.")
             output.extend(content[marker_start:position])
-            if marker == 0xD9:
-                if position != len(content):
-                    raise ValueError("Field JPEG has trailing bytes.")
-                break
+            return bytes(output), removed
+        # Byte stuffing and restart markers are part of the compressed scan.
+        if in_scan and (marker == 0 or 0xD0 <= marker <= 0xD7):
+            output.extend(content[marker_start:position])
             continue
+        if marker in {0, 0xD8} or 0xD0 <= marker <= 0xD7:
+            raise ValueError("Field JPEG marker is misplaced.")
         if position + 2 > len(content):
             raise ValueError("Field JPEG segment length is truncated.")
         segment_length = int.from_bytes(content[position : position + 2], "big")
@@ -128,10 +138,8 @@ def _strip_jpeg_app1(content: bytes) -> tuple[bytes, bool]:
         else:
             output.extend(content[marker_start:segment_end])
         position = segment_end
-        if marker == 0xDA:
-            output.extend(content[position:])
-            break
-    return bytes(output), removed
+        in_scan = marker == 0xDA
+    raise ValueError("Field JPEG has no terminal marker.")
 
 
 def _strip_png_metadata(content: bytes) -> tuple[bytes, bool]:

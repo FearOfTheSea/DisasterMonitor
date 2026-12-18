@@ -156,6 +156,14 @@ async def test_malformed_or_unsafe_archive_is_an_explicit_failure(data):
         await fetch(data)
 
 
+async def test_corrupt_deflate_stream_is_a_provider_failure():
+    data = bytearray(zipped(row()))
+    # This ZIP header has 30 fixed bytes, a filename and no extra fields.
+    data[30 + len("20261022123000.gkg.csv")] = 0x07
+    with pytest.raises(CollectionProviderError, match="GKG"):
+        await fetch(bytes(data))
+
+
 async def test_decoded_archive_is_bounded_before_reading_member():
     with pytest.raises(CollectionProviderError, match="GKG"):
         await fetch(zipped(row(c26="x" * 2000)), maximum_decoded_bytes=1000)
@@ -221,23 +229,6 @@ async def test_one_malformed_metadata_row_does_not_discard_valid_publisher_leads
 async def test_archive_without_any_valid_utf8_schema_row_stays_a_failure():
     with pytest.raises(CollectionProviderError, match="GKG"):
         await fetch(zipped_bytes(b"\xffinvalid\n"))
-
-
-@pytest.mark.parametrize(
-    "status,outcome",
-    [(429, "rate_limited"), (403, "access_refused"), (503, "transport_failed")],
-)
-async def test_provider_failures_preserve_outcomes_and_retry_after(status, outcome):
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(status, headers={"Retry-After": "1200"})
-        )
-    ) as client:
-        provider = GdeltGkgCollectionProvider(client=client, clock=lambda: NOW)
-        with pytest.raises(CollectionProviderError) as caught:
-            await provider.fetch_page(partition(provider))
-    assert caught.value.outcome == outcome
-    assert caught.value.retry_after_seconds == 1200
 
 
 async def test_index_url_size_exceeds_transport_limit_explicitly():

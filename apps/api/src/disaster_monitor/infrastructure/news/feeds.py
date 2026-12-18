@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import httpx
@@ -12,7 +13,11 @@ from disaster_monitor.infrastructure.disaster.http_backoff import (
     check_cooldown,
     record_failure,
 )
+from disaster_monitor.infrastructure.http_adapter import HttpAdapter, read_bounded
 
+from .public_documents import public_document_host
+
+GDELT_ENDPOINT = "https://api.gdeltproject.org/api/v2/doc/doc"
 _DISASTER_QUERY = (
     "(earthquake OR flood OR wildfire OR landslide OR drought "
     "OR hurricane OR typhoon OR cyclone "
@@ -21,11 +26,11 @@ _DISASTER_QUERY = (
 )
 
 
-class GdeltDocNewsFeed:
+class GdeltDocNewsFeed(HttpAdapter):
     """Discover multilingual disaster reporting through GDELT DOC 2.0."""
 
     source_id = "gdelt-news"
-    endpoint = "https://api.gdeltproject.org/api/v2/doc/doc"
+    endpoint = GDELT_ENDPOINT
 
     def __init__(
         self,
@@ -35,45 +40,62 @@ class GdeltDocNewsFeed:
         maximum_response_bytes: int = 1_000_000,
         client: httpx.AsyncClient | None = None,
     ) -> None:
-        self._timeout_seconds = timeout_seconds
         self._maximum_records = maximum_records
         self._maximum_response_bytes = maximum_response_bytes
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
+        super().__init__(client, timeout_seconds)
 
     async def fetch_since(
         self, *, since: datetime, now: datetime
     ) -> tuple[NewsFeedItem, ...]:
         _validate_window(since, now)
-        parameters = {
-            "query": _DISASTER_QUERY,
-            "mode": "artlist",
-            "format": "json",
-            "maxrecords": str(self._maximum_records),
-            "sort": "datedesc",
-            "startdatetime": _gdelt_time(since),
-            "enddatetime": _gdelt_time(now),
-        }
-        payload = await _get_json(
-            self._client,
-            self.endpoint,
-            timeout_seconds=self._timeout_seconds,
-            maximum_response_bytes=self._maximum_response_bytes,
-            params=parameters,
-        )
-        articles = payload.get("articles", []) if isinstance(payload, dict) else []
-        return tuple(
-            item
-            for index, article in enumerate(articles)
-            if (item := _gdelt_item(article, index)) is not None
-        )
+        check_cooldown(self._client, self.endpoint)
+        params = gdelt_parameters(_DISASTER_QUERY, since, now, self._maximum_records)
+        async with self._client.stream("GET", self.endpoint, params=params) as response:
+            if response.status_code == 429 or response.status_code >= 500:
+                record_failure(
+                    self._client,
+                    response,
+                    ProviderFailure(
+                        "rate_limited"
+                        if response.status_code == 429
+                        else "http_server_error",
+                        retryable=True,
+                        http_status=response.status_code,
+                    ),
+                    final_attempt=True,
+                )
+            response.raise_for_status()
+            body = await read_bounded(response, self._maximum_response_bytes)
+        try:
+            _, items = gdelt_articles(json.loads(body))
+        except RecursionError as error:
+            raise ValueError("Invalid GDELT JSON.") from error
+        return items
 
 
-def _gdelt_item(value: object, index: int) -> NewsFeedItem | None:
+def gdelt_parameters(
+    query: str, start: datetime, end: datetime, limit: int
+) -> dict[str, str]:
+    return {
+        "query": query,
+        "mode": "artlist",
+        "format": "json",
+        "maxrecords": str(limit),
+        "sort": "datedesc",
+        "startdatetime": _gdelt_time(start),
+        "enddatetime": _gdelt_time(end),
+    }
+
+
+def gdelt_articles(payload: object) -> tuple[int, tuple[NewsFeedItem, ...]]:
+    """Keep the raw count for saturation and invalid-row accounting."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("articles"), list):
+        raise ValueError("GDELT returned no valid article list.")
+    rows = payload["articles"]
+    return len(rows), tuple(item for row in rows if (item := _gdelt_item(row)))
+
+
+def _gdelt_item(value: object) -> NewsFeedItem | None:
     if not isinstance(value, dict):
         return None
     url = value.get("url")
@@ -82,10 +104,13 @@ def _gdelt_item(value: object, index: int) -> NewsFeedItem | None:
     if (
         not isinstance(url, str)
         or not url.startswith("https://")
+        or public_document_host(url) is None
         or not isinstance(title, str)
+        or not title.strip()
         or seen is None
     ):
         return None
+    mobile = value.get("url_mobile")
     domain = value.get("domain")
     publisher = (
         domain
@@ -93,7 +118,7 @@ def _gdelt_item(value: object, index: int) -> NewsFeedItem | None:
         else "GDELT indexed publisher"
     )
     return NewsFeedItem(
-        external_id=str(value.get("url_mobile") or url or index),
+        external_id=mobile if isinstance(mobile, str) and mobile.strip() else url,
         publisher=publisher,
         title=title,
         canonical_url=url,
@@ -106,12 +131,13 @@ def _gdelt_item(value: object, index: int) -> NewsFeedItem | None:
 def _parse_gdelt_datetime(value: object) -> datetime | None:
     if not isinstance(value, str):
         return None
-    for pattern in ("%Y%m%dT%H%M%SZ", "%Y%m%d%H%M%S"):
-        try:
-            return datetime.strptime(value, pattern).replace(tzinfo=UTC)
-        except ValueError:
-            pass
-    return None
+    pattern = {16: "%Y%m%dT%H%M%SZ", 14: "%Y%m%d%H%M%S"}.get(len(value))
+    if pattern is None:
+        return None
+    try:
+        return datetime.strptime(value, pattern).replace(tzinfo=UTC)
+    except ValueError:
+        return None
 
 
 def _gdelt_time(value: datetime) -> str:
@@ -121,41 +147,3 @@ def _gdelt_time(value: datetime) -> str:
 def _validate_window(since: datetime, now: datetime) -> None:
     if since.tzinfo is None or now.tzinfo is None or since > now:
         raise ValueError("News feed windows require ordered timezone-aware times.")
-
-
-async def _get_json(
-    client: httpx.AsyncClient | None,
-    url: str,
-    *,
-    timeout_seconds: float,
-    maximum_response_bytes: int,
-    params: dict[str, str],
-) -> object:
-    if client is not None:
-        check_cooldown(client, url)
-        response = await client.get(url, params=params)
-        if response.status_code == 429 or response.status_code >= 500:
-            record_failure(
-                client,
-                response,
-                ProviderFailure(
-                    "rate_limited"
-                    if response.status_code == 429
-                    else "http_server_error",
-                    retryable=True,
-                    http_status=response.status_code,
-                ),
-                final_attempt=True,
-            )
-        response.raise_for_status()
-        return _bounded_json(response, maximum_response_bytes)
-    async with httpx.AsyncClient(timeout=timeout_seconds) as temporary_client:
-        response = await temporary_client.get(url, params=params)
-        response.raise_for_status()
-        return _bounded_json(response, maximum_response_bytes)
-
-
-def _bounded_json(response: httpx.Response, maximum_response_bytes: int) -> object:
-    if len(response.content) > maximum_response_bytes:
-        raise ValueError("News feed response exceeded the configured size limit.")
-    return response.json()

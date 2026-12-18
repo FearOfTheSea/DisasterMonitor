@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -14,6 +15,8 @@ from disaster_monitor.infrastructure.private_files import (
     restrict_private_path,
     verify_private_path,
 )
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 class FilesystemFieldMediaStore:
@@ -65,18 +68,15 @@ class FilesystemFieldMediaStore:
         target = self._path(media_id)
         if not target.is_file():
             return None
-        metadata = self._metadata(media_id)
-        if (
-            metadata is None
-            or datetime.fromisoformat(metadata["retention_expires_at"]) <= self._clock()
-        ):
+        media_type = self._retained_type(media_id)
+        if media_type is None:
             self.delete(media_id)
             return None
         content = target.read_bytes()
         expected = media_id.removeprefix("field-media:")
         if sha256(content).hexdigest() != expected:
             return None
-        return metadata["media_type"], content
+        return media_type, content
 
     def delete(self, media_id: str) -> None:
         target = self._path(media_id)
@@ -89,19 +89,14 @@ class FilesystemFieldMediaStore:
     def purge_expired(self) -> int:
         removed = 0
         for path in self._root.rglob("*.json"):
-            try:
-                metadata = json.loads(path.read_text(encoding="utf-8"))
-                expires_at = datetime.fromisoformat(metadata["retention_expires_at"])
-                media_id = metadata["media_id"]
-            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-                digest = path.stem
-                if len(digest) == 64 and all(
-                    character in "0123456789abcdef" for character in digest
-                ):
-                    self.delete(f"field-media:{digest}")
-                    removed += 1
+            # Derive the deletion target from the file, never from its contents.
+            if not _DIGEST.fullmatch(path.stem):
                 continue
-            if expires_at <= self._clock():
+            media_id = f"field-media:{path.stem}"
+            if (
+                path == self._metadata_path(media_id)
+                and self._retained_type(media_id) is None
+            ):
                 self.delete(media_id)
                 removed += 1
         for path in self._root.rglob("*.bin"):
@@ -121,42 +116,30 @@ class FilesystemFieldMediaStore:
 
     def _path(self, media_id: str) -> Path:
         digest = media_id.removeprefix("field-media:")
-        if len(digest) != 64 or any(
-            character not in "0123456789abcdef" for character in digest
-        ):
+        if not _DIGEST.fullmatch(digest):
             raise ValueError("Field-media identity is invalid.")
         return self._root / digest[:2] / f"{digest}.bin"
 
     def _metadata_path(self, media_id: str) -> Path:
         return self._path(media_id).with_suffix(".json")
 
-    def _metadata(self, media_id: str) -> dict[str, str] | None:
-        path = self._metadata_path(media_id)
-        if not path.is_file():
-            return None
+    def _retained_type(self, media_id: str) -> str | None:
         try:
-            metadata = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return None
-        if (
-            metadata.get("schema_version") != "field-media-lineage.v1"
-            or metadata.get("media_id") != media_id
-            or metadata.get("media_type") not in {"image/jpeg", "image/png"}
-            or not isinstance(metadata.get("retention_expires_at"), str)
-        ):
-            return None
-        try:
+            metadata = json.loads(
+                self._metadata_path(media_id).read_text(encoding="utf-8")
+            )
+            if not isinstance(metadata, dict) or (
+                metadata.get("schema_version") != "field-media-lineage.v1"
+                or metadata.get("media_id") != media_id
+                or metadata.get("media_type") not in ("image/jpeg", "image/png")
+            ):
+                return None
             expires_at = datetime.fromisoformat(metadata["retention_expires_at"])
-        except ValueError:
+        except (KeyError, TypeError, ValueError, RecursionError, FileNotFoundError):
             return None
-        if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+        if expires_at.utcoffset() is None or expires_at <= self._clock():
             return None
-        return {
-            "schema_version": metadata["schema_version"],
-            "media_id": metadata["media_id"],
-            "media_type": metadata["media_type"],
-            "retention_expires_at": metadata["retention_expires_at"],
-        }
+        return str(metadata["media_type"])
 
     @staticmethod
     def _atomic_write(path: Path, content: bytes) -> None:

@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from math import isfinite
 from urllib.parse import quote
 
 from disaster_monitor.application.disaster import (
@@ -29,23 +28,14 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     point_event_geometry,
 )
-from disaster_monitor.infrastructure.disaster.errors import (
-    DisasterProviderError,
-    DisasterProviderResponseError,
-    empty_result,
-)
-from disaster_monitor.infrastructure.disaster.feed_adapter import (
-    OptionalGeographyFeedAdapter,
-)
-from disaster_monitor.infrastructure.disaster.geojson import (
-    feature_list,
-    projection_issue,
-)
-from disaster_monitor.infrastructure.disaster.http import (
-    SnapshotCapture,
-    post_json,
-    validate_network_target,
-)
+from disaster_monitor.domain.geodesy import validate_wgs84
+from disaster_monitor.domain.imagery.regions import polygon_from_geojson
+
+from .errors import DisasterProviderError, DisasterProviderResponseError, empty_result
+from .feed_adapter import OptionalGeographyFeedAdapter
+from .feed_fields import require_mapping, require_number, trimmed_text
+from .geojson import feature_collection, projection_issue
+from .http import SnapshotCapture, post_json, validate_network_target
 
 GFM_STAC_SEARCH_URL = "https://stac.eodc.eu/api/v1/search"
 GFM_TITILER_STATISTICS_URL = "https://titiler.services.eodc.eu/cog/statistics"
@@ -69,16 +59,6 @@ class _GfmCandidate:
     asset_href: str
     geometry: dict[str, object]
     tile_center: EventCoordinate
-
-
-def _text(value: object) -> str:
-    return value.strip() if isinstance(value, str) else ""
-
-
-def _mapping(value: object, label: str) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{label} is not an object")
-    return value
 
 
 def _utc(value: datetime) -> datetime:
@@ -112,17 +92,7 @@ def country_geojson(country: Country) -> dict[str, object]:
             raise ValueError("The country has no usable polygon")
         ring: list[list[float]] = []
         for latitude, longitude in polygon:
-            if (
-                isinstance(latitude, bool)
-                or isinstance(longitude, bool)
-                or not isinstance(latitude, (int, float))
-                or not isinstance(longitude, (int, float))
-                or not isfinite(latitude)
-                or not isfinite(longitude)
-                or not -90 <= latitude <= 90
-                or not -180 <= longitude <= 180
-            ):
-                raise ValueError("The country polygon has invalid coordinates")
+            validate_wgs84(latitude=latitude, longitude=longitude)
             ring.append([float(longitude), float(latitude)])
         if ring[0] != ring[-1]:
             ring.append(ring[0].copy())
@@ -130,6 +100,12 @@ def country_geojson(country: Country) -> dict[str, object]:
     if not polygons:
         raise ValueError("The country has no usable polygon")
     return {"type": "MultiPolygon", "coordinates": polygons}
+
+
+def _search_limit(query: DisasterQuery | WorldwideDisasterQuery) -> int:
+    if isinstance(query, WorldwideDisasterQuery):
+        return min(_MAX_STAC_ITEMS, max(1, query.limit))
+    return _MAX_STAC_ITEMS
 
 
 def build_gfm_search_payload(
@@ -149,12 +125,7 @@ def build_gfm_search_payload(
         "collections": [_GFM_COLLECTION],
         "datetime": f"{start.isoformat().replace('+00:00', 'Z')}"
         f"/{end.isoformat().replace('+00:00', 'Z')}",
-        "limit": min(
-            _MAX_STAC_ITEMS,
-            max(1, query.limit)
-            if isinstance(query, WorldwideDisasterQuery)
-            else _MAX_STAC_ITEMS,
-        ),
+        "limit": _search_limit(query),
         "sortby": [{"field": "datetime", "direction": "desc"}],
     }
     if country_geometry is None:
@@ -232,17 +203,12 @@ class CemsGfmAdapter(OptionalGeographyFeedAdapter):
             max_bytes=self._max_response_bytes,
             provider_name=self.provider_name,
         )
-        features = self._features(payload)
-        if not features:
-            return ProviderBatch(
-                issues=(empty_result(CemsGfmAdapter.provider_name, label="CEMS GFM"),)
-            )
-        result_limit = (
-            min(_MAX_STAC_ITEMS, max(1, query.limit))
-            if isinstance(query, WorldwideDisasterQuery)
-            else _MAX_STAC_ITEMS
+        features = feature_collection(payload, "EODC STAC")
+        links = payload.get("links") if isinstance(payload, dict) else None
+        has_next = isinstance(links, list) and any(
+            isinstance(link, dict) and link.get("rel") == "next" for link in links
         )
-
+        result_limit = _search_limit(query)
         start, end = (
             worldwide_retrieval_time_bounds(query, now=now)
             if isinstance(query, WorldwideDisasterQuery)
@@ -252,8 +218,11 @@ class CemsGfmAdapter(OptionalGeographyFeedAdapter):
         records: dict[str, DisasterEvent | WorldwideDisasterEvent] = {}
         representative_item_ids: dict[str, str] = {}
         issues: list[ProviderIssue] = []
+        if not features:
+            issues.append(empty_result(self.provider_name, label="CEMS GFM"))
         candidates: list[tuple[int, _GfmCandidate]] = []
-        for index, raw_feature in enumerate(features[:_MAX_STAC_ITEMS]):
+        seen_items: dict[str, _GfmCandidate] = {}
+        for index, raw_feature in enumerate(features[:result_limit]):
             try:
                 candidate = self._candidate(
                     raw_feature, start=start, end=end, index=index
@@ -261,6 +230,16 @@ class CemsGfmAdapter(OptionalGeographyFeedAdapter):
             except ValueError as error:
                 issues.append(_invalid_record(index, error))
                 continue
+            previous = seen_items.get(candidate.item_id)
+            if previous is not None:
+                if previous != candidate:
+                    issues.append(
+                        _invalid_record(
+                            index, ValueError("conflicting STAC item identity")
+                        )
+                    )
+                continue
+            seen_items[candidate.item_id] = candidate
             candidates.append((index, candidate))
 
         semaphore = asyncio.Semaphore(_MAX_STATISTICS_CONCURRENCY)
@@ -333,30 +312,19 @@ class CemsGfmAdapter(OptionalGeographyFeedAdapter):
                 records[event_id] = event
                 representative_item_ids[event_id] = candidate.item_id
             else:
-                coalesced_provider_ids: tuple[str, ...] = (
-                    *existing.provider_ids,
-                    *event.provider_ids[1:],
-                )
+                # Preserve discovery order for lineage, but take all representative
+                # fields, including acquisition time, from the same tile.
+                provider_ids = (*existing.provider_ids, *event.provider_ids[1:])
                 if candidate.item_id < representative_item_ids[event_id]:
-                    records[event_id] = replace(
-                        existing,
-                        source=source,
-                        geometry=event_geometry,
-                        provider_ids=coalesced_provider_ids,
-                    )
                     representative_item_ids[event_id] = candidate.item_id
-                else:
-                    records[event_id] = replace(
-                        existing,
-                        provider_ids=coalesced_provider_ids,
-                    )
-        scan_complete = len(features) < result_limit
+                    existing = event
+                records[event_id] = replace(existing, provider_ids=provider_ids)
+        scan_complete = len(features) < result_limit and not has_next
         if not scan_complete:
             issues.append(
                 ProviderIssue(
                     self.provider_name,
-                    f"{self.provider_name}: The acquisition limit was reached; "
-                    "additional matching acquisitions may exist.",
+                    f"{self.provider_name}: More matching acquisitions may exist.",
                     reason_code="acquisition_limit_reached",
                 )
             )
@@ -427,15 +395,6 @@ class CemsGfmAdapter(OptionalGeographyFeedAdapter):
         )
         return positive, snapshot_id, None
 
-    def _features(self, payload: object) -> list[object]:
-        document = _mapping(payload, "STAC response")
-        if _text(document.get("type")) != "FeatureCollection":
-            raise DisasterProviderResponseError(
-                "The EODC STAC response was not a FeatureCollection.",
-                reason_code="invalid_schema",
-            )
-        return feature_list(document, "EODC STAC")
-
     def _candidate(
         self,
         raw_feature: object,
@@ -444,19 +403,21 @@ class CemsGfmAdapter(OptionalGeographyFeedAdapter):
         end: datetime,
         index: int,
     ) -> _GfmCandidate:
-        feature = _mapping(raw_feature, f"feature[{index}]")
-        if _text(feature.get("type")) != "Feature":
+        feature = require_mapping(raw_feature, f"feature[{index}]")
+        if trimmed_text(feature.get("type")) != "Feature":
             raise ValueError("feature type is invalid")
         collection = feature.get("collection")
         if not (
-            _text(collection) == _GFM_COLLECTION
+            trimmed_text(collection) == _GFM_COLLECTION
             or isinstance(collection, list)
             and _GFM_COLLECTION in collection
         ):
             raise ValueError("feature collection is not GFM")
-        item_id = _text(feature.get("id"))
-        properties = _mapping(feature.get("properties"), f"feature[{index}].properties")
-        acquisition_id = _text(properties.get("parent"))
+        item_id = trimmed_text(feature.get("id"))
+        properties = require_mapping(
+            feature.get("properties"), f"feature[{index}].properties"
+        )
+        acquisition_id = trimmed_text(properties.get("parent"))
         event_time = _timestamp(
             properties.get("datetime"), "item datetime", required=True
         )
@@ -465,11 +426,11 @@ class CemsGfmAdapter(OptionalGeographyFeedAdapter):
             raise ValueError("item datetime is outside the bounded query window")
         if not item_id or not acquisition_id:
             raise ValueError("item or Sentinel acquisition identity is missing")
-        geometry = _geometry(feature.get("geometry"), f"feature[{index}].geometry")
-        tile_center = _geometry_center(geometry, f"feature[{index}].geometry")
-        assets = _mapping(feature.get("assets"), f"feature[{index}].assets")
-        asset = _mapping(assets.get(_GFM_ASSET), f"asset {_GFM_ASSET}")
-        asset_href = _text(asset.get("href"))
+        geometry = dict(require_mapping(feature.get("geometry"), "STAC geometry"))
+        tile_center = _geometry_center(geometry)
+        assets = require_mapping(feature.get("assets"), f"feature[{index}].assets")
+        asset = require_mapping(assets.get(_GFM_ASSET), f"asset {_GFM_ASSET}")
+        asset_href = trimmed_text(asset.get("href"))
         if not asset_href:
             raise ValueError("ensemble_flood_extent asset is missing")
         try:
@@ -496,9 +457,9 @@ class CemsGfmAdapter(OptionalGeographyFeedAdapter):
             for raw_link in links:
                 if not isinstance(raw_link, Mapping):
                     continue
-                if _text(raw_link.get("rel")) != "self":
+                if trimmed_text(raw_link.get("rel")) != "self":
                     continue
-                href = _text(raw_link.get("href"))
+                href = trimmed_text(raw_link.get("href"))
                 try:
                     validate_network_target(href, self.allowed_hosts)
                 except DisasterProviderResponseError:
@@ -510,67 +471,47 @@ class CemsGfmAdapter(OptionalGeographyFeedAdapter):
         )
 
 
-def _geometry(value: object, label: str) -> dict[str, object]:
-    geometry = dict(_mapping(value, label))
-    if _text(geometry.get("type")) not in {"Polygon", "MultiPolygon"}:
-        raise ValueError(f"{label} is not a supported polygon")
-    if not isinstance(geometry.get("coordinates"), list):
-        raise ValueError(f"{label} coordinates are missing")
-    return geometry
-
-
-def _geometry_center(geometry: dict[str, object], label: str) -> EventCoordinate:
-    """Return the midpoint of a source footprint's WGS84 bounding extent."""
-    positions = _geometry_positions(geometry.get("coordinates"), label)
-    longitudes = [position[0] for position in positions]
-    latitudes = [position[1] for position in positions]
+def _geometry_center(geometry: dict[str, object]) -> EventCoordinate:
+    """Return the midpoint of a validated Sentinel tile, including dateline tiles."""
+    footprint = polygon_from_geojson(geometry)
+    west, south, east, north = footprint.bounds
+    if east - west > 180:
+        # A single tile covers a short arc. Unwrap across the antimeridian.
+        longitudes = [
+            point.longitude % 360
+            for polygon in footprint.polygons
+            for point in polygon.exterior.coordinates
+        ]
+        west, east = min(longitudes), max(longitudes)
+        if east - west > 180:
+            raise ValueError("Ambiguous Sentinel tile longitude extent")
+    longitude = (west + east) / 2
     return EventCoordinate(
-        latitude=(min(latitudes) + max(latitudes)) / 2,
-        longitude=(min(longitudes) + max(longitudes)) / 2,
+        (south + north) / 2, longitude - 360 if longitude > 180 else longitude
     )
 
 
-def _geometry_positions(value: object, label: str) -> list[tuple[float, float]]:
-    if not isinstance(value, list) or not value:
-        raise ValueError(f"{label} coordinates are malformed")
-    if (
-        len(value) >= 2
-        and isinstance(value[0], (int, float))
-        and not isinstance(value[0], bool)
-        and isinstance(value[1], (int, float))
-        and not isinstance(value[1], bool)
-        and isfinite(value[0])
-        and isfinite(value[1])
-    ):
-        longitude = float(value[0])
-        latitude = float(value[1])
-        if not -180 <= longitude <= 180 or not -90 <= latitude <= 90:
-            raise ValueError(f"{label} contains an out-of-range coordinate")
-        return [(longitude, latitude)]
-    positions: list[tuple[float, float]] = []
-    for item in value:
-        positions.extend(_geometry_positions(item, label))
-    if not positions:
-        raise ValueError(f"{label} coordinates are malformed")
-    return positions
-
-
 def _has_observed_flood_class_one(payload: object) -> bool:
-    document = _mapping(payload, "statistics response")
-    if _text(document.get("type")) == "Feature":
+    document = require_mapping(payload, "statistics response")
+    if trimmed_text(document.get("type")) == "Feature":
         features = [document]
-    elif _text(document.get("type")) == "FeatureCollection":
+    elif trimmed_text(document.get("type")) == "FeatureCollection":
         raw_features = document.get("features")
         if not isinstance(raw_features, list):
             raise ValueError("statistics feature list is missing")
-        features = [_mapping(item, "statistics feature") for item in raw_features]
+        features = [
+            require_mapping(item, "statistics feature") for item in raw_features
+        ]
     else:
         raise ValueError("statistics response is not GeoJSON")
+    if not features:
+        raise ValueError("statistics feature list is empty")
+    positive = False
     for feature in features:
-        properties = _mapping(feature.get("properties"), "statistics properties")
-        statistics = _mapping(properties.get("statistics"), "statistics")
+        properties = require_mapping(feature.get("properties"), "statistics properties")
+        statistics = require_mapping(properties.get("statistics"), "statistics")
         band = statistics.get("b1") or statistics.get(_GFM_ASSET)
-        band_mapping = _mapping(band, "ensemble_flood_extent statistics")
+        band_mapping = require_mapping(band, "ensemble_flood_extent statistics")
         histogram = band_mapping.get("histogram")
         if (
             not isinstance(histogram, list)
@@ -580,19 +521,19 @@ def _has_observed_flood_class_one(payload: object) -> bool:
             or len(histogram[0]) != len(histogram[1])
         ):
             raise ValueError("statistics histogram is missing or malformed")
-        for count, category in zip(histogram[0], histogram[1], strict=True):
-            if (
-                isinstance(category, (int, float))
-                and not isinstance(category, bool)
-                and isfinite(category)
-                and category == 1
-                and isinstance(count, (int, float))
-                and not isinstance(count, bool)
-                and isfinite(count)
-                and count > 0
-            ):
-                return True
-    return False
+        counts, categories = histogram
+        if not counts:
+            raise ValueError("statistics histogram is empty")
+        seen: set[float] = set()
+        for raw_count, raw_category in zip(counts, categories, strict=True):
+            count = require_number(raw_count, "pixel count")
+            category = require_number(raw_category, "flood class")
+            if count < 0 or category in seen:
+                raise ValueError("Invalid count or repeated flood class")
+            seen.add(category)
+            if category == 1 and count > 0:
+                positive = True
+    return positive
 
 
 def _invalid_record(index: int, error: Exception) -> ProviderIssue:

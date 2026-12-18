@@ -11,7 +11,6 @@ from disaster_monitor.infrastructure.news.feeds import (
 NOW = datetime(2026, 9, 9, 12, tzinfo=UTC)
 
 
-@pytest.mark.asyncio
 async def test_gdelt_feed_keeps_indexing_distinct_from_unknown_publication() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.params["mode"] == "artlist"
@@ -30,11 +29,9 @@ async def test_gdelt_feed_keeps_indexing_distinct_from_unknown_publication() -> 
             },
         )
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    feed = GdeltDocNewsFeed(client=client)
-
-    items = await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
-    await client.aclose()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        feed = GdeltDocNewsFeed(client=client)
+        items = await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
 
     assert len(items) == 1
     assert items[0].publisher == "reuters.com"
@@ -42,19 +39,14 @@ async def test_gdelt_feed_keeps_indexing_distinct_from_unknown_publication() -> 
     assert items[0].indexed_at == datetime(2026, 9, 9, 11, 45, tzinfo=UTC)
 
 
-@pytest.mark.asyncio
 async def test_news_feed_rejects_oversized_responses() -> None:
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, content=b'{"articles": []}')
-        )
-    )
-    feed = GdeltDocNewsFeed(client=client, maximum_response_bytes=4)
-
-    with pytest.raises(ValueError, match="response exceeded"):
-        await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
-
-    await client.aclose()
+    response = httpx.Response(200, stream=httpx.ByteStream(b'{"articles": []}'))
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: response)
+    ) as client:
+        feed = GdeltDocNewsFeed(client=client, maximum_response_bytes=4)
+        with pytest.raises(ValueError, match="response exceeded"):
+            await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
 
 
 async def test_gdelt_retry_after_defers_followup_network_requests():
@@ -70,3 +62,12 @@ async def test_gdelt_retry_after_defers_followup_network_requests():
             with pytest.raises((httpx.HTTPStatusError, DisasterProviderError)):
                 await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("payload", [{}, [], {"articles": None}, {"articles": "bad"}])
+async def test_missing_article_list_is_a_failure(payload):
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    ) as client:
+        with pytest.raises(ValueError, match="article list"):
+            await GdeltDocNewsFeed(client=client).fetch_since(since=NOW, now=NOW)

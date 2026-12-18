@@ -59,6 +59,7 @@ def test_default_https_port_retains_owned_article_metadata(kind, reverse):
         URL.replace("/report?", "/another?"),
         URL.replace("edition=one", "edition=two"),
         URL.replace("publisher.example", "user@publisher.example:443"),
+        URL.replace("/news/", "/ne\nws/"),
     ],
 )
 def test_different_article_authorities_paths_and_queries_do_not_supply_clocks(

@@ -17,6 +17,9 @@ from disaster_monitor.application.ports.field_reports import (
     FieldMediaStore,
     FieldReportStore,
 )
+from disaster_monitor.application.ports.field_reports import (
+    FieldReportConflictError as FieldReportConflictError,
+)
 from disaster_monitor.domain.field_reports import (
     FieldMediaLineage,
     FieldReportGeometry,
@@ -53,10 +56,6 @@ class FieldReportEventNotFoundError(LookupError):
 
 
 class IncidentEvidenceUnavailableError(RuntimeError):
-    pass
-
-
-class FieldReportConflictError(RuntimeError):
     pass
 
 
@@ -127,6 +126,7 @@ class FieldReportService:
             import_provenance=None,
             review_state=FieldReportReviewState.PENDING_REVIEW,
         )
+        report.validate_capture_time()
         async with self._write_lock:
             existing = await self._store.report(report.report_id)
             if existing is not None:

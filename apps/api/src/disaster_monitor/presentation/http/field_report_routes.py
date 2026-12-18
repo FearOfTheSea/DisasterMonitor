@@ -32,10 +32,8 @@ from disaster_monitor.application.operator_workspace.service import (
     OperatorWorkspaceService,
 )
 from disaster_monitor.domain.field_reports import (
-    FieldCoordinate,
     FieldMediaLineage,
     FieldReportGeometry,
-    FieldReportGeometryKind,
     FieldReportReviewState,
 )
 from disaster_monitor.presentation.http.field_report_schemas import (
@@ -97,7 +95,9 @@ async def submit_field_report(
                 captured_at=body.captured_at,
                 source_created_at=body.source_created_at,
                 submitter_channel=body.submitter_channel,
-                geometry=_geometry(body.geometry.type, body.geometry.coordinates),
+                geometry=FieldReportGeometry.from_geojson(
+                    body.geometry.type, body.geometry.coordinates
+                ),
                 location_precision=body.location_precision,
                 location_uncertainty_m=body.location_uncertainty_m,
             ),
@@ -163,6 +163,8 @@ async def review_field_report(
                 authority_policy_id=body.authority_policy_id,
             )
         )
+    except FieldReportConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except FieldReportNotFoundError as error:
         raise HTTPException(
             status_code=404, detail="Field report not found."
@@ -185,6 +187,13 @@ async def import_field_reports(
     reviewer_id = trusted_operator_id(request, policy)
     importer = FieldReportImportService()
     try:
+        if body.format == "ushahidi":
+            if body.source_system != "ushahidi":
+                raise ValueError("Ushahidi posts require an Ushahidi source.")
+            if body.media_packages:
+                raise ValueError(
+                    "Ushahidi media packages are not supported by this mapping."
+                )
         media_by_external_id: dict[str, list[FieldMediaLineage]] = {}
         prepared_media = []
         for item in body.media_packages:
@@ -205,10 +214,6 @@ async def import_field_reports(
         if body.format == "ushahidi":
             if not isinstance(body.content, dict):
                 raise ValueError("Ushahidi import content must be a JSON object.")
-            if body.media_packages:
-                raise ValueError(
-                    "Ushahidi media packages are not supported by this mapping."
-                )
             result = UshahidiMapper().import_posts(
                 body.content, reviewed_by=reviewer_id
             )
@@ -249,6 +254,8 @@ async def import_field_reports(
             )
         await service.import_reports(result.reports, tuple(prepared_media))
         return asdict(result)
+    except FieldReportConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except (binascii.Error, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -277,36 +284,3 @@ async def humanitarian_context(
         return asdict(await service.for_country(country_code, event_id=event_id))
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-
-
-def _geometry(kind: str, raw_coordinates: list[object]) -> FieldReportGeometry:
-    if kind == "Point":
-        if len(raw_coordinates) < 2:
-            raise ValueError("Point geometry requires longitude and latitude.")
-        return FieldReportGeometry(
-            FieldReportGeometryKind.POINT,
-            (
-                FieldCoordinate(
-                    longitude=float(str(raw_coordinates[0])),
-                    latitude=float(str(raw_coordinates[1])),
-                ),
-            ),
-        )
-    if not raw_coordinates or not isinstance(raw_coordinates[0], list):
-        raise ValueError("Polygon geometry requires one exterior ring.")
-    return FieldReportGeometry(
-        FieldReportGeometryKind.POLYGON,
-        tuple(
-            FieldCoordinate(longitude=float(item[0]), latitude=float(item[1]))
-            for item in raw_coordinates[0]
-            if isinstance(item, list) and len(item) >= 2
-        ),
-    )
-
-
-__all__ = [
-    "get_field_report_service",
-    "get_humanitarian_context_service",
-    "get_operator_workspace_service",
-    "router",
-]

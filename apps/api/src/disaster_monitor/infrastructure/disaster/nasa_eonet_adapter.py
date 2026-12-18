@@ -1,9 +1,8 @@
 """NASA EONET wildfire event discovery through the v3 events API."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from math import isfinite
 from urllib.parse import parse_qs, quote, urlparse
 
 from disaster_monitor.application.disaster import (
@@ -28,19 +27,16 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     point_event_geometry,
 )
-from disaster_monitor.infrastructure.disaster.errors import (
-    DisasterProviderResponseError,
-)
-from disaster_monitor.infrastructure.disaster.http import captured_snapshot_id
-from disaster_monitor.infrastructure.disaster.nasa_eonet_geometry import (
-    observation_matches_country,
-)
-from disaster_monitor.infrastructure.disaster.nasa_event_catalog import (
+
+from .errors import DisasterProviderResponseError
+from .feed_fields import finite_number, require_mapping, trimmed_text
+from .geojson import position
+from .http import captured_snapshot_id, validate_network_target
+from .nasa_eonet_geometry import observation_matches_country
+from .nasa_event_catalog import (
     NasaEventCatalog,
     catalog_time_window,
-    require_mapping,
     strict_iso_timestamp,
-    trimmed_text,
 )
 
 EONET_EVENTS_URL = "https://eonet.gsfc.nasa.gov/api/v3/events"
@@ -58,14 +54,6 @@ class _Observation:
     magnitude_unit: str | None
 
 
-def _number(value: object) -> float | int | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if not isfinite(float(value)):
-        return None
-    return value
-
-
 def _category_ids(value: object) -> tuple[str, ...]:
     if not isinstance(value, list):
         raise ValueError("categories are missing")
@@ -76,26 +64,6 @@ def _category_ids(value: object) -> tuple[str, ...]:
         if identifier:
             identifiers.append(identifier.casefold())
     return tuple(identifiers)
-
-
-def _coordinate(value: object, label: str) -> tuple[float, float]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-        raise ValueError(f"{label} is missing")
-    if len(value) < 2:
-        raise ValueError(f"{label} is incomplete")
-    longitude, latitude = value[0], value[1]
-    if (
-        isinstance(longitude, bool)
-        or isinstance(latitude, bool)
-        or not isinstance(longitude, (int, float))
-        or not isinstance(latitude, (int, float))
-        or not isfinite(float(longitude))
-        or not isfinite(float(latitude))
-        or not -180 <= float(longitude) <= 180
-        or not -90 <= float(latitude) <= 90
-    ):
-        raise ValueError(f"{label} is outside WGS84")
-    return float(latitude), float(longitude)
 
 
 class NasaEonetWildfireAdapter(NasaEventCatalog):
@@ -365,7 +333,7 @@ def _parse_observation(raw_observation: object) -> _Observation:
     geometry_type = trimmed_text(observation.get("type"))
     raw_coordinates = observation.get("coordinates")
     if geometry_type == "Point":
-        latitude, longitude = _coordinate(raw_coordinates, "point coordinates")
+        latitude, longitude = position(raw_coordinates, "point coordinates")
         geometry = point_event_geometry(
             latitude,
             longitude,
@@ -385,9 +353,7 @@ def _parse_observation(raw_observation: object) -> _Observation:
         raw_ring = raw_coordinates[0]
         if not isinstance(raw_ring, list) or len(raw_ring) < 3:
             raise ValueError("polygon ring is incomplete")
-        coordinates = tuple(
-            _coordinate(item, "polygon coordinate") for item in raw_ring
-        )
+        coordinates = tuple(position(item, "polygon coordinate") for item in raw_ring)
         geometry = EventGeometry(
             kind=EventGeometryKind.AREA,
             source=SourceReference(
@@ -406,7 +372,7 @@ def _parse_observation(raw_observation: object) -> _Observation:
         )
     else:
         raise ValueError("geometry type is unsupported")
-    value = _number(observation.get("magnitudeValue"))
+    value = finite_number(observation.get("magnitudeValue"))
     unit = trimmed_text(observation.get("magnitudeUnit")) or None
     return _Observation(observed_at, geometry, value, unit)
 
@@ -419,19 +385,20 @@ def _source_lineage_ids(value: object) -> tuple[str, ...]:
         if not isinstance(item, Mapping):
             continue
         raw_url = trimmed_text(item.get("url"))
-        parsed = urlparse(raw_url)
-        if parsed.scheme != "https" or parsed.hostname not in {
-            "gdacs.org",
-            "www.gdacs.org",
-        }:
+        try:
+            validate_network_target(raw_url, frozenset({"gdacs.org", "www.gdacs.org"}))
+        except DisasterProviderResponseError:
             continue
-        parameters = parse_qs(parsed.query)
-        event_type = trimmed_text(parameters.get("eventtype", [""])[0]).casefold()
-        event_id = trimmed_text(parameters.get("eventid", [""])[0])
+        parameters = parse_qs(urlparse(raw_url).query, keep_blank_values=True)
+        types = parameters.get("eventtype", [])
+        ids = parameters.get("eventid", [])
+        if len(types) != 1 or len(ids) != 1:
+            continue
+        event_type, event_id = types[0].casefold(), ids[0]
         if (
             event_type in {"eq", "fl", "tc", "vo", "wf"}
-            and event_id
-            and event_id.isdigit()
+            and event_id.isascii()
+            and event_id.isdecimal()
         ):
             identifier = f"gdacs:{event_type}:{event_id}"
             if identifier not in identifiers:

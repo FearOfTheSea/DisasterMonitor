@@ -8,10 +8,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
+from math import isfinite
 from typing import Any
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 _SCHEMA_VERSION = "disastermonitor-evidence-package.v1"
+_IMPORT_POLICY = {"external": True, "historical": True, "merge_into_live_state": False}
 _REQUIRED_FILES = {
     "incident.json",
     "normalized-data.json",
@@ -59,13 +61,7 @@ class EvidencePackageBuilder:
             raise ValueError(
                 "Evidence packages require incident and software identity."
             )
-        snapshot_ids = tuple(
-            value
-            for key in ("event_id", "incident_id")
-            if isinstance((value := incident_snapshot.get(key)), str) and value.strip()
-        )
-        if snapshot_ids and any(value != incident_id for value in snapshot_ids):
-            raise ValueError("Evidence package incident identity is inconsistent.")
+        _validate_identity(incident_snapshot, incident_id)
         if any(not value.strip() for value in policy_versions):
             raise ValueError("Evidence package policy versions must not be empty.")
         if any(not isinstance(item, dict) for item in (*findings, *imagery_manifests)):
@@ -97,11 +93,7 @@ class EvidencePackageBuilder:
                 }
                 for name, content in sorted(files.items())
             ],
-            "import_policy": {
-                "external": True,
-                "historical": True,
-                "merge_into_live_state": False,
-            },
+            "import_policy": _IMPORT_POLICY,
         }
         output = BytesIO()
         with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
@@ -143,13 +135,13 @@ class EvidencePackageVerifier:
                     raise EvidencePackageVerificationError(
                         "Evidence package manifest is missing."
                     )
-                manifest = json.loads(archive.read("manifest.json"))
+                manifest = _read_payload_json(archive, "manifest.json")
                 return self._verify_manifest(archive, manifest)
         except EvidencePackageVerificationError:
             raise
         except (
             BadZipFile,
-            json.JSONDecodeError,
+            RuntimeError,
             KeyError,
             TypeError,
             UnicodeError,
@@ -231,11 +223,11 @@ class EvidencePackageVerifier:
                 "Evidence package contains undeclared files."
             )
         policy = manifest.get("import_policy")
-        if not isinstance(policy, dict) or policy != {
-            "external": True,
-            "historical": True,
-            "merge_into_live_state": False,
-        }:
+        if (
+            not isinstance(policy, dict)
+            or not all(isinstance(value, bool) for value in policy.values())
+            or policy != _IMPORT_POLICY
+        ):
             raise EvidencePackageVerificationError(
                 "Evidence package import boundary is invalid."
             )
@@ -273,17 +265,7 @@ def _validate_payload_documents(archive: ZipFile, *, incident_id: str) -> None:
         raise EvidencePackageVerificationError(
             "Evidence package JSON payload shapes are invalid."
         )
-    declared_incident_ids = tuple(
-        value
-        for key in ("event_id", "incident_id")
-        if isinstance((value := incident.get(key)), str) and value.strip()
-    )
-    if declared_incident_ids and any(
-        value != incident_id for value in declared_incident_ids
-    ):
-        raise EvidencePackageVerificationError(
-            "Evidence package incident identity is inconsistent."
-        )
+    _validate_identity(incident, incident_id)
     if (
         not isinstance(findings, list)
         or any(not isinstance(item, dict) for item in findings)
@@ -300,10 +282,39 @@ def _validate_payload_documents(archive: ZipFile, *, incident_id: str) -> None:
         )
 
 
+def _validate_identity(snapshot: dict[str, Any], incident_id: str) -> None:
+    if any(
+        snapshot.get(key, incident_id) != incident_id
+        for key in ("event_id", "incident_id")
+    ):
+        raise EvidencePackageVerificationError(
+            "Evidence package incident identity is inconsistent."
+        )
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON key.")
+    return result
+
+
+def _finite_number(value: str) -> float:
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError("Non-finite JSON number.")
+    return number
+
+
 def _read_payload_json(archive: ZipFile, path: str) -> object:
     try:
-        return json.loads(archive.read(path))
-    except (json.JSONDecodeError, UnicodeError) as error:
+        return json.loads(
+            archive.read(path),
+            object_pairs_hook=_unique_object,
+            parse_constant=_finite_number,
+            parse_float=_finite_number,
+        )
+    except (ValueError, RecursionError) as error:
         raise EvidencePackageVerificationError(
             f"Evidence package JSON payload is invalid: {path}."
         ) from error
@@ -311,7 +322,11 @@ def _read_payload_json(archive: ZipFile, path: str) -> object:
 
 def _json_bytes(value: object) -> bytes:
     return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        value,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
     ).encode("utf-8")
 
 

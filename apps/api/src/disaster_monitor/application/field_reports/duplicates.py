@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from hashlib import sha256
+from math import isfinite
 
 from disaster_monitor.domain.field_reports import (
     FieldReportDuplicateCandidate,
@@ -19,7 +20,11 @@ class FieldReportDuplicateDetector:
         maximum_time_delta: timedelta = timedelta(hours=6),
         maximum_distance_km: float = 10,
     ) -> None:
-        if maximum_time_delta <= timedelta() or maximum_distance_km <= 0:
+        if (
+            maximum_time_delta <= timedelta()
+            or not isfinite(maximum_distance_km)
+            or maximum_distance_km <= 0
+        ):
             raise ValueError("Duplicate-candidate bounds must be positive.")
         self._maximum_time_delta = maximum_time_delta
         self._maximum_distance_km = maximum_distance_km
@@ -29,16 +34,17 @@ class FieldReportDuplicateDetector:
     ) -> tuple[FieldReportDuplicateCandidate, ...]:
         candidates: list[FieldReportDuplicateCandidate] = []
         ordered = sorted(reports, key=lambda item: (item.captured_at, item.report_id))
+        centers = [report.geometry.centroid for report in ordered]
         for index, left in enumerate(ordered):
-            for right in ordered[index + 1 :]:
+            for other in range(index + 1, len(ordered)):
+                right = ordered[other]
                 time_delta = abs(right.captured_at - left.captured_at)
                 if time_delta > self._maximum_time_delta:
                     break
-                distance = great_circle_km(
-                    left.geometry.centroid, right.geometry.centroid
-                )
-                same_type = left.report_type.casefold() == right.report_type.casefold()
-                if distance > self._maximum_distance_km or not same_type:
+                if left.report_type.casefold() != right.report_type.casefold():
+                    continue
+                distance = great_circle_km(centers[index], centers[other], clamp=True)
+                if distance > self._maximum_distance_km:
                     continue
                 first_report_id, second_report_id = sorted(
                     (left.report_id, right.report_id)

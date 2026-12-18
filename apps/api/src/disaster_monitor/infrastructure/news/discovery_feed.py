@@ -17,19 +17,11 @@ from disaster_monitor.domain.discovery import (
 )
 from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.news import NewsFeedItem
-from disaster_monitor.infrastructure.news.feeds import (
-    _gdelt_item,
-    _gdelt_time,
-)
-from disaster_monitor.infrastructure.news.public_documents import PublicDocumentReader
-from disaster_monitor.infrastructure.news.publisher_document import (
-    PublisherDocument,
-    parse_publisher_document,
-)
-from disaster_monitor.infrastructure.news.request_schedule import (
-    NewsRequestError,
-    ScheduledNewsJson,
-)
+
+from .feeds import GDELT_ENDPOINT, gdelt_articles, gdelt_parameters
+from .public_documents import PublicDocumentReader
+from .publisher_document import PublisherDocument, parse_publisher_document
+from .request_schedule import NewsRequestError, ScheduledNewsJson
 
 _QUERIES = (
     "earthquake",
@@ -48,7 +40,7 @@ class ArticleReader(Protocol):
 
 class GdeltDiscoveryFeed:
     source_id = "gdelt-discovery"
-    endpoint = "https://api.gdeltproject.org/api/v2/doc/doc"
+    endpoint = GDELT_ENDPOINT
 
     def __init__(
         self,
@@ -72,10 +64,10 @@ class GdeltDiscoveryFeed:
         self._maximum_articles = maximum_articles
         self._timeout = timeout_seconds
         self._clock = clock
-        self._article_cache: OrderedDict[str, tuple[float, DiscoveryArticle]] = (
-            OrderedDict()
-        )
-        self._article_tasks: dict[str, asyncio.Task[DiscoveryArticle]] = {}
+        self._article_cache: OrderedDict[
+            NewsFeedItem, tuple[float, DiscoveryArticle]
+        ] = OrderedDict()
+        self._article_tasks: dict[NewsFeedItem, asyncio.Task[DiscoveryArticle]] = {}
         self._schedule = ScheduledNewsJson(
             self._client,
             minimum_interval=minimum_request_interval,
@@ -99,56 +91,43 @@ class GdeltDiscoveryFeed:
         calls = 0
         seen: set[str] = set()
         category_counts = dict.fromkeys(_QUERIES, 0)
+        remaining_reads = max(0, self._maximum_articles)
         category_limit = max(1, self._maximum_articles // len(_QUERIES))
         while pending and calls < self._maximum_queries:
             query, start, end = pending.pop(0)
             calls += 1
             try:
-                async with asyncio.timeout(self._timeout):
-                    snapshot = await self._schedule.get(
-                        self.endpoint,
-                        {
-                            "query": query,
-                            "mode": "artlist",
-                            "format": "json",
-                            "sort": "datedesc",
-                            "maxrecords": str(self._maximum_records),
-                            "startdatetime": _gdelt_time(start),
-                            "enddatetime": _gdelt_time(end),
-                        },
-                    )
-                    payload = snapshot.payload
-                if not isinstance(payload, dict) or not isinstance(
-                    payload.get("articles"), list
-                ):
-                    raise ValueError("Invalid GDELT response")
-                raw = payload["articles"]
-                capped = len(raw) >= self._maximum_records
+                snapshot = await self._schedule.get(
+                    self.endpoint,
+                    gdelt_parameters(query, start, end, self._maximum_records),
+                )
+                received, leads = gdelt_articles(snapshot.payload)
+                capped = received >= self._maximum_records
                 can_split = end - start >= timedelta(minutes=30)
                 if capped and can_split:
                     middle = start + (end - start) / 2
                     pending.extend(((query, start, middle), (query, middle, end)))
-                items = []
-                invalid_leads = 0
-                duplicates = 0
-                for index, value in enumerate(raw):
-                    item = _gdelt_item(value, index)
-                    if item is None:
-                        invalid_leads += 1
-                    if item and item.canonical_url not in seen:
-                        seen.add(item.canonical_url)
-                        items.append(item)
-                    elif item:
-                        duplicates += 1
-                remaining = category_limit - category_counts[query]
-                excluded = max(0, len(items) - max(0, remaining))
-                limited = len(items) > max(0, remaining)
-                items = items[: max(0, remaining)]
+                candidates: dict[str, NewsFeedItem] = {}
+                for lead in leads:
+                    if lead.canonical_url not in seen:
+                        candidates.setdefault(lead.canonical_url, lead)
+                invalid_leads = received - len(leads)
+                duplicates = len(leads) - len(candidates)
+                allowance = min(
+                    remaining_reads, category_limit - category_counts[query]
+                )
+                items = list(candidates.values())[:allowance]
+                excluded = len(candidates) - len(items)
+                seen.update(item.canonical_url for item in items)
+                remaining_reads -= len(items)
                 category_counts[query] += len(items)
-                budget_truncated = category_counts[query] >= category_limit and any(
+                exhausted = (
+                    remaining_reads == 0 or category_counts[query] >= category_limit
+                )
+                budget_truncated = exhausted and any(
                     entry[0] == query for entry in pending
                 )
-                if category_counts[query] >= category_limit:
+                if budget_truncated:
                     pending = [entry for entry in pending if entry[0] != query]
                 # Four publisher requests at a time; every request has a wall timeout.
                 articles: list[DiscoveryArticle] = []
@@ -201,12 +180,16 @@ class GdeltDiscoveryFeed:
                                 ),
                             )
                         )
+                if excluded or budget_truncated:
+                    issues.append(
+                        f"{query}: article budget reached; remaining leads uncollected."
+                    )
                 yield DiscoveryBatch(
                     acquisition=(
                         AcquisitionAudit(
                             provider=self.source_id,
                             partition=query,
-                            leads_received=len(raw),
+                            leads_received=received,
                             invalid_leads=invalid_leads,
                             duplicate_urls=duplicates,
                             budget_excluded=excluded,
@@ -215,23 +198,11 @@ class GdeltDiscoveryFeed:
                         ),
                     ),
                     articles=tuple(articles),
-                    issues=tuple(
-                        dict.fromkeys(
-                            (
-                                *issues,
-                                *(
-                                    (
-                                        f"{query}: article budget reached; "
-                                        "remaining leads uncollected.",
-                                    )
-                                    if limited or budget_truncated
-                                    else ()
-                                ),
-                            )
-                        )
-                    ),
+                    issues=tuple(dict.fromkeys(issues)),
                     successful_operations=1,
-                    truncated=limited or budget_truncated or (capped and not can_split),
+                    truncated=bool(excluded)
+                    or budget_truncated
+                    or (capped and not can_split),
                 )
             except NewsRequestError as error:
                 yield DiscoveryBatch(
@@ -257,14 +228,14 @@ class GdeltDiscoveryFeed:
             )
 
     async def _article(self, item: NewsFeedItem) -> DiscoveryArticle:
-        key = item.canonical_url
-        cached = self._article_cache.get(key)
+        # Parsed articles retain the lead’s title, publisher and indexing time.
+        cached = self._article_cache.get(item)
         if cached and self._clock() - cached[0] < 300:
             return cached[1]
-        task = self._article_tasks.get(key)
+        task = self._article_tasks.get(item)
         if task is None:
             task = asyncio.create_task(self._read_article(item))
-            self._article_tasks[key] = task
+            self._article_tasks[item] = task
             task.add_done_callback(
                 lambda done: None if done.cancelled() else done.exception()
             )
@@ -273,13 +244,13 @@ class GdeltDiscoveryFeed:
     async def _read_article(self, item: NewsFeedItem) -> DiscoveryArticle:
         try:
             article = await self._parse_article(item)
-            self._article_cache[item.canonical_url] = (self._clock(), article)
-            self._article_cache.move_to_end(item.canonical_url)
+            self._article_cache[item] = (self._clock(), article)
+            self._article_cache.move_to_end(item)
             while len(self._article_cache) > 128:
                 self._article_cache.popitem(last=False)
             return article
         finally:
-            self._article_tasks.pop(item.canonical_url, None)
+            self._article_tasks.pop(item, None)
 
     async def _parse_article(self, item: NewsFeedItem) -> DiscoveryArticle:
         async with asyncio.timeout(self._timeout):

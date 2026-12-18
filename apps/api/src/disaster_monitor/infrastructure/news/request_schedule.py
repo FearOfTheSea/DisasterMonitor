@@ -6,10 +6,12 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from time import monotonic
 
 import httpx
+
+from disaster_monitor.infrastructure.disaster.http_backoff import retry_after_seconds
+from disaster_monitor.infrastructure.http_adapter import ResponseTooLarge, read_bounded
 
 
 @dataclass(slots=True)
@@ -86,25 +88,24 @@ class ScheduledNewsJson:
         self, key: str, url: str, params: dict[str, str]
     ) -> NewsJsonSnapshot:
         try:
-            async with asyncio.timeout(self._timeout):
-                async with self._lock:
-                    if self._clock() < self._blocked_until and self._failure:
-                        raise self._failure
-                    for attempt in range(2):
-                        await asyncio.sleep(max(0, self._next_request - self._clock()))
-                        self._next_request = self._clock() + self._interval
-                        try:
+            async with self._lock:
+                if self._clock() < self._blocked_until and self._failure:
+                    raise self._failure
+                for attempt in range(2):
+                    await asyncio.sleep(max(0, self._next_request - self._clock()))
+                    self._next_request = self._clock() + self._interval
+                    try:
+                        async with asyncio.timeout(self._timeout):
                             payload = await self._read(url, params)
-                            break
-                        except NewsRequestError as error:
-                            if (
-                                attempt == 0
-                                and error.http_status == 408
-                                and error.retry_after_seconds is None
-                            ):
-                                await asyncio.sleep(1)
-                                continue
+                        break
+                    except NewsRequestError as error:
+                        if (
+                            attempt
+                            or error.http_status != 408
+                            or error.retry_after_seconds is not None
+                        ):
                             raise
+                        await asyncio.sleep(1)
                 self._cache[key] = (self._clock(), payload)
                 self._cache.move_to_end(key)
                 while len(self._cache) > 64:
@@ -126,7 +127,7 @@ class ScheduledNewsJson:
             headers={"User-Agent": "DisasterMonitorDiscovery/1.0"},
         ) as response:
             if response.status_code != 200:
-                delay = _retry_after(response.headers.get("Retry-After"))
+                delay = retry_after_seconds(response.headers.get("Retry-After"))
                 error = NewsRequestError(
                     "Metadata provider refused or failed the request",
                     response.status_code,
@@ -137,29 +138,20 @@ class ScheduledNewsJson:
                     self._blocked_until = self._clock() + max(fallback, delay or 0)
                     self._failure = error
                 raise error
-            body = bytearray()
-            async for chunk in response.aiter_bytes():
-                body.extend(chunk)
-                if len(body) > self._maximum_bytes:
-                    raise NewsRequestError("Metadata response exceeded byte limit")
-            return NewsJsonSnapshot(json.loads(body), datetime.now(UTC))
+            try:
+                body = await read_bounded(response, self._maximum_bytes)
+                return NewsJsonSnapshot(json.loads(body), datetime.now(UTC))
+            except ResponseTooLarge as error:
+                raise NewsRequestError(
+                    "Metadata response exceeded byte limit"
+                ) from error
+            except (httpx.DecodingError, RecursionError) as error:
+                raise NewsRequestError(
+                    "Metadata response could not be decoded"
+                ) from error
 
     async def aclose(self) -> None:
         tasks = tuple(self._tasks.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-
-
-def _retry_after(value: str | None) -> float | None:
-    if value is None:
-        return None
-    try:
-        return max(0, float(value))
-    except ValueError:
-        try:
-            return max(
-                0, (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
-            )
-        except (ValueError, TypeError, OverflowError):
-            return None

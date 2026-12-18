@@ -4,10 +4,8 @@ import html
 import io
 import re
 import zipfile
-from collections.abc import Callable
+import zlib
 from datetime import UTC, datetime, timedelta
-
-import httpx
 
 from disaster_monitor.domain.collection import (
     CollectionProviderError,
@@ -65,26 +63,10 @@ class GdeltGkgCollectionProvider(GdeltIndexProvider):
     )
     _invalid_notice = "GDELT GKG excluded {} unusable metadata rows."
     _cursor_error = "GKG continuation is invalid."
-    _decoded_limit_error = "GKG decoded limit must be between1000 and128000000."
+    _default_timeout = 30
+    _default_decoded_bytes = 128_000_000
     _decoded_limit = 128_000_000
     _download_limit = 16_000_000
-
-    def __init__(
-        self,
-        *,
-        client: httpx.AsyncClient | None = None,
-        timeout_seconds: float = 30,
-        minimum_interval: float = 1,
-        maximum_decoded_bytes: int = 128_000_000,
-        clock: Callable[[], datetime] | None = None,
-    ) -> None:
-        super().__init__(
-            client=client,
-            timeout_seconds=timeout_seconds,
-            minimum_interval=minimum_interval,
-            maximum_decoded_bytes=maximum_decoded_bytes,
-            clock=clock,
-        )
 
     def _floor(self, stamp: datetime) -> datetime:
         stamp = stamp.astimezone(UTC).replace(second=0, microsecond=0)
@@ -132,24 +114,25 @@ class GdeltGkgCollectionProvider(GdeltIndexProvider):
                             invalid += 1
                             continue
                         valid_rows += 1
-                        lead = _lead(fields, stamp, url)
+                        if fields[2] != "1":
+                            continue
+                        hint = _hazard_hint(fields[7])
+                        if not hint:
+                            continue
+                        lead = _lead(fields, stamp, url, hint)
                         if lead:
                             leads.setdefault(lead.canonical_url, lead)
-                        elif (
-                            fields[2] == "1"
-                            and set(fields[7].split(";")) & _HAZARD_THEMES.keys()
-                        ):
+                        else:
                             invalid += 1
                 if not valid_rows:
                     raise ValueError("Archive has no valid UTF8 schema rows")
         except (
             ValueError,
-            UnicodeError,
+            zlib.error,
             OSError,
             EOFError,
             zipfile.BadZipFile,
             RuntimeError,
-            NotImplementedError,
         ) as error:
             raise CollectionProviderError(
                 "invalid_response",
@@ -158,27 +141,33 @@ class GdeltGkgCollectionProvider(GdeltIndexProvider):
         return tuple(leads.values()), invalid
 
 
-def _lead(fields: list[str], stamp: datetime, archive_url: str) -> NewsFeedItem | None:
-    themes = set(fields[7].split(";"))
-    hazards = sorted({_HAZARD_THEMES[t] for t in themes & _HAZARD_THEMES.keys()})
+def _hazard_hint(value: str) -> str | None:
+    themes = set(value.split(";"))
+    hazards = {_HAZARD_THEMES[t] for t in themes if t in _HAZARD_THEMES}
+    if not hazards:
+        return None
+    hint = " ".join(sorted(hazards))
+    if themes & {"KILL", "CRISISLEX_T03_DEAD"}:
+        hint += "; death-related index theme (unverified)"
+    return hint
+
+
+def _lead(
+    fields: list[str], stamp: datetime, archive_url: str, hint: str
+) -> NewsFeedItem | None:
     title_match = _TITLE.search(fields[26])
     title = " ".join(html.unescape(title_match[1]).split()) if title_match else ""
     url = fields[4]
     host = archive_publisher(url)
     name = stamp.strftime("%Y%m%d%H%M%S")
     if (
-        fields[2] != "1"
-        or not hazards
-        or not 0 < len(title) <= 2000
+        not 0 < len(title) <= 2000
         or not host
         or len(url) > 4096
         or fields[1] != name
         or not re.fullmatch(name + r"-T?\d{1,12}", fields[0])
     ):
         return None
-    hints = " ".join(hazards)
-    if themes & {"KILL", "CRISISLEX_T03_DEAD"}:
-        hints += "; death-related index theme (unverified)"
     return NewsFeedItem(
         external_id=f"{archive_url}#{fields[0]}",
         publisher=host,
@@ -187,6 +176,6 @@ def _lead(fields: list[str], stamp: datetime, archive_url: str) -> NewsFeedItem 
         published_at=None,
         updated_at=None,
         indexed_at=stamp,
-        discovery_hint=hints,
+        discovery_hint=hint,
         search_title=title[:300],
     )

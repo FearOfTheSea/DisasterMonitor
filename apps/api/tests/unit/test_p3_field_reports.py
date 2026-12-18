@@ -67,25 +67,10 @@ def _report(
 
 def test_unverified_field_report_requires_provenance_and_uncertainty() -> None:
     with pytest.raises(ValueError, match="source time"):
-        UnverifiedFieldReport(
-            report_id="report:bad",
-            report_type="flooding",
-            text="Flooding reported.",
-            captured_at=NOW,
-            source_created_at=None,  # type: ignore[arg-type]
-            received_at=NOW,
-            submitter_channel="operator-form",
-            geometry=FieldReportGeometry(
-                FieldReportGeometryKind.POINT,
-                (FieldCoordinate(longitude=106, latitude=21),),
-            ),
-            location_precision=LocationPrecision.APPROXIMATE,
-            location_uncertainty_m=100,
-            media=(),
-            import_provenance=None,
-            review_state=FieldReportReviewState.PENDING_REVIEW,
-            authority="unverified",
-        )
+        replace(_report("report:bad"), source_created_at=None)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="uncertainty"):
+        replace(_report("report:bad"), location_uncertainty_m=None)
 
     with pytest.raises(ValueError, match="unverified"):
         replace(_report("report:bad-authority"), authority="official")
@@ -119,7 +104,6 @@ def test_duplicate_detection_only_proposes_review_candidates() -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_human_review_has_explicit_non_promoting_and_operator_paths() -> None:
     store = InMemoryFieldReportStore()
     service = FieldReportService(
@@ -210,7 +194,6 @@ def test_media_lineage_requires_recorded_transformation_and_retention() -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_import_privacy_validation_is_atomic_before_report_persistence() -> None:
     store = InMemoryFieldReportStore()
     service = FieldReportService(
@@ -228,3 +211,56 @@ async def test_import_privacy_validation_is_atomic_before_report_persistence() -
         await service.import_reports((safe, sensitive))
 
     assert await service.list_queue() == ()
+
+
+def test_duplicate_detection_keeps_dateline_polygon_near_its_neighbors():
+    points = (
+        (179.98, 20.99),
+        (-179.98, 20.99),
+        (-179.98, 21.01),
+        (179.98, 21.01),
+        (179.98, 20.99),
+    )
+    shape = FieldReportGeometry(
+        FieldReportGeometryKind.POLYGON,
+        tuple(FieldCoordinate(*point) for point in points),
+    )
+    reports = (
+        replace(_report("area"), geometry=shape),
+        _report("near", longitude=179.99),
+        _report("far", longitude=0),
+    )
+    (pair,) = FieldReportDuplicateDetector().detect(reports)
+    assert pair.report_ids == ("area", "near")
+
+
+@pytest.mark.parametrize("distance", [float("nan"), float("inf")])
+def test_duplicate_radius_must_be_finite(distance):
+    with pytest.raises(ValueError):
+        FieldReportDuplicateDetector(maximum_distance_km=distance)
+
+
+def test_jpeg_metadata_between_scans_is_removed_without_changing_image_bytes():
+    scan = b"\xff\xda\x00\x02pixels\xff\x00\xe1\xff\xd0more"
+    metadata = b"\xff\xe1\x00\x12Exif\x00\x00GPS SECRET"
+    result = FieldMediaPrivacyService().sanitize(
+        filename="a.jpg",
+        media_type="image/jpeg",
+        content=b"\xff\xd8" + scan + metadata + scan + b"\xff\xd9",
+    )
+    assert result.content == b"\xff\xd8" + scan + scan + b"\xff\xd9"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"\xff\xd8noise\xff\xd9",
+        b"\xff\xd8\xff\xda\x00\x02pixels\xff\xd9trailing\xff\xd9",
+        b"\xff\xd8\xff\xe1\x00\x04\xff\xd9",
+    ],
+)
+def test_jpeg_requires_a_terminal_marker_outside_segments(content):
+    with pytest.raises(ValueError, match="JPEG"):
+        FieldMediaPrivacyService().sanitize(
+            filename="a.jpg", media_type="image/jpeg", content=content
+        )

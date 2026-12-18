@@ -14,8 +14,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from math import isfinite
 from typing import Any
+
+from disaster_monitor.domain.geodesy import geojson_pair, validate_wgs84
 
 
 class RegionRole(StrEnum):
@@ -64,13 +65,7 @@ class Coordinate:
     longitude: float
 
     def __post_init__(self) -> None:
-        if (
-            not isfinite(self.latitude)
-            or not isfinite(self.longitude)
-            or not -90 <= self.latitude <= 90
-            or not -180 <= self.longitude <= 180
-        ):
-            raise ValueError("Imagery coordinates must be finite WGS84 values.")
+        validate_wgs84(latitude=self.latitude, longitude=self.longitude)
 
     def as_geojson(self) -> list[float]:
         """Return the coordinate in GeoJSON longitude/latitude order."""
@@ -120,6 +115,8 @@ class Polygon:
             raise TypeError("Polygon boundaries must be LinearRing values.")
         if abs(_signed_ring_area(self.exterior)) < 1e-12:
             raise ValueError("A polygon exterior must contain a non-zero area.")
+        if any(abs(_signed_ring_area(hole)) < 1e-12 for hole in self.holes):
+            raise ValueError("Polygon holes must contain a non-zero area.")
 
     def as_geojson(self) -> list[list[list[float]]]:
         return [self.exterior.as_geojson(), *(hole.as_geojson() for hole in self.holes)]
@@ -280,7 +277,7 @@ def polygon_from_geojson(value: Mapping[str, Any]) -> MultiPolygon:
     """Parse a Polygon/MultiPolygon GeoJSON object with explicit axis conversion."""
     geometry_type = value.get("type")
     coordinates = value.get("coordinates")
-    if geometry_type not in {"Polygon", "MultiPolygon"} or not isinstance(
+    if geometry_type not in ("Polygon", "MultiPolygon") or not isinstance(
         coordinates, list
     ):
         raise ValueError(
@@ -298,19 +295,8 @@ def polygon_from_geojson(value: Mapping[str, Any]) -> MultiPolygon:
                 raise ValueError("A GeoJSON ring must be a coordinate list.")
             parsed: list[Coordinate] = []
             for raw_coordinate in raw_ring:
-                if (
-                    not isinstance(raw_coordinate, list)
-                    or len(raw_coordinate) != 2
-                    or any(
-                        not isinstance(item, (int, float)) for item in raw_coordinate
-                    )
-                ):
-                    raise ValueError(
-                        "Imagery GeoJSON coordinates must be two numeric values."
-                    )
-                parsed.append(
-                    Coordinate(float(raw_coordinate[1]), float(raw_coordinate[0]))
-                )
+                longitude, latitude = geojson_pair(raw_coordinate)
+                parsed.append(Coordinate(latitude, longitude))
             rings.append(LinearRing(tuple(parsed)))
         polygons.append(Polygon(rings[0], tuple(rings[1:])))
     return MultiPolygon(tuple(polygons))

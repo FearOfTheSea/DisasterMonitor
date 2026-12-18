@@ -27,6 +27,23 @@ def check_cooldown(client: httpx.AsyncClient, url: str) -> None:
             )
 
 
+def retry_after_seconds(value: str | None) -> float | None:
+    """Ignore invalid delays that cannot be scheduled on a UTC clock."""
+    if not value:
+        return None
+    now = datetime.now(UTC)
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            return max(0, (parsedate_to_datetime(value) - now).total_seconds())
+        except (ValueError, TypeError, OverflowError):
+            return None
+    if 0 <= seconds < (datetime.max.replace(tzinfo=UTC) - now).total_seconds():
+        return seconds
+    return None
+
+
 def record_failure(
     client: httpx.AsyncClient,
     response: httpx.Response,
@@ -34,18 +51,7 @@ def record_failure(
     *,
     final_attempt: bool,
 ) -> bool:
-    header = response.headers.get("Retry-After")
-    delay = None
-    if header:
-        try:
-            delay = float(header)
-        except ValueError:
-            try:
-                delay = (
-                    parsedate_to_datetime(header) - datetime.now(UTC)
-                ).total_seconds()
-            except (ValueError, TypeError, OverflowError):
-                pass
+    delay = retry_after_seconds(response.headers.get("Retry-After"))
     defer = delay is not None and delay > 0
     if failure.retryable and (final_attempt or defer):
         _set_cooldown(
@@ -74,6 +80,10 @@ def _set_cooldown(
     client: httpx.AsyncClient, host: str, failure: ProviderFailure, delay: float
 ) -> None:
     hosts = _COOLDOWNS.setdefault(client, {})
+    until = monotonic() + delay
+    # Concurrent requests can finish after a longer Retry-After was recorded.
+    if host in hosts and hosts[host][0] >= until:
+        return
     if len(hosts) >= 128 and host not in hosts:
-        hosts.pop(next(iter(hosts)))
-    hosts[host] = (monotonic() + delay, failure)
+        hosts.pop(min(hosts, key=lambda key: hosts[key][0]))
+    hosts[host] = (until, failure)

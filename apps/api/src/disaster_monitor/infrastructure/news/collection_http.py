@@ -9,10 +9,10 @@ from time import monotonic
 import httpx
 
 from disaster_monitor.domain.collection import CollectionProviderError, FailureOutcome
-from disaster_monitor.infrastructure.news.request_schedule import (
-    NewsJsonSnapshot,
-    _retry_after,
-)
+from disaster_monitor.infrastructure.disaster.http_backoff import retry_after_seconds
+from disaster_monitor.infrastructure.http_adapter import ResponseTooLarge, read_bounded
+
+from .request_schedule import NewsJsonSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +48,7 @@ class CollectionHttp:
         response = await self.get_bytes(url, params)
         try:
             return NewsJsonSnapshot(json.loads(response.body), response.retrieved_at)
-        except (ValueError, TypeError) as error:
+        except (ValueError, RecursionError) as error:
             raise CollectionProviderError(
                 "invalid_response", "News service returned malformed JSON."
             ) from error
@@ -108,22 +108,25 @@ class CollectionHttp:
                             raise CollectionProviderError(
                                 outcome,
                                 f"News service HTTP {response.status_code}.",
-                                _retry_after(response.headers.get("Retry-After")),
+                                retry_after_seconds(
+                                    response.headers.get("Retry-After")
+                                ),
                             )
-                        body = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            body.extend(chunk)
-                            if len(body) > self._maximum_bytes:
-                                raise CollectionProviderError(
-                                    "invalid_response",
-                                    "News response exceeded the byte limit.",
-                                )
+                        body = await read_bounded(response, self._maximum_bytes)
                         return CollectionHttpResponse(
-                            bytes(body),
+                            body,
                             datetime.now(UTC),
                             response.status_code,
                             response.headers.get("Location"),
                         )
+            except ResponseTooLarge as error:
+                raise CollectionProviderError(
+                    "invalid_response", "News response exceeded the byte limit."
+                ) from error
+            except httpx.DecodingError as error:
+                raise CollectionProviderError(
+                    "invalid_response", "News response decoding failed."
+                ) from error
             except (httpx.TransportError, TimeoutError) as error:
                 raise CollectionProviderError(
                     "transport_failed", "News service transport failed or timed out."

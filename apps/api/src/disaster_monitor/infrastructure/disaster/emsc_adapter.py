@@ -3,7 +3,6 @@
 import re
 from datetime import datetime
 from functools import partial
-from math import isfinite
 from urllib.parse import urlencode
 
 from disaster_monitor.application.disaster import (
@@ -29,39 +28,19 @@ from disaster_monitor.domain.disaster import (
     SourceReference,
     point_event_geometry,
 )
-from disaster_monitor.infrastructure.disaster.earthquake_geojson import (
-    earthquake_event,
-    earthquake_feature_batch,
-)
-from disaster_monitor.infrastructure.disaster.errors import (
-    DisasterProviderResponseError,
-    empty_result,
-)
-from disaster_monitor.infrastructure.disaster.fdsn_query import (
-    country_search,
-    worldwide_search,
-)
-from disaster_monitor.infrastructure.disaster.feed_adapter import GeographicFeedAdapter
-from disaster_monitor.infrastructure.disaster.geojson import invalid_event
-from disaster_monitor.infrastructure.disaster.http import captured_snapshot_id
+
+from .earthquake_geojson import earthquake_event, earthquake_feature_batch
+from .errors import DisasterProviderResponseError, empty_result
+from .fdsn_query import country_search, worldwide_search
+from .feed_adapter import GeographicFeedAdapter
+from .feed_fields import require_mapping, require_number, trimmed_text
+from .geojson import invalid_event, point_feature, position
+from .http import captured_snapshot_id
 
 EMSC_QUERY_URL = "https://www.seismicportal.eu/fdsnws/event/1/query"
 _EMSC_CATALOG = "EMSC-RTS"
 _EMSC_RIGHTS_ID = "emsc-fdsn-event-cc-by-4.0"
 _MAX_OFFSHORE_ASSOCIATION_DISTANCE_KM = 100.0
-
-
-def _text(value: object) -> str:
-    return value.strip() if isinstance(value, str) else ""
-
-
-def _number(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} is invalid")
-    parsed = float(value)
-    if not isfinite(parsed):
-        raise ValueError(f"{label} is invalid")
-    return parsed
 
 
 def _place_mentions_country(place: str, country: Country) -> bool:
@@ -125,33 +104,23 @@ class EmscEarthquakeAdapter(GeographicFeedAdapter):
         country_query: DisasterQuery | None = None,
     ) -> tuple[WorldwideDisasterEvent | DisasterEvent | None, ProviderIssue | None]:
         try:
-            if not isinstance(raw_feature, dict):
-                raise ValueError("feature is not an object")
-            if _text(raw_feature.get("type")) != "Feature":
-                raise ValueError("feature type is invalid")
-            properties = raw_feature.get("properties")
-            geometry = raw_feature.get("geometry")
-            if not isinstance(properties, dict) or not isinstance(geometry, dict):
-                raise ValueError("properties or geometry is missing")
-            if _text(geometry.get("type")) != "Point":
-                raise ValueError("geometry is not a point")
-            coordinates = geometry.get("coordinates")
-            if not isinstance(coordinates, list) or len(coordinates) < 2:
-                raise ValueError("coordinates are invalid")
-            event_id = _text(raw_feature.get("id")) or _text(properties.get("unid"))
+            feature = require_mapping(raw_feature, "feature")
+            properties, coordinates = point_feature(feature)
+            latitude, longitude = position(coordinates, "epicenter")
+            event_id = trimmed_text(feature.get("id")) or trimmed_text(
+                properties.get("unid")
+            )
             event_time = normalize_timestamp(properties.get("time"))
             updated_at = normalize_timestamp(properties.get("lastupdate"))
-            location = _text(properties.get("flynn_region"))
-            source_event_id = _text(properties.get("source_id"))
-            source_catalog = _text(properties.get("source_catalog"))
+            location = trimmed_text(properties.get("flynn_region"))
+            source_event_id = trimmed_text(properties.get("source_id"))
+            source_catalog = trimmed_text(properties.get("source_catalog"))
             if not event_id or event_time is None or not location:
                 raise ValueError("identifier, event time, or region is missing")
             if properties.get("lastupdate") is not None and updated_at is None:
                 raise ValueError("last update time is invalid")
-            longitude = _number(coordinates[0], "longitude")
-            latitude = _number(coordinates[1], "latitude")
-            depth_km = _number(properties.get("depth"), "depth")
-            magnitude = _number(properties.get("mag"), "magnitude")
+            depth_km = require_number(properties.get("depth"), "depth")
+            magnitude = require_number(properties.get("mag"), "magnitude")
         except (TypeError, ValueError, OverflowError) as error:
             return None, invalid_event(
                 EmscEarthquakeAdapter.provider_name, index, error

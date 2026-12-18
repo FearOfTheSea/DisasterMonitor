@@ -34,16 +34,13 @@ def require_mapping(value: object, label: str) -> Mapping[str, object]:
 def strict_iso_timestamp(value: object, label: str) -> datetime:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} is missing")
-    text = value.strip()
-    if text.endswith("Z"):
-        text = f"{text[:-1]}+00:00"
     try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError as error:
+        parsed = datetime.fromisoformat(value.strip())
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(UTC)
+    except (ValueError, OverflowError) as error:
         raise ValueError(f"{label} is invalid") from error
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError(f"{label} is not timezone-aware")
-    return parsed.astimezone(UTC)
+    raise ValueError(f"{label} is not timezone-aware")
 
 
 def catalog_time_window(

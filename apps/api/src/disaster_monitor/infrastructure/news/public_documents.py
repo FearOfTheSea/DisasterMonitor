@@ -49,8 +49,8 @@ def public_document_host(url: str) -> str | None:
             any(ord(char) <= 32 or ord(char) == 127 or char == "\\" for char in url)
             or parsed.scheme != "https"
             or not parsed.hostname
-            or parsed.username
-            or parsed.password
+            or parsed.username is not None
+            or parsed.password is not None
             or parsed.port not in (None, 443)
             or parsed.fragment
         ):
@@ -58,6 +58,13 @@ def public_document_host(url: str) -> str | None:
         return parsed.hostname
     except ValueError:
         return None
+
+
+def original_article_url(value: object) -> str | None:
+    """Accept attributed article links, excluding publisher homepages."""
+    if not isinstance(value, str) or not public_document_host(value):
+        return None
+    return value if urlsplit(value).path not in ("", "/") else None
 
 
 class PublicDocumentReader:

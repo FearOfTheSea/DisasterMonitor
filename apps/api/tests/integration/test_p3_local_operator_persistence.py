@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -36,7 +37,6 @@ from disaster_monitor.infrastructure.operator_workspace.json_store import (
 NOW = datetime(2026, 9, 16, 8, tzinfo=UTC)
 
 
-@pytest.mark.asyncio
 async def test_field_reports_and_reviews_survive_store_reconstruction(tmp_path) -> None:
     path = tmp_path / "field-reports.json"
     service = FieldReportService(JsonFieldReportStore(path), clock=lambda: NOW)
@@ -67,8 +67,15 @@ async def test_field_reports_and_reviews_survive_store_reconstruction(tmp_path) 
 
     assert queue == ((await service.list_queue())[0],)
 
+    # Older clients could save a capture time from a device with a fast clock.
+    legacy = json.loads(path.read_text())
+    skewed = (NOW + timedelta(minutes=3)).isoformat()
+    legacy["reports"][0]["captured_at"] = skewed
+    path.write_text(json.dumps(legacy))
+    (loaded,) = await FieldReportService(JsonFieldReportStore(path)).list_queue()
+    assert loaded.captured_at.isoformat() == skewed
 
-@pytest.mark.asyncio
+
 async def test_non_evidence_workspace_survives_store_reconstruction(tmp_path) -> None:
     path = tmp_path / "operator-workspace.json"
     service = OperatorWorkspaceService(
@@ -96,7 +103,6 @@ async def test_non_evidence_workspace_survives_store_reconstruction(tmp_path) ->
     assert state["boundary"] == "non_evidence_operator_state"
 
 
-@pytest.mark.asyncio
 async def test_field_store_does_not_publish_failed_json_write(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -126,7 +132,6 @@ async def test_field_store_does_not_publish_failed_json_write(
     assert await store.report("field-report:second") is None
 
 
-@pytest.mark.asyncio
 async def test_workspace_does_not_publish_failed_json_write(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -142,7 +147,6 @@ async def test_workspace_does_not_publish_failed_json_write(
     assert await store.notes("event-1") == ()
 
 
-@pytest.mark.asyncio
 async def test_import_capacity_failure_removes_media_and_keeps_batch_empty(
     tmp_path,
 ) -> None:
@@ -186,40 +190,65 @@ async def test_import_capacity_failure_removes_media_and_keeps_batch_empty(
     assert not tuple((tmp_path / "media").rglob("*.bin"))
 
 
+def _put_image(store, *, clock=lambda: NOW, jpeg=False):
+    image = FieldMediaPrivacyService(clock=clock, retention_days=1).sanitize(
+        filename="road.jpg" if jpeg else "road.png",
+        media_type="image/jpeg" if jpeg else "image/png",
+        content=b"\xff\xd8\xff\xd9"
+        if jpeg
+        else b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00IEND\xaeB\x60\x82",
+    )
+    store.put(image.lineage, image.content)
+    return image.lineage.media_id
+
+
 def test_expired_field_media_is_deleted_and_not_returned(tmp_path) -> None:
-    admitted_at = NOW - timedelta(days=2)
-    privacy = FieldMediaPrivacyService(clock=lambda: admitted_at, retention_days=1)
-    sanitized = privacy.sanitize(
-        filename="road.png",
-        media_type="image/png",
-        content=b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00IEND\xaeB\x60\x82",
-    )
-    store = FilesystemFieldMediaStore(tmp_path, clock=lambda: admitted_at)
-    store.put(sanitized.lineage, sanitized.content)
-    assert store.get(sanitized.lineage.media_id) is not None
+    def clock():
+        return NOW - timedelta(days=2)
 
+    store = FilesystemFieldMediaStore(tmp_path, clock=clock)
+    media_id = _put_image(store, clock=clock)
+    assert store.get(media_id) is not None
     expired_store = FilesystemFieldMediaStore(tmp_path, clock=lambda: NOW)
-
-    assert expired_store.get(sanitized.lineage.media_id) is None
+    assert expired_store.get(media_id) is None
     assert not tuple(tmp_path.rglob("*.bin"))
 
 
-def test_invalid_field_media_retention_metadata_fails_closed(tmp_path) -> None:
-    privacy = FieldMediaPrivacyService(clock=lambda: NOW, retention_days=1)
-    sanitized = privacy.sanitize(
-        filename="road.png",
-        media_type="image/png",
-        content=b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00IEND\xaeB\x60\x82",
-    )
+@pytest.mark.parametrize(
+    "bad_metadata",
+    [
+        [],
+        {"retention_expires_at": "invalid"},
+        {"retention_expires_at": "2025-01-01"},
+        {"media_type": []},
+        None,
+    ],
+)
+@pytest.mark.parametrize("restart", [False, True])
+def test_invalid_field_media_retention_metadata_fails_closed(
+    tmp_path, bad_metadata, restart
+) -> None:
     store = FilesystemFieldMediaStore(tmp_path, clock=lambda: NOW)
-    store.put(sanitized.lineage, sanitized.content)
-    metadata_path = next(tmp_path.rglob("*.json"))
-    metadata_path.write_text(
-        '{"schema_version":"field-media-lineage.v1",'
-        f'"media_id":"{sanitized.lineage.media_id}",'
-        '"media_type":"image/png","retention_expires_at":"invalid"}',
-        encoding="utf-8",
-    )
-
-    assert store.get(sanitized.lineage.media_id) is None
+    media_id = _put_image(store)
+    path = next(tmp_path.rglob("*.json"))
+    if isinstance(bad_metadata, dict):
+        bad_metadata = json.loads(path.read_text()) | bad_metadata
+    path.write_text(json.dumps(bad_metadata))
+    if restart:
+        store = FilesystemFieldMediaStore(tmp_path, clock=lambda: NOW)
+        assert not path.exists()
+    assert store.get(media_id) is None
     assert not tuple(tmp_path.rglob("*.bin"))
+
+
+def test_cleanup_never_uses_another_files_id_from_metadata(tmp_path):
+    store = FilesystemFieldMediaStore(tmp_path, clock=lambda: NOW)
+    invalid = _put_image(store)
+    path = next(tmp_path.rglob("*.json"))
+    valid = _put_image(store, jpeg=True)
+    path.write_text(
+        json.dumps({"media_id": valid, "retention_expires_at": "2020-01-01T00:00:00Z"})
+    )
+    assert store.purge_expired() == 1
+    assert store.get(valid) is not None
+    assert store.get(invalid) is None

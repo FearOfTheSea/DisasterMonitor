@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -42,10 +42,19 @@ const report = {
   review_revision: 0,
 };
 
+async function openReport() {
+  const user = userEvent.setup();
+  render(<FieldReportWorkbench />);
+  await user.click(screen.getByText('Add field report'));
+  await user.type(screen.getByLabelText('Field report text'), 'Road closed.');
+  return user;
+}
+
 describe('FieldReportWorkbench', () => {
   afterEach(() => cleanup());
 
   beforeEach(() => {
+    vi.clearAllMocks();
     vi.mocked(fetchFieldReports).mockResolvedValue([report]);
     vi.mocked(fetchFieldReviewCapability).mockResolvedValue({
       available: true,
@@ -114,6 +123,64 @@ describe('FieldReportWorkbench', () => {
     expect(await screen.findByText('Report queued as unverified.')).toBeInTheDocument();
   });
 
+  it('rejects blank polygon axes and submits corrected zero coordinates', async () => {
+    const user = await openReport();
+    await user.selectOptions(screen.getByLabelText('Geometry'), 'polygon');
+    const field = screen.getByLabelText(/Polygon coordinates/);
+    const submit = screen.getByRole('button', { name: 'Submit unverified report' });
+    await user.type(field, '1,1{Enter}2,{Enter}2,1{Enter}1,1');
+    await user.click(submit);
+    expect(createFieldReport).not.toHaveBeenCalled();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/longitude/i);
+    await user.clear(field);
+    await user.type(field, '1,1{Enter}2,0{Enter}2,1{Enter}1,1');
+    await user.click(submit);
+    expect(createFieldReport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [1, 1],
+              [2, 0],
+              [2, 1],
+              [1, 1],
+            ],
+          ],
+        },
+      }),
+    );
+  });
+
+  it.each(['Infinity', '181', '0x10'])(
+    'rejects invalid longitude %s before upload',
+    async (value) => {
+      const user = await openReport();
+      await user.type(screen.getByLabelText('Longitude'), value);
+      await user.type(screen.getByLabelText('Latitude'), '21');
+      await user.click(
+        screen.getByRole('button', { name: 'Submit unverified report' }),
+      );
+      expect(createFieldReport).not.toHaveBeenCalled();
+      expect(await screen.findByRole('alert')).toHaveTextContent(/longitude/i);
+    },
+  );
+
+  it('blocks duplicate submissions until the server accepts the report', async () => {
+    const pending = Promise.withResolvers<typeof report>();
+    vi.mocked(createFieldReport).mockReturnValueOnce(pending.promise);
+    const user = await openReport();
+    await user.type(screen.getByLabelText('Longitude'), '0');
+    await user.type(screen.getByLabelText('Latitude'), '0');
+    const submit = screen.getByRole('button', { name: 'Submit unverified report' });
+    await user.dblClick(submit);
+    expect(createFieldReport).toHaveBeenCalledOnce();
+    expect(submit).toBeDisabled();
+    pending.resolve(report);
+    await screen.findByText('Report queued as unverified.');
+    expect(screen.getByLabelText('Field report text')).toHaveValue('');
+  });
+
   it('keeps duplicate decisions human and supports explicit association review', async () => {
     const user = userEvent.setup();
     render(<FieldReportWorkbench selectedIncidentId="event-1" />);
@@ -143,6 +210,39 @@ describe('FieldReportWorkbench', () => {
         }),
       ),
     );
+  });
+
+  it('prevents competing review clicks and keeps the rationale after a failed save', async () => {
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<never>();
+    vi.mocked(reviewFieldReport).mockReturnValueOnce(pending.promise);
+    render(<FieldReportWorkbench />);
+    const reason = await screen.findByLabelText(/Review rationale/);
+    await user.type(reason, 'Not yet confirmed.');
+    const submit = screen.getByRole('button', { name: 'Record field report review' });
+    await user.dblClick(submit);
+    expect(reviewFieldReport).toHaveBeenCalledOnce();
+    expect(reason).toBeDisabled();
+    pending.reject(new Error('Save failed'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save failed');
+    expect(submit).toBeEnabled();
+    expect(reason).toHaveValue('Not yet confirmed.');
+    vi.mocked(fetchFieldReports).mockRejectedValueOnce(new Error('Refresh failed'));
+    await user.click(submit);
+    await screen.findByText('Refresh failed');
+    expect(screen.queryByText(report.text)).not.toBeInTheDocument();
+  });
+
+  it('discards an older queue response after a successful submission', async () => {
+    const initial = Promise.withResolvers<(typeof report)[]>();
+    vi.mocked(fetchFieldReports).mockReturnValueOnce(initial.promise);
+    const user = await openReport();
+    await user.type(screen.getByLabelText('Longitude'), '0');
+    await user.type(screen.getByLabelText('Latitude'), '0');
+    await user.click(screen.getByRole('button', { name: 'Submit unverified report' }));
+    await screen.findByText(report.text);
+    await act(async () => initial.resolve([]));
+    expect(screen.getByText(report.text)).toBeInTheDocument();
   });
 
   it('disables review when trusted identity is unavailable', async () => {

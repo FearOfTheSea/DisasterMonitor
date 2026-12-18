@@ -338,3 +338,11 @@ def test_timestamp_normalization_keeps_distinct_source_time_semantics() -> None:
     assert normalize_timestamp(1_754_402_400_000) == datetime(
         2025, 8, 5, 14, 0, tzinfo=UTC
     )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [True, False, 10**400, "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-02:00"],
+)
+def test_malformed_provider_timestamps_have_no_event_clock(value):
+    assert normalize_timestamp(value) is None

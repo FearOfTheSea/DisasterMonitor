@@ -14,23 +14,23 @@ from disaster_monitor.domain.collection import (
 )
 from disaster_monitor.domain.discovery import DiscoveryArticle
 from disaster_monitor.domain.news import NewsFeedItem
-from disaster_monitor.infrastructure.news.collection_http import CollectionHttp
-from disaster_monitor.infrastructure.news.discovery_feed import _QUERIES, ArticleReader
-from disaster_monitor.infrastructure.news.feeds import _gdelt_item, _gdelt_time
-from disaster_monitor.infrastructure.news.public_document_access import (
-    PublicAccessDeferred,
-)
-from disaster_monitor.infrastructure.news.public_documents import PublicDocumentReader
-from disaster_monitor.infrastructure.news.publisher_document import (
-    parse_publisher_document,
-)
-from disaster_monitor.infrastructure.news.reliefweb_discovery import (
+from disaster_monitor.infrastructure.disaster.http_backoff import retry_after_seconds
+
+from .collection_http import CollectionHttp
+from .discovery_feed import _QUERIES, ArticleReader
+from .feeds import GDELT_ENDPOINT, gdelt_articles, gdelt_parameters
+from .public_document_access import PublicAccessDeferred
+from .public_documents import PublicDocumentReader
+from .publisher_document import parse_publisher_document
+from .reliefweb_discovery import (
     _CATEGORIES,
     _FIELDS,
-    _article,
+    REPORTS_ENDPOINT,
+    configured_app_name,
     reliefweb_citation_page,
+    report_page,
+    report_parameters,
 )
-from disaster_monitor.infrastructure.news.request_schedule import _retry_after
 
 _RELIEFWEB_CITATION = re.compile(
     r"https://reliefweb\.int/(?:node/(?P<node>[0-9]{1,12})|"
@@ -44,7 +44,7 @@ class GdeltCollectionProvider:
     supports_alternates = True
     supports_time_filter = True
     queries = _QUERIES
-    endpoint = "https://api.gdeltproject.org/api/v2/doc/doc"
+    endpoint = GDELT_ENDPOINT
 
     def __init__(
         self,
@@ -65,30 +65,15 @@ class GdeltCollectionProvider:
         requested_end = min(partition.end, datetime.now(UTC))
         snapshot = await self._http.get_json(
             self.endpoint,
-            {
-                "query": partition.query,
-                "mode": "artlist",
-                "format": "json",
-                "sort": "datedesc",
-                "maxrecords": str(self._limit),
-                "startdatetime": _gdelt_time(partition.start),
-                "enddatetime": _gdelt_time(requested_end),
-            },
+            gdelt_parameters(
+                partition.query, partition.start, requested_end, self._limit
+            ),
         )
-        payload = snapshot.payload
-        if not isinstance(payload, dict) or not isinstance(
-            payload.get("articles"), list
-        ):
-            raise CollectionProviderError(
-                "invalid_response", "GDELT returned no valid article list."
-            )
-        raw = payload["articles"]
-        leads = tuple(
-            item
-            for index, value in enumerate(raw)
-            if (item := _gdelt_item(value, index))
-        )
-        capped = len(raw) >= self._limit
+        try:
+            received, leads = gdelt_articles(snapshot.payload)
+        except ValueError as error:
+            raise CollectionProviderError("invalid_response", str(error)) from error
+        capped = received >= self._limit
         can_split = (
             capped
             and not partition.alternate_for
@@ -108,7 +93,7 @@ class GdeltCollectionProvider:
                     depth=partition.depth + 1,
                 ),
             )
-        invalid = len(raw) - len(leads)
+        invalid = received - len(leads)
         return CollectionPage(
             requested_start=partition.start,
             requested_end=requested_end,
@@ -127,7 +112,7 @@ class ReliefWebCollectionProvider:
     supports_alternates = False
     supports_time_filter = True
     queries = _CATEGORIES
-    endpoint = "https://api.reliefweb.int/v2/reports"
+    endpoint = REPORTS_ENDPOINT
 
     def __init__(
         self,
@@ -138,7 +123,7 @@ class ReliefWebCollectionProvider:
         timeout_seconds: float = 15,
         minimum_interval: float = 1,
     ) -> None:
-        self._app_name = (app_name or "").strip()
+        self._app_name = configured_app_name(app_name)
         self._limit = limit
         self._http = CollectionHttp(
             client=client,
@@ -147,49 +132,39 @@ class ReliefWebCollectionProvider:
         )
 
     async def fetch_page(self, partition: CollectionPartition) -> CollectionPage:
-        if not self._has_app_name():
+        if not self._app_name:
             raise CollectionProviderError(
                 "access_refused", "ReliefWeb needs an approved configured appname."
             )
         if partition.publisher_document_alternate:
             return await self._fetch_citation(partition)
-        offset = int(partition.cursor or "0")
-        params = {
-            "appname": self._app_name,
-            "filter[operator]": "AND",
-            "filter[conditions][0][field]": "disaster_type.name",
-            "filter[conditions][0][value]": partition.query,
-            "filter[conditions][1][field]": "date.original",
-            "filter[conditions][1][value][from]": partition.start.isoformat(
-                timespec="seconds"
-            ),
-            "filter[conditions][1][value][to]": partition.end.isoformat(
-                timespec="seconds"
-            ),
-            "sort[]": "date.original:desc",
-            "limit": str(self._limit),
-            "offset": str(offset),
-            **{f"fields[include][{i}]": field for i, field in enumerate(_FIELDS)},
-        }
-        snapshot = await self._http.get_json(self.endpoint, params)
-        payload = snapshot.payload
-        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        cursor = partition.cursor or "0"
+        try:
+            if not cursor.isascii() or not cursor.isdecimal():
+                raise ValueError("Expected an unsigned decimal offset")
+            offset = int(cursor)
+        except ValueError as error:
             raise CollectionProviderError(
-                "invalid_response", "ReliefWeb returned no valid report list."
+                "invalid_response", "ReliefWeb continuation is invalid."
+            ) from error
+        params = report_parameters(
+            self._app_name,
+            partition.query,
+            partition.start,
+            partition.end,
+            offset=offset,
+            limit=self._limit,
+        )
+        snapshot = await self._http.get_json(self.endpoint, params)
+        try:
+            articles, invalid, has_more = report_page(
+                snapshot.payload,
+                retrieved_at=snapshot.retrieved_at,
+                offset=offset,
+                limit=self._limit,
             )
-        raw = payload["data"]
-        articles = tuple(
-            article
-            for value in raw
-            if (article := _article(value, retrieved_at=snapshot.retrieved_at))
-        )
-        total = payload.get("totalCount")
-        has_more = (
-            total > offset + self._limit
-            if isinstance(total, int)
-            else len(raw) >= self._limit
-        )
-        invalid = len(raw) - len(articles)
+        except ValueError as error:
+            raise CollectionProviderError("invalid_response", str(error)) from error
         return CollectionPage(
             requested_start=partition.start,
             requested_end=partition.end,
@@ -200,17 +175,10 @@ class ReliefWebCollectionProvider:
             else (),
         )
 
-    def _has_app_name(self) -> bool:
-        return bool(self._app_name) and self._app_name.lower() not in {
-            "disaster-monitor-local",
-            "change-me",
-            "your-app-name",
-        }
-
     def publisher_citation_partition(
         self, url: str, *, observed_at: datetime, generation: str
     ) -> CollectionPartition | None:
-        if not self._has_app_name() or not _RELIEFWEB_CITATION.fullmatch(url):
+        if not self._app_name or not _RELIEFWEB_CITATION.fullmatch(url):
             return None
         day = observed_at.astimezone(UTC).replace(
             hour=0, minute=0, second=0, microsecond=0
@@ -281,7 +249,7 @@ class PublicCollectionArticleReader:
                 else "article_unavailable",
                 f"Publisher HTTP {error.response.status_code}; "
                 "article access unavailable.",
-                _retry_after(error.response.headers.get("Retry-After")),
+                retry_after_seconds(error.response.headers.get("Retry-After")),
             ) from error
         except ValueError as error:
             raise CollectionProviderError(

@@ -69,6 +69,11 @@ def test_region_evidence_normalizes_country_and_retains_source_semantics() -> No
     "geometry",
     (
         {"type": "Point", "coordinates": [10, 1]},
+        {"type": "Polygon", "coordinates": [[[True, 1], [2, 1], [2, 2], [True, 1]]]},
+        {
+            "type": "Polygon",
+            "coordinates": [[[10**400, 1], [2, 1], [2, 2], [10**400, 1]]],
+        },
         {
             "type": "Polygon",
             "coordinates": [[[10, 1], [11, 1], [11, 2], [10, 2]]],
@@ -82,3 +87,24 @@ def test_region_evidence_normalizes_country_and_retains_source_semantics() -> No
 def test_invalid_or_non_area_geojson_is_rejected(geometry: dict[str, object]) -> None:
     with pytest.raises((TypeError, ValueError)):
         polygon_from_geojson(geometry)
+
+
+def test_equivalent_numeric_geojson_has_one_cache_identity():
+    def parse(number):
+        ring = [[number(x), number(y)] for x, y in [(1, 1), (2, 1), (2, 2), (1, 1)]]
+        return polygon_from_geojson({"type": "Polygon", "coordinates": [ring]})
+
+    assert parse(int).sha256() == parse(float).sha256()
+
+
+def test_zero_area_hole_is_rejected():
+    with pytest.raises(ValueError, match="area"):
+        polygon_from_geojson(
+            {
+                "type": "Polygon",
+                "coordinates": [
+                    [[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]],
+                    [[1, 1], [2, 2], [3, 3], [1, 1]],
+                ],
+            }
+        )

@@ -2,6 +2,7 @@
 
 import asyncio
 
+from disaster_monitor.application.ports.field_reports import FieldReportConflictError
 from disaster_monitor.domain.field_reports import (
     FieldReportReview,
     OperatorObservation,
@@ -22,7 +23,7 @@ class InMemoryFieldReportStore:
             existing = self._reports.get(report.report_id)
             if existing is not None:
                 if existing != report:
-                    raise RuntimeError("Field-report identity was reused.")
+                    raise FieldReportConflictError("Field-report identity was reused.")
                 return False
             if (
                 self._maximum_reports is not None
@@ -37,9 +38,8 @@ class InMemoryFieldReportStore:
         async with self._lock:
             updated = dict(self._reports)
             for report in reports:
-                existing = updated.get(report.report_id)
-                if existing is not None and existing != report:
-                    raise RuntimeError("Field-report identity was reused.")
+                if report.report_id in updated:
+                    raise FieldReportConflictError("Field-report identity was reused.")
                 updated[report.report_id] = report
             if (
                 self._maximum_reports is not None
@@ -81,7 +81,7 @@ class InMemoryFieldReportStore:
             if current is None:
                 raise ValueError("Field report does not exist.")
             if current.review_revision + 1 != review.revision:
-                raise RuntimeError("Field-report review revision is stale.")
+                raise FieldReportConflictError("Field-report review revision is stale.")
             self._persist_record(report, review, observation)
             self._reports[report.report_id] = report
             self._reviews.setdefault(report.report_id, []).append(review)

@@ -17,6 +17,9 @@ def page_identities(url: str, document_url: str | None) -> set[str]:
 
 def _page_identity(value: str) -> str | None:
     """Compare HTTPS page identity without changing retained source URLs."""
+    # urlsplit silently removes tabs and line breaks, changing article identity.
+    if any(char.isspace() or ord(char) < 32 for char in value):
+        return None
     try:
         parts = urlsplit(value)
         if (

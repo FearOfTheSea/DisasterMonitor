@@ -50,18 +50,13 @@ from disaster_monitor.infrastructure.geography.us_subnational import (
     US_SUBNATIONAL_PLACE_TERMS,
 )
 
+from .feed_fields import finite_number, require_mapping, require_number, trimmed_text
+from .geojson import point_feature, position
+
 USGS_QUERY_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 _MAX_OFFSHORE_ASSOCIATION_DISTANCE_KM = 100.0
 _MAX_NAMED_PLACE_OFFSHORE_DISTANCE_KM = 500.0
 _NAMED_PLACE_SEARCH_MARGIN_DEGREES = 5.0
-
-
-def _number(value: object) -> float | None:
-    return float(value) if isinstance(value, (int, float)) else None
-
-
-def _text(value: object) -> str:
-    return value.strip() if isinstance(value, str) else ""
 
 
 def _place_mentions_country(place: str, country: Country) -> bool:
@@ -130,32 +125,21 @@ class UsgsEarthquakeAdapter(GeographicFeedAdapter):
         snapshot_id: str | None,
     ) -> tuple[DisasterEvent | WorldwideDisasterEvent | None, ProviderIssue | None]:
         try:
-            if not isinstance(raw_feature, dict):
-                raise ValueError("feature is not an object")
-            properties = raw_feature.get("properties")
-            geometry = raw_feature.get("geometry")
-            if not isinstance(properties, dict) or not isinstance(geometry, dict):
-                raise ValueError("properties or geometry is missing")
-            coordinates = geometry.get("coordinates")
-            if not isinstance(coordinates, list) or len(coordinates) < 3:
-                raise ValueError("coordinates are invalid")
+            feature = require_mapping(raw_feature, "feature")
+            properties, coordinates = point_feature(feature)
+            latitude, longitude = position(coordinates, "epicenter")
             event_time = normalize_timestamp(properties.get("time"))
-            event_id = _text(raw_feature.get("id"))
+            event_id = trimmed_text(feature.get("id"))
             if not event_id or event_time is None:
                 raise ValueError("identifier or event time is missing")
-            longitude, latitude, depth_km = (
-                float(coordinates[0]),
-                float(coordinates[1]),
-                float(coordinates[2]),
-            )
-            if country_query is None:
-                if not -180 <= longitude <= 180 or not -90 <= latitude <= 90:
-                    raise ValueError("coordinates are outside the world extent")
-                if depth_km < 0:
-                    raise ValueError("depth is negative")
+            if len(coordinates) < 3:
+                raise ValueError("depth is missing")
+            depth_km = require_number(coordinates[2], "depth")
+            if country_query is None and depth_km < 0:
+                raise ValueError("depth is negative")
         except (TypeError, ValueError, OverflowError) as error:
             return None, invalid_event(self.provider_name, index, error)
-        place = _text(properties.get("place"))
+        place = trimmed_text(properties.get("place"))
         geography_status = EventGeographyStatus.IN_COUNTRY
         if country_query is not None and not self._geography.contains(
             country_query.country, latitude, longitude
@@ -187,7 +171,7 @@ class UsgsEarthquakeAdapter(GeographicFeedAdapter):
                     detail=f"feature[{index}] coordinate failed country validation",
                 )
             geography_status = EventGeographyStatus.COUNTRY_ASSOCIATED_OFFSHORE
-        url = _text(properties.get("url"))
+        url = trimmed_text(properties.get("url"))
         try:
             validate_network_target(url, self.allowed_hosts)
         except DisasterProviderResponseError:
@@ -196,7 +180,7 @@ class UsgsEarthquakeAdapter(GeographicFeedAdapter):
         source = SourceReference(
             source_id=self.source_id,
             publisher="United States Geological Survey",
-            title=_text(properties.get("title")) or "USGS earthquake event",
+            title=trimmed_text(properties.get("title")) or "USGS earthquake event",
             canonical_url=url,
             published_at=event_time,
             updated_at=updated_at,
@@ -206,13 +190,13 @@ class UsgsEarthquakeAdapter(GeographicFeedAdapter):
         )
         event_geometry = point_event_geometry(latitude, longitude, source)
         measurements: list[EventMeasurement] = []
-        magnitude = _number(properties.get("mag"))
+        magnitude = finite_number(properties.get("mag"))
         if magnitude is not None:
             measurements.append(
                 EventMeasurement(MeasurementKind.MAGNITUDE, magnitude, source=source)
             )
-        intensity = properties.get("mmi")
-        if isinstance(intensity, (int, float)):
+        intensity = finite_number(properties.get("mmi"))
+        if intensity is not None:
             measurements.append(
                 EventMeasurement(
                     MeasurementKind.INTENSITY, f"MMI {intensity}", source=source
@@ -221,7 +205,7 @@ class UsgsEarthquakeAdapter(GeographicFeedAdapter):
         measurements.append(
             EventMeasurement(MeasurementKind.DEPTH, depth_km, "km", source=source)
         )
-        significance = _number(properties.get("sig"))
+        significance = finite_number(properties.get("sig"))
         if significance is not None:
             measurements.append(
                 EventMeasurement(
@@ -240,7 +224,7 @@ class UsgsEarthquakeAdapter(GeographicFeedAdapter):
             country=country,
             geography_status=geography_status,
             is_aftershock=country is not None
-            and "aftershock" in _text(properties.get("title")).lower(),
+            and "aftershock" in trimmed_text(properties.get("title")).lower(),
         )
         return event, None
 

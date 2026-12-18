@@ -6,6 +6,7 @@ import base64
 import binascii
 from dataclasses import asdict
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
@@ -179,14 +180,11 @@ async def create_evidence_package(body: EvidencePackageCreateRequest) -> Respons
             software_version=body.software_version,
             policy_versions=tuple(body.policy_versions),
         )
+    filename = quote(f"evidence-{body.incident_id}.zip", safe="")
     return Response(
         content,
         media_type="application/zip",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="evidence-{body.incident_id}.zip"'
-            )
-        },
+        headers={"Content-Disposition": (f"attachment; filename*=UTF-8''{filename}")},
     )
 
 

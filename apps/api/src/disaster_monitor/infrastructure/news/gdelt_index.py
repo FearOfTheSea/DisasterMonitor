@@ -30,26 +30,33 @@ class GdeltIndexProvider:
     _missing_notice: str
     _invalid_notice: str
     _cursor_error: str
-    _decoded_limit_error: str
+    _default_timeout: float
+    _default_decoded_bytes: int
     _decoded_limit: int
     _download_limit: int
 
     def __init__(
         self,
         *,
-        client: httpx.AsyncClient | None,
-        timeout_seconds: float,
-        minimum_interval: float,
-        maximum_decoded_bytes: int,
-        clock: Callable[[], datetime] | None,
+        client: httpx.AsyncClient | None = None,
+        timeout_seconds: float | None = None,
+        minimum_interval: float = 1,
+        maximum_decoded_bytes: int | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
+        if maximum_decoded_bytes is None:
+            maximum_decoded_bytes = self._default_decoded_bytes
         if not 1000 <= maximum_decoded_bytes <= self._decoded_limit:
-            raise ValueError(self._decoded_limit_error)
+            raise ValueError(
+                f"Decoded byte limit must be between 1000 and {self._decoded_limit}."
+            )
         self._maximum_decoded_bytes = maximum_decoded_bytes
         self._clock = clock or (lambda: datetime.now(UTC))
         self._http = CollectionHttp(
             client=client,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=self._default_timeout
+            if timeout_seconds is None
+            else timeout_seconds,
             minimum_interval=minimum_interval,
             maximum_bytes=self._download_limit,
         )

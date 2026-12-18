@@ -191,18 +191,43 @@ async def test_usgs_adapter_rejects_malformed_unexpected_or_oversized_payloads(
     await client.aclose()
 
 
-async def test_usgs_keeps_valid_feature_when_sibling_is_malformed() -> None:
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        None,
+        {"type": "LineString", "coordinates": [140, 36, 20]},
+        {"type": "Point", "coordinates": [140, 36, True]},
+        {"type": "Point", "coordinates": [140, 36, float("inf")]},
+        {"type": "Point", "coordinates": [140, 91, 20]},
+    ],
+)
+async def test_usgs_keeps_valid_feature_when_sibling_is_malformed(geometry):
     payload = usgs_payload()
-    payload["features"].append({})  # type: ignore[union-attr]
-    client = client_for(payload)
-
-    result = await UsgsEarthquakeAdapter(
-        geography=CATALOG, client=client
-    ).find_recent_events(QUERY, now=NOW)
-
+    features = payload["features"]
+    features.append(
+        {**features[0], "id": "invalid", "geometry": geometry} if geometry else {}
+    )
+    async with client_for(payload) as client:
+        result = await UsgsEarthquakeAdapter(
+            geography=CATALOG, client=client
+        ).find_recent_events(QUERY, now=NOW)
     assert [event.event_id for event in result.records] == ["usgs:us7000fixture"]
     assert result.issues[0].reason_code == "invalid_record"
-    await client.aclose()
+
+
+@pytest.mark.parametrize("invalid", [True, float("nan"), 10**400])
+async def test_usgs_keeps_event_without_malformed_optional_measurements(invalid):
+    payload = usgs_payload()
+    payload["features"][0]["properties"].update(
+        mag=invalid, sig=invalid, mmi=invalid, updated=invalid
+    )
+    async with client_for(payload) as client:
+        result = await UsgsEarthquakeAdapter(
+            geography=CATALOG, client=client
+        ).find_recent_events(QUERY, now=NOW)
+    (event,) = result.records
+    assert event.source.updated_at is None
+    assert [m.kind for m in event.measurements] == [MeasurementKind.DEPTH]
 
 
 @pytest.mark.asyncio

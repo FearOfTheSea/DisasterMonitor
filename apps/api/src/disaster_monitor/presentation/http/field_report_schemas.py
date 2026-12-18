@@ -32,7 +32,9 @@ class FieldReportCreateRequest(BaseModel):
     submitter_channel: str = Field(min_length=1, max_length=100)
     geometry: FieldGeometryRequest
     location_precision: LocationPrecision
-    location_uncertainty_m: float | None = Field(default=None, gt=0, le=100_000)
+    location_uncertainty_m: float | None = Field(
+        default=None, gt=0, le=100_000, strict=True
+    )
     attachments: list[FieldAttachmentRequest] = Field(
         default_factory=list, max_length=4
     )
