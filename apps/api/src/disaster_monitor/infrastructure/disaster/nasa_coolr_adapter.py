@@ -346,7 +346,7 @@ class NasaCoolrLandslideAdapter(NasaEventCatalog):
         snapshot_id = captured_snapshot_id(capture)
         records: list[WorldwideDisasterEvent | DisasterEvent] = []
         issues: list[ProviderIssue] = []
-        for index, raw_feature in enumerate(raw_features[:_MAX_RECORDS]):
+        for index, raw_feature in enumerate(raw_features[:result_limit]):
             record, issue = self._parse_feature(
                 raw_feature,
                 now=now,
@@ -361,7 +361,10 @@ class NasaCoolrLandslideAdapter(NasaEventCatalog):
             if issue is not None:
                 issues.append(issue)
         records, issues = self._finalize_records(records, issues)
-        scan_complete = len(raw_features) < result_limit
+        scan_complete = (
+            len(raw_features) < result_limit
+            and response.get("exceededTransferLimit", False) is False
+        )
         if not scan_complete:
             issues.append(
                 ProviderIssue(

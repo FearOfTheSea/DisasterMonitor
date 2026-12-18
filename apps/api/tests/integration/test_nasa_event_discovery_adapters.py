@@ -414,3 +414,29 @@ async def test_bad_lineage_links_do_not_discard_or_misattribute_the_wildfire(lin
         )
     (event,) = result.records
     assert not event.lineage_ids
+
+
+async def test_eonet_country_result_at_request_cap_is_incomplete(monkeypatch):
+    monkeypatch.setattr(
+        "disaster_monitor.infrastructure.disaster.nasa_eonet_adapter._MAX_EVENTS", 1
+    )
+    async with client_for(load_fixture("nasa_eonet_wildfires.json"), []) as client:
+        adapter = NasaEonetWildfireAdapter(
+            client=client, geography=StaticCountryCatalog()
+        )
+        result = await adapter.find_recent_events(
+            five_day_query(Disaster.WILDFIRE), now=NOW
+        )
+    assert len(result.records) == 1
+    assert not result.scan_complete
+
+
+async def test_nasa_catalog_skips_empty_requests():
+    requests = []
+    async with client_for(
+        load_fixture("nasa_eonet_wildfires.json"), requests
+    ) as client:
+        result = await NasaEonetWildfireAdapter(client=client).find_worldwide_events(
+            WorldwideDisasterQuery(Disaster.WILDFIRE, limit=0), now=NOW
+        )
+    assert not requests and not result.records

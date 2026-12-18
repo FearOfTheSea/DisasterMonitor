@@ -516,3 +516,38 @@ async def test_http_failures_keep_typed_issue_and_bounded_retry(
     if status == 403:
         assert "denied access" in result.issues[0].message
     await client.aclose()
+
+
+async def test_earthquake_overflow_is_counted_without_parsing_extra_features():
+    payload = usgs_payload()
+    features = payload["features"]
+    assert isinstance(features, list)
+    features.append(None)
+    async with client_for(payload) as client:
+        result = await UsgsEarthquakeAdapter(
+            geography=CATALOG, client=client
+        ).find_worldwide_events(
+            WorldwideDisasterQuery(Disaster.EARTHQUAKE, limit=1), now=NOW
+        )
+    assert len(result.records) == 1
+    assert result.records_seen == 2 and not result.scan_complete
+    assert [issue.reason_code for issue in result.issues] == [
+        "acquisition_limit_reached"
+    ]
+
+
+async def test_usgs_skips_unrelated_hazards_and_empty_requests():
+    async with client_for(usgs_payload()) as client:
+        adapter = UsgsEarthquakeAdapter(geography=CATALOG, client=client)
+        for query in (
+            WorldwideDisasterQuery(Disaster.FLOOD),
+            WorldwideDisasterQuery(Disaster.EARTHQUAKE, limit=0),
+        ):
+            assert not (await adapter.find_worldwide_events(query, now=NOW)).records
+        country = DisasterQuery(
+            disaster=Disaster.FLOOD,
+            country=JAPAN,
+            time_intent="latest",
+            focus=("event_overview",),
+        )
+        assert not (await adapter.find_recent_events(country, now=NOW)).records

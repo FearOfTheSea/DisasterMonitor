@@ -93,6 +93,7 @@ class NasaEventCatalog(OptionalGeographyFeedAdapter, ABC):
         if (
             not isinstance(query, WorldwideDisasterQuery)
             or query.disaster is not self._disaster
+            or query.limit <= 0
         ):
             return ProviderBatch()
         result = await self._find(query, now=now, country=None)

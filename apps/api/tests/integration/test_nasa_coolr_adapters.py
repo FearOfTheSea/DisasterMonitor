@@ -330,3 +330,22 @@ async def test_coolr_uses_objectid_fallback_and_keeps_http_failure_typed() -> No
     assert batch.issues[0].reason_code == "http_server_error"
     assert attempts == 2
     await failing_client.aclose()
+
+
+@pytest.mark.parametrize("limit, transfer_limited", [(1, False), (50, True)])
+async def test_coolr_honors_local_bound_and_service_transfer_limit(
+    limit, transfer_limited
+):
+    first = load_fixture("nasa_coolr_landslides.json")["features"][0]
+    features = [first] if transfer_limited else [first, None]
+    async with client_for(
+        {"features": features, "exceededTransferLimit": transfer_limited}, []
+    ) as client:
+        result = await NasaCoolrLandslideAdapter(client=client).find_worldwide_events(
+            WorldwideDisasterQuery(Disaster.LANDSLIDE, limit=limit), now=NOW
+        )
+    assert len(result.records) == 1
+    assert not result.scan_complete and result.records_seen == len(features)
+    assert [issue.reason_code for issue in result.issues] == [
+        "acquisition_limit_reached"
+    ]

@@ -21,6 +21,7 @@ from disaster_monitor.application.ports.temporal_normalization import (
 from disaster_monitor.domain.disaster import (
     BoundaryValidationQuality,
     Country,
+    Disaster,
     DisasterEvent,
     EventGeographyStatus,
     EventMeasurement,
@@ -231,6 +232,8 @@ class UsgsEarthquakeAdapter(GeographicFeedAdapter):
     async def find_recent_events(
         self, query: DisasterQuery, *, now: datetime
     ) -> ProviderBatch[DisasterEvent]:
+        if query.disaster is not Disaster.EARTHQUAKE:
+            return ProviderBatch()
         start, end = retrieval_time_bounds(query, now=now)
         result = await self._fetch(
             build_usgs_params(query, now=now),
@@ -250,6 +253,8 @@ class UsgsEarthquakeAdapter(GeographicFeedAdapter):
         self, query: WorldwideDisasterQuery, *, now: datetime
     ) -> ProviderBatch[WorldwideDisasterEvent]:
         """Find bounded worldwide events without assigning a synthetic country."""
+        if query.disaster is not Disaster.EARTHQUAKE or query.limit <= 0:
+            return ProviderBatch()
         start, end = worldwide_retrieval_time_bounds(query, now=now)
         result = await self._fetch(
             build_worldwide_usgs_params(query, now=now),

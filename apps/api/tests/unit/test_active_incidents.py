@@ -657,3 +657,47 @@ async def test_country_watch_uses_overlap_for_events_and_acquisitions():
     assert [item.event_id for item in result.incidents] == ["ongoing"]
     assert [item.event_id for item in result.observations] == ["inside"]
     assert result.coverage.records_seen == 6
+
+
+@pytest.mark.parametrize("retrieve", [_worldwide_flood_batch, _country_flood_batch])
+async def test_explicit_incomplete_issue_overrides_default_scan_flag(retrieve):
+    issue = ProviderIssue(
+        "Floods", "Some pages unavailable", reason_code="incomplete_scan"
+    )
+    result = await retrieve(ProviderBatch(issues=(issue,)))
+    assert result.coverage.truncated and not result.coverage.scan_complete
+    assert not result.successful
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [{"records_seen": count} for count in (-1, 0, True, "1", float("nan"), 2**31)]
+    + [
+        {"issues": (None,)},
+        {"issues": (ProviderIssue("Floods", "invalid", reason_code=[]),)},
+        {"scan_complete": "false"},
+    ],
+)
+async def test_malformed_diagnostics_do_not_discard_valid_events(metadata):
+    valid = _event("floods", Disaster.FLOOD, "kept", NOW)
+    result = await _worldwide_flood_batch(ProviderBatch((valid,), **metadata))
+    assert [event.event_id for event in result.incidents] == ["kept"]
+    (attempt,) = result.provider_attempts
+    assert attempt.records_seen == 1 and attempt.parse_failure
+    assert attempt.outcome is ProviderAttemptOutcome.INCOMPLETE
+    assert result.coverage.truncated and result.warnings
+
+
+async def test_invalid_country_record_does_not_drop_usable_sibling():
+    valid = DisasterEvent(
+        "kept",
+        Disaster.FLOOD,
+        "Japan",
+        StaticCountryCatalog().get_by_alpha3("JPN"),
+        NOW,
+        _source("floods", NOW),
+    )
+    result = await _country_flood_batch(ProviderBatch((None, valid)))
+    assert [event.event_id for event in result.incidents] == ["kept"]
+    assert result.coverage.state is IncidentCoverageState.DEGRADED
+    assert result.warnings and result.coverage.records_seen == 2

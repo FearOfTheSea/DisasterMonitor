@@ -53,8 +53,11 @@ from disaster_monitor.application.sources.provider_registry import (
     ProviderRole,
 )
 from disaster_monitor.domain.disaster import (
+    Country,
     Disaster,
+    DisasterEvent,
     IncidentWatch,
+    SourceReference,
 )
 from disaster_monitor.domain.disaster_types import event_temporality_overlaps
 from disaster_monitor.domain.operations import ProviderAttempt, ProviderAttemptOutcome
@@ -151,7 +154,15 @@ class IncidentRetrieval:
         start = now - timedelta(days=query.time_window_days)
         physical_records = []
         observations = []
+        malformed = False
         for record in batch.records:
+            if not (
+                isinstance(record, DisasterEvent)
+                and isinstance(record.country, Country)
+                and isinstance(record.source, SourceReference)
+            ):
+                malformed = True
+                continue
             if (
                 record.disaster is not watch.disaster
                 or record.country.alpha3_code != country.alpha3_code
@@ -172,7 +183,13 @@ class IncidentRetrieval:
         retained = _ordered(country_incident(identity) for identity in identities)[
             : query.limit_per_disaster
         ]
-        material_issues, scan_complete = _scan_diagnostics(batch)
+        material_issues, scan_complete, records_seen = _scan_diagnostics(batch)
+        if malformed:
+            material_issues += (
+                ProviderIssue(
+                    "Event discovery", "An invalid country event was excluded."
+                ),
+            )
         return _retrieval_result(
             watch.disaster,
             selection.registrations,
@@ -182,7 +199,7 @@ class IncidentRetrieval:
             degraded=bool(material_issues),
             retryable=any(issue.retryable for issue in material_issues),
             scan_complete=scan_complete,
-            records_seen=_records_seen(batch),
+            records_seen=records_seen,
         )
 
     async def worldwide(
@@ -370,7 +387,7 @@ class IncidentRetrieval:
                     "A worldwide event has no trusted country association and is "
                     "retained as a countryless incident."
                 )
-        material_issues, scan_complete = _scan_diagnostics(batch)
+        material_issues, scan_complete, records_seen = _scan_diagnostics(batch)
         warnings.extend(issue.message for issue in material_issues)
         retryable = any(issue.retryable for issue in material_issues)
         if not batch.records and scan_complete:
@@ -395,7 +412,7 @@ class IncidentRetrieval:
             http_status=(
                 attempt_issue.http_status if attempt_issue is not None else None
             ),
-            records_seen=_records_seen(batch),
+            records_seen=records_seen,
             published_at=max(publication_times, default=None),
             parse_failure=any(
                 issue.reason_code in {"invalid_payload", "schema_changed"}
@@ -417,19 +434,54 @@ class IncidentRetrieval:
         )
 
 
-def _records_seen[T](batch: ProviderBatch[T]) -> int:
-    return len(batch.records) if batch.records_seen is None else batch.records_seen
+def _valid_issue(issue: object) -> bool:
+    return (
+        isinstance(issue, ProviderIssue)
+        and isinstance(issue.message, str)
+        and bool(issue.message.strip())
+        and isinstance(issue.reason_code, str)
+        and bool(issue.reason_code.strip())
+        and isinstance(issue.retryable, bool)
+        and (
+            issue.http_status is None
+            or (type(issue.http_status) is int and 100 <= issue.http_status <= 599)
+        )
+    )
 
 
 def _scan_diagnostics[T](
     batch: ProviderBatch[T],
-) -> tuple[tuple[ProviderIssue, ...], bool]:
-    issues = tuple(
-        issue for issue in batch.issues if issue.reason_code != "empty_result"
+) -> tuple[tuple[ProviderIssue, ...], bool, int]:
+    raw = batch.issues if isinstance(batch.issues, (tuple, list)) else ()
+    valid = tuple(issue for issue in raw if _valid_issue(issue))
+    issues = tuple(issue for issue in valid if issue.reason_code != "empty_result")
+    count = len(batch.records) if batch.records_seen is None else batch.records_seen
+    malformed = (
+        raw is not batch.issues
+        or len(valid) != len(raw)
+        or not isinstance(batch.scan_complete, bool)
     )
-    complete = batch.scan_complete and not any(
-        issue.reason_code in {"pagination_limit_reached", "acquisition_limit_reached"}
-        for issue in issues
+    if type(count) is not int or not len(batch.records) <= count <= 2**31 - 1:
+        count = len(batch.records)
+        malformed = True
+    if malformed:
+        issues += (
+            ProviderIssue(
+                "Event discovery", "The provider returned invalid scan metadata."
+            ),
+        )
+    complete = (
+        not malformed
+        and batch.scan_complete
+        and not any(
+            issue.reason_code
+            in {
+                "pagination_limit_reached",
+                "acquisition_limit_reached",
+                "incomplete_scan",
+            }
+            for issue in issues
+        )
     )
     if not complete and not issues:
         issues = (
@@ -439,7 +491,7 @@ def _scan_diagnostics[T](
                 reason_code="incomplete_scan",
             ),
         )
-    return issues, complete
+    return issues, complete, count
 
 
 def _ordered(items: Iterable[ActiveIncident]) -> tuple[ActiveIncident, ...]:

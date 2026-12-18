@@ -82,7 +82,7 @@ def earthquake_feature_batch[Event](
         reason=schema_failure,
         list_label=f"{schema_provider} GeoJSON",
     )
-    events, issues = parse_features(features, parse_feature)
+    events, issues = parse_features(features[:limit], parse_feature)
     if events and approximate_country:
         issues.append(
             ProviderIssue(

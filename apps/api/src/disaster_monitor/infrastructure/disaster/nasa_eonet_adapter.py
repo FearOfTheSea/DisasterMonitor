@@ -296,11 +296,7 @@ class NasaEonetWildfireAdapter(NasaEventCatalog):
         records: list[WorldwideDisasterEvent | DisasterEvent] = []
         issues: list[ProviderIssue] = []
         snapshot_id = captured_snapshot_id(capture)
-        result_limit = (
-            min(_MAX_EVENTS, max(1, query.limit))
-            if isinstance(query, WorldwideDisasterQuery)
-            else _MAX_EVENTS
-        )
+        result_limit = int(params["limit"])
         for index, raw_event in enumerate(raw_events[:result_limit]):
             record, event_issues = self._parse_event(
                 raw_event,
@@ -315,14 +311,10 @@ class NasaEonetWildfireAdapter(NasaEventCatalog):
                 records.append(record)
             issues.extend(event_issues)
         records, issues = self._finalize_records(records, issues)
-        scan_reached_limit = (
-            isinstance(query, WorldwideDisasterQuery)
-            and len(raw_events) >= result_limit
-        )
         return ProviderBatch(
             tuple(records),
             tuple(issues),
-            scan_complete=not scan_reached_limit,
+            scan_complete=len(raw_events) < result_limit,
             records_seen=len(raw_events),
         )
 
