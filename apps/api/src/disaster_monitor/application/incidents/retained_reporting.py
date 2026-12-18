@@ -3,14 +3,14 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from disaster_monitor.application.incidents.discovery_report_versions import (
-    publisher_article_version,
-)
 from disaster_monitor.application.ports.reporting_captures import (
     ReportingCaptureReader,
     reporting_capture_id,
 )
-from disaster_monitor.domain.discovery import DiscoveryArticle
+from disaster_monitor.domain.discovery import (
+    DiscoveryArticle,
+    publisher_article_version,
+)
 
 _TEXT_PAGE_SIZE = 4000
 

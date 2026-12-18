@@ -4,6 +4,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from disaster_monitor.application.incidents.discovery_report_versions import (
+    assess_article_versions,
+)
+from disaster_monitor.application.incidents.discovery_scan import (
+    DiscoveryScanService,
+)
 from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.discovery import (
     DiscoveryArticle,
@@ -12,7 +18,11 @@ from disaster_monitor.domain.discovery import (
     assess_article,
     group_reports,
 )
+from disaster_monitor.domain.events import point_event_geometry
 from disaster_monitor.domain.evidence_types import SourceReference
+from disaster_monitor.infrastructure.operations.file_discovery_store import (
+    FileDiscoveryStore,
+)
 
 NOW = datetime(2026, 10, 17, 12, tzinfo=UTC)
 
@@ -189,116 +199,96 @@ def test_unknown_dates_attach_only_to_an_already_eligible_explicit_event():
     assert any(r.article.source.published_at is None for r in groups[0].reports)
 
 
+class Feed:
+    source_id = "fixture"
+
+    def __init__(self, *batches, gate=None):
+        self.batches = batches
+        self.gate = gate
+        self.calls = 0
+
+    async def discover(self, *, interval):
+        self.calls += 1
+        if self.gate:
+            await self.gate.wait()
+        for batch in self.batches:
+            yield batch
+
+
+async def run_scan(store, *batches, **options):
+    service = DiscoveryScanService(
+        (Feed(*batches),), store, clock=lambda: NOW, **options
+    )
+    try:
+        run = await service.start(7)
+        await service.wait(run.scan_id)
+        return await service.get(run.scan_id)
+    finally:
+        await service.aclose()
+
+
 async def test_terminal_storage_failure_is_explicit_instead_of_running_forever(
     tmp_path,
 ):
-    from disaster_monitor.application.incidents.discovery_scan import (
-        DiscoveryScanService,
-    )
-    from disaster_monitor.infrastructure.operations.file_discovery_store import (
-        FileDiscoveryStore,
-    )
-
     class Store(FileDiscoveryStore):
         async def save(self, run):
             if run.status != "running":
                 raise OSError("controlled disk failure")
             await super().save(run)
 
-    class Feed:
-        source_id = "fixture"
-
-        async def discover(self, *, interval):
-            yield DiscoveryBatch(articles=(article(),), successful_operations=1)
-
-    service = DiscoveryScanService((Feed(),), Store(tmp_path), clock=lambda: NOW)
-    run = await service.start(7)
-    await service.wait(run.scan_id)
-    result = await service.get(run.scan_id)
+    result = await run_scan(
+        Store(tmp_path), DiscoveryBatch(articles=(article(),), successful_operations=1)
+    )
     assert result.status == "incomplete"
     assert result.events
     assert any("persistence" in issue for issue in result.issues)
-    await service.aclose()
 
 
-@pytest.mark.asyncio
-async def test_scan_sharing_partial_failure_empty_failure_and_truncation(tmp_path):
-    from disaster_monitor.application.incidents.discovery_scan import (
-        DiscoveryScanService,
-    )
-    from disaster_monitor.infrastructure.operations.file_discovery_store import (
-        FileDiscoveryStore,
-    )
-
+async def test_shared_scan_retains_early_results_after_partial_failure(tmp_path):
     gate = asyncio.Event()
-
-    class Feed:
-        source_id = "fixture"
-        calls = 0
-
-        async def discover(self, *, interval):
-            self.calls += 1
-            await gate.wait()
-            yield DiscoveryBatch(articles=(article(),), successful_operations=1)
-            yield DiscoveryBatch(
-                issues=("fixture partition failed",),
-                failed_operations=1,
-                truncated=True,
-            )
-
-    feed = Feed()
+    feed = Feed(
+        DiscoveryBatch(articles=(article(),), successful_operations=1),
+        DiscoveryBatch(
+            issues=("fixture partition failed",), failed_operations=1, truncated=True
+        ),
+        gate=gate,
+    )
     service = DiscoveryScanService(
         (feed,), FileDiscoveryStore(tmp_path), clock=lambda: NOW
     )
-    one, two = await asyncio.gather(service.start(7), service.start(7))
-    assert one.scan_id == two.scan_id
-    assert one.status == "running"
-    gate.set()
-    await service.wait(one.scan_id)
-    result = await service.get(one.scan_id)
-    assert feed.calls == 1
-    assert result.status == "incomplete"
-    assert len(result.events) == 1
-    assert result.events[0].geometry is None
-    assert result.issues
-    assert (await FileDiscoveryStore(tmp_path).read(one.scan_id)) == result
-    await service.aclose()
+    try:
+        one, two = await asyncio.gather(service.start(7), service.start(7))
+        assert one.scan_id == two.scan_id
+        assert one.status == "running"
+        gate.set()
+        await service.wait(one.scan_id)
+        result = await service.get(one.scan_id)
+        assert feed.calls == 1
+        assert result.status == "incomplete" and result.truncated
+        assert len(result.events) == 1
+        assert result.events[0].geometry is None
+        assert result.issues
+        assert await FileDiscoveryStore(tmp_path).read(one.scan_id) == result
+    finally:
+        await service.aclose()
 
-    for batch, expected in (
+
+@pytest.mark.parametrize(
+    "batch, expected",
+    [
         (DiscoveryBatch(successful_operations=1), "completed"),
         (DiscoveryBatch(failed_operations=1, issues=("failed",)), "failed"),
-    ):
-
-        class ResultFeed:
-            source_id = "result"
-
-            def __init__(self, result):
-                self.result = result
-
-            async def discover(self, *, interval):
-                yield self.result
-
-        service = DiscoveryScanService(
-            (ResultFeed(batch),), FileDiscoveryStore(tmp_path), clock=lambda: NOW
-        )
-        run = await service.start(1)
-        await service.wait(run.scan_id)
-        result = await service.get(run.scan_id)
-        assert result.status == expected
-        assert result.events == ()
-        await service.aclose()
+    ],
+)
+async def test_empty_scan_preserves_provider_outcome(tmp_path, batch, expected):
+    result = await run_scan(FileDiscoveryStore(tmp_path), batch)
+    assert result.status == expected
+    assert result.events == ()
 
 
 async def test_timeout_retains_results_and_restart_marks_interruption(
     tmp_path,
 ):
-    from disaster_monitor.application.incidents.discovery_scan import (
-        DiscoveryScanService,
-    )
-    from disaster_monitor.infrastructure.operations.file_discovery_store import (
-        FileDiscoveryStore,
-    )
-
     class SlowFeed:
         source_id = "slow"
 
@@ -359,24 +349,12 @@ def test_recent_retrospective_article_qualifies_without_claiming_recent_onset():
 async def test_ten_compatible_requests_share_one_scan_and_different_periods_do_not(
     tmp_path,
 ):
-    from disaster_monitor.application.incidents.discovery_scan import (
-        DiscoveryScanService,
-    )
-    from disaster_monitor.infrastructure.operations.file_discovery_store import (
-        FileDiscoveryStore,
-    )
-
     gate = asyncio.Event()
 
-    class Feed:
-        source_id = "fixture"
-
-        async def discover(self, *, interval):
-            await gate.wait()
-            yield DiscoveryBatch(successful_operations=1)
-
     service = DiscoveryScanService(
-        (Feed(),), FileDiscoveryStore(tmp_path), clock=lambda: NOW
+        (Feed(DiscoveryBatch(successful_operations=1), gate=gate),),
+        FileDiscoveryStore(tmp_path),
+        clock=lambda: NOW,
     )
     runs = await asyncio.gather(*(service.start(7) for _ in range(10)))
     assert len({run.scan_id for run in runs}) == 1
@@ -456,3 +434,133 @@ def test_nearby_events_and_country_only_metadata_do_not_merge():
         )
         == 2
     )
+
+
+@pytest.mark.parametrize("maximum_reports", [2, 3])
+async def test_feed_scans_retain_corrections_without_displacing_a_second_source(
+    tmp_path, maximum_reports
+):
+    first = article()
+    updated = replace(
+        first,
+        text="Officials said three people died in the flood.",
+        source=replace(first.source, retrieved_at=NOW + timedelta(minutes=1)),
+    )
+    other = replace(
+        first,
+        source=replace(first.source, canonical_url="https://other.example/report"),
+    )
+
+    result = await run_scan(
+        FileDiscoveryStore(tmp_path),
+        DiscoveryBatch(articles=(updated, other), successful_operations=1),
+        DiscoveryBatch(articles=(first,), successful_operations=1),
+        maximum_reports=maximum_reports,
+    )
+    captures = [report.article for report in result.reports]
+    assert updated in captures and other in captures
+    assert (first in captures) == (maximum_reports == 3)
+    assert result.truncated == (maximum_reports == 2)
+    if first in captures:
+        assert captures.index(updated) < captures.index(first)
+
+
+async def test_repeat_geocoded_capture_preserves_real_location_changes_only():
+    first = article()
+
+    def located(minutes, latitude):
+        source = replace(
+            first.source,
+            retrieved_at=NOW + timedelta(minutes=minutes),
+            snapshot_id=f"snap:{minutes}",
+        )
+        return replace(
+            first, source=source, geometry=point_event_geometry(latitude, 105, source)
+        )
+
+    old, recapture, changed = located(0, 12), located(1, 12), located(2, 13)
+    reports = await assess_article_versions(
+        (changed, old, recapture),
+        (),
+        ReportingInterval.at_start(7, NOW),
+        country_names=frozenset(),
+    )
+    assert [report.article for report in reports] == [changed, recapture]
+
+
+def test_last_representable_publication_day_does_not_break_retained_scans():
+    report = article()
+    report = replace(
+        report,
+        source=replace(
+            report.source,
+            published_at=datetime(9999, 12, 31, tzinfo=UTC),
+            publication_precision="day",
+        ),
+    )
+    interval = ReportingInterval.at_start(1, NOW)
+    assert not interval.may_include_retained(report)
+    assert assess_article(report, interval).eligibility == "outside_interval"
+
+
+@pytest.mark.parametrize("month, day", [(3, 8), (11, 1)])
+def test_rolling_day_spans_exactly_24_hours_across_clock_changes(month, day):
+    from zoneinfo import ZoneInfo
+
+    now = datetime(2026, month, day, 12, tzinfo=ZoneInfo("America/New_York"))
+    interval = ReportingInterval.at_start(1, now)
+    assert interval.end == now
+    assert interval.end.timestamp() - interval.start.timestamp() == 86400
+
+
+async def test_clock_rollback_cannot_reuse_a_scan_from_the_future(tmp_path):
+    gate = asyncio.Event()
+    now = NOW
+
+    service = DiscoveryScanService(
+        (Feed(DiscoveryBatch(successful_operations=1), gate=gate),),
+        FileDiscoveryStore(tmp_path),
+        clock=lambda: now,
+    )
+    try:
+        first = await service.start(1)
+        now -= timedelta(hours=1)
+        second = await service.start(1)
+        assert first.scan_id != second.scan_id
+        assert second.interval.end == now
+    finally:
+        gate.set()
+        await service.aclose()
+
+
+async def test_failed_intermediate_save_is_not_attributed_to_the_provider(tmp_path):
+    class Store(FileDiscoveryStore):
+        async def save(self, run):
+            if run.status == "running" and run.successful_operations == 1:
+                raise OSError("Temporary write failure")
+            await super().save(run)
+
+    store = Store(tmp_path)
+    result = await run_scan(
+        store,
+        DiscoveryBatch(articles=(article(),), successful_operations=1),
+        DiscoveryBatch(successful_operations=1),
+    )
+    assert await store.read(result.scan_id) == result
+    assert result.successful_operations == 2 and not result.failed_operations
+    assert result.events and any("save" in issue for issue in result.issues)
+
+
+async def test_same_capture_clock_prefers_later_publisher_correction_at_limit():
+    initial = article()
+    revised = replace(
+        initial, source=replace(initial.source, updated_at=NOW + timedelta(minutes=1))
+    )
+    reports = await assess_article_versions(
+        (initial, revised),
+        (),
+        ReportingInterval.at_start(1, NOW),
+        country_names=frozenset(),
+        limit=1,
+    )
+    assert reports[0].article == revised

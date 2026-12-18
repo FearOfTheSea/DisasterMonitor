@@ -43,3 +43,62 @@ async def test_terminal_scan_write_survives_an_active_reader(tmp_path, monkeypat
         release.set()
     await asyncio.gather(reading, writing)
     assert (await store.read(run.scan_id)).status == "completed"
+
+
+@pytest.mark.parametrize("operation", ["read", "save"])
+async def test_cancellation_does_not_release_file_lock_while_io_is_live(
+    tmp_path, monkeypatch, operation
+):
+    store = FileDiscoveryStore(tmp_path)
+    run = DiscoveryRun(str(uuid4()), ReportingInterval.at_start(7, datetime.now(UTC)))
+    await store.save(run)
+    started, release = Event(), Event()
+    method = "read_bytes" if operation == "read" else "write_bytes"
+    original = getattr(Path, method)
+
+    def blocked(path, *args):
+        if not started.is_set():
+            started.set()
+            assert release.wait(3)
+        return original(path, *args)
+
+    monkeypatch.setattr(Path, method, blocked)
+    task = asyncio.create_task(
+        store.read(run.scan_id) if operation == "read" else store.save(run)
+    )
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled()
+    await store.save(replace(run, status="completed"))
+    assert (await store.read(run.scan_id)).status == "completed"
+
+
+async def test_unreadable_or_misfiled_scan_does_not_block_recovery_or_get_rewritten(
+    tmp_path, caplog
+):
+    store = FileDiscoveryStore(tmp_path)
+    run = DiscoveryRun(str(uuid4()), ReportingInterval.at_start(7, datetime.now(UTC)))
+    await store.save(run)
+    broken = tmp_path / f"{uuid4()}.json"
+    broken.write_bytes(b'{"secret_payload":')
+    misplaced = tmp_path / f"{uuid4()}.json"
+    original = (tmp_path / f"{run.scan_id}.json").read_bytes()
+    misplaced.write_bytes(original)
+    unrelated = tmp_path / "settings.json"
+    unrelated.write_bytes(original)
+    await store.recover()
+    (recovered,) = await store.recent()
+    assert recovered.scan_id == run.scan_id and recovered.status == "incomplete"
+    assert broken.read_bytes() == b'{"secret_payload":'
+    assert unrelated.read_bytes() == misplaced.read_bytes() == original
+    assert "secret_payload" not in caplog.text
+    with pytest.raises(ValueError, match="identity"):
+        await store.read(misplaced.stem)

@@ -157,7 +157,7 @@ class ReliefWebCollectionProvider:
         )
         snapshot = await self._http.get_json(self.endpoint, params)
         try:
-            articles, invalid, has_more = report_page(
+            page = report_page(
                 snapshot.payload,
                 retrieved_at=snapshot.retrieved_at,
                 offset=offset,
@@ -168,11 +168,10 @@ class ReliefWebCollectionProvider:
         return CollectionPage(
             requested_start=partition.start,
             requested_end=partition.end,
-            articles=articles,
-            next_cursor=str(offset + self._limit) if has_more else None,
-            notices=(f"ReliefWeb excluded {invalid} malformed reports.",)
-            if invalid
-            else (),
+            articles=page.articles,
+            next_cursor=str(page.next_offset) if page.next_offset is not None else None,
+            saturated=page.gap,
+            notices=page.notices,
         )
 
     def publisher_citation_partition(
@@ -243,13 +242,12 @@ class PublicCollectionArticleReader:
                 "policy_deferred", str(error), error.retry_after_seconds
             ) from error
         except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            delay = retry_after_seconds(error.response.headers.get("Retry-After"))
             raise CollectionProviderError(
-                "rate_limited"
-                if error.response.status_code == 429
-                else "article_unavailable",
-                f"Publisher HTTP {error.response.status_code}; "
-                "article access unavailable.",
-                retry_after_seconds(error.response.headers.get("Retry-After")),
+                "rate_limited" if status == 429 else "article_unavailable",
+                f"Publisher HTTP {status}; article access unavailable.",
+                delay,
             ) from error
         except ValueError as error:
             raise CollectionProviderError(

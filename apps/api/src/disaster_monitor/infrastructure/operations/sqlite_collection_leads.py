@@ -148,7 +148,7 @@ def link_publisher_documents(
         return None
     producer = "publisher-document-links"
     refusal = lead_budget.page_refusal(
-        db, producer, {lead.canonical_url for lead in links}, 0
+        db, producer, {lead.canonical_url for lead in links}
     )
     if refusal:
         return "Publisher report links exceed available collection capacity."

@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -71,25 +71,7 @@ from disaster_monitor.infrastructure.operations.sqlite_request_schedule import (
     request_scope,
     retained_publisher_refusals,
 )
-
-
-async def _write_in_thread[T, **P](
-    write: Callable[P, T], *args: P.args, **kwargs: P.kwargs
-) -> T:
-    """Settle a dispatched SQLite transaction before acknowledging cancellation."""
-    writing = asyncio.create_task(asyncio.to_thread(write, *args, **kwargs))
-    try:
-        return await asyncio.shield(writing)
-    except asyncio.CancelledError:
-        while not writing.done():
-            try:
-                await asyncio.wait((writing,))
-            except asyncio.CancelledError:
-                # A shutdown may also cancel a sibling already stopping on failure.
-                continue
-        if not writing.cancelled():
-            writing.exception()
-        raise
+from disaster_monitor.infrastructure.operations.thread_io import settled_io
 
 
 class SQLiteCollectionJournal:
@@ -116,7 +98,6 @@ class SQLiteCollectionJournal:
         self._path = path
         self._legacy = legacy
         self._lease_seconds = lease_seconds
-        self._maximum_leads = maximum_leads
         self._lead_budget = CollectionLeadBudget(
             maximum_leads, bulk_index_providers, reserved_targeted_leads
         )
@@ -165,7 +146,7 @@ class SQLiteCollectionJournal:
                 raise
 
     async def save(self, run: DiscoveryRun) -> None:
-        await asyncio.to_thread(self._save, run)
+        await settled_io(self._save, run)
 
     def _save(self, run: DiscoveryRun) -> None:
         payload = self._run_payloads.encode(run)
@@ -224,7 +205,7 @@ class SQLiteCollectionJournal:
         now: datetime,
         budget: int,
     ) -> None:
-        await asyncio.to_thread(self._attach, run, partitions, now, budget)
+        await settled_io(self._attach, run, partitions, now, budget)
 
     def _attach(
         self,
@@ -251,7 +232,7 @@ class SQLiteCollectionJournal:
         budget: int,
         partitions: tuple[CollectionPartition, ...] = (),
     ) -> None:
-        await asyncio.to_thread(self._continue, scan_id, now, budget, partitions)
+        await settled_io(self._continue, scan_id, now, budget, partitions)
 
     def _continue(
         self,
@@ -274,7 +255,8 @@ class SQLiteCollectionJournal:
             pass_id = self._pass(db, now, budget)
             db.execute("DELETE FROM scan_capacity WHERE scan=?", (scan_id,))
             db.execute(
-                "UPDATE work SET state='pending',attempts=0 WHERE state='capacity' "
+                "UPDATE work SET state='pending',attempts=0,policy_deferrals=0 "
+                "WHERE state='capacity' "
                 "AND id IN (SELECT work FROM scan_work WHERE scan=?)",
                 (scan_id,),
             )
@@ -295,7 +277,7 @@ class SQLiteCollectionJournal:
     async def claim(
         self, kind: WorkKind, worker: str, *, now: datetime, provider: str | None = None
     ) -> ClaimedCollectionWork | None:
-        return await _write_in_thread(self._claim, kind, worker, now, provider)
+        return await settled_io(self._claim, kind, worker, now, provider)
 
     def _claim(
         self, kind: WorkKind, worker: str, now: datetime, provider: str | None
@@ -329,23 +311,32 @@ class SQLiteCollectionJournal:
     def _link_child(self, db: sqlite3.Connection, parent: str, child: str) -> None:
         link_collection_work(db, parent, child)
 
-    def _evidence(
-        self, db: sqlite3.Connection, work_id: str, article: DiscoveryArticle
+    @staticmethod
+    def _captures(articles: tuple[DiscoveryArticle, ...]) -> dict[str, bytes]:
+        captures = {}
+        for article in articles:
+            payload = DISCOVERY_ARTICLE.dump_json(article)
+            captures[sha256(payload).hexdigest()] = payload
+        return captures
+
+    @staticmethod
+    def _store_captures(
+        db: sqlite3.Connection, work_id: str, captures: dict[str, bytes]
     ) -> None:
-        payload = DISCOVERY_ARTICLE.dump_json(article)
-        key = sha256(payload).hexdigest()
-        db.execute("INSERT OR IGNORE INTO evidence VALUES(?,?)", (key, payload))
-        db.execute("INSERT OR IGNORE INTO work_evidence VALUES(?,?)", (work_id, key))
+        db.executemany("INSERT OR IGNORE INTO evidence VALUES(?,?)", captures.items())
+        db.executemany(
+            "INSERT OR IGNORE INTO work_evidence VALUES(?,?)",
+            ((work_id, key) for key in captures),
+        )
 
     async def commit_page(
         self, work: ClaimedCollectionWork, page: CollectionPage, *, now: datetime
     ) -> bool:
-        return await _write_in_thread(self._commit_page, work, page, now)
+        return await settled_io(self._commit_page, work, page, now)
 
     def _commit_page(
         self, work: ClaimedCollectionWork, page: CollectionPage, now: datetime
     ) -> bool:
-        payload = COLLECTION_PAGE.dump_json(page)
         assert work.partition is not None
         with self._transaction() as db:
             if not self._owns(db, work, now):
@@ -364,8 +355,9 @@ class SQLiteCollectionJournal:
                 or item.canonical_url != partition.alternate_for
             )
             new_urls = {item.canonical_url for item in leads}
+            captures = self._captures(page.articles)
             refusal = self._lead_budget.page_refusal(
-                db, work.provider, new_urls, len(page.articles)
+                db, work.provider, new_urls, captures.keys()
             )
             if refusal:
                 self._record_failure(
@@ -377,6 +369,27 @@ class SQLiteCollectionJournal:
                     None,
                 )
                 return False
+            cursor = page.next_cursor
+            if cursor is not None and (
+                not cursor.strip()
+                or cursor == partition.cursor
+                or db.execute(
+                    "SELECT 1 FROM pages WHERE work=? AND "
+                    "json_extract(CAST(page AS TEXT),'$.next_cursor')=?",
+                    (work.work_id, cursor),
+                ).fetchone()
+            ):
+                page = replace(
+                    page,
+                    next_cursor=None,
+                    saturated=True,
+                    notices=(
+                        *page.notices,
+                        f"{work.provider} returned a blank or repeated cursor."
+                        " Further pages were not collected.",
+                    ),
+                )
+            payload = COLLECTION_PAGE.dump_json(page)
             db.execute(
                 "INSERT INTO pages VALUES(?,?,?,?)",
                 (work.token, work.work_id, payload, now.timestamp()),
@@ -391,8 +404,7 @@ class SQLiteCollectionJournal:
                 )
                 if partition.alternate_for:
                     db.execute("UPDATE work SET alternate_depth=1 WHERE id=?", (key,))
-            for article in page.articles:
-                self._evidence(db, work.work_id, article)
+            self._store_captures(db, work.work_id, captures)
             for child in page.children:
                 self._add_work(db, child)
                 self._link_child(db, work.work_id, child.key)
@@ -414,7 +426,8 @@ class SQLiteCollectionJournal:
             db.execute(
                 "UPDATE work SET "
                 "payload=?,state=?,priority=?,token=NULL,lease_until=NULL,attempts=0,"
-                "outcome=?,detail=NULL,sequence=(SELECT MAX(sequence)+1 "
+                "policy_deferrals=0,outcome=?,detail=NULL,"
+                "sequence=(SELECT MAX(sequence)+1 "
                 "FROM work) WHERE id=?",
                 (
                     SEARCH_PARTITION.dump_json(next_partition),
@@ -438,9 +451,7 @@ class SQLiteCollectionJournal:
         now: datetime,
         alternates: tuple[CollectionPartition, ...] = (),
     ) -> bool:
-        return await _write_in_thread(
-            self._commit_article, work, article, now, alternates
-        )
+        return await settled_io(self._commit_article, work, article, now, alternates)
 
     def _commit_article(
         self,
@@ -452,8 +463,8 @@ class SQLiteCollectionJournal:
         with self._transaction() as db:
             if not self._owns(db, work, now):
                 return False
-            count = db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
-            if count >= self._maximum_leads:
+            captures = self._captures((article,))
+            if not self._lead_budget.fits_evidence(db, captures.keys()):
                 self._record_failure(
                     db,
                     work,
@@ -463,7 +474,7 @@ class SQLiteCollectionJournal:
                     None,
                 )
                 return False
-            self._evidence(db, work.work_id, article)
+            self._store_captures(db, work.work_id, captures)
             link_issue = link_publisher_documents(db, work, article, self._lead_budget)
             for partition in alternates:
                 self._add_work(db, partition)
@@ -471,7 +482,7 @@ class SQLiteCollectionJournal:
             db.execute(
                 "UPDATE work SET "
                 "state='done',outcome='article_retrieved',token=NULL,lease_until=NULL,"
-                "detail=COALESCE(?,detail)"
+                "detail=?"
                 " WHERE id=?",
                 (link_issue, work.work_id),
             )
@@ -492,7 +503,7 @@ class SQLiteCollectionJournal:
         retry_at: datetime | None = None,
         alternates: tuple[CollectionPartition, ...] = (),
     ) -> bool:
-        return await _write_in_thread(
+        return await settled_io(
             self._fail, work, outcome, detail, now, retry_at, alternates
         )
 
@@ -523,8 +534,14 @@ class SQLiteCollectionJournal:
         now: datetime,
         retry_at: datetime | None,
     ) -> None:
-        retry = retry_at is not None and (
-            outcome == "policy_deferred" or work.attempts - work.policy_deferrals < 4
+        # A terminal article refusal can still delay other work on its host.
+        retry = (
+            retry_at is not None
+            and outcome != "article_unavailable"
+            and (
+                outcome == "policy_deferred"
+                or work.attempts - work.policy_deferrals < 4
+            )
         )
         state = (
             "capacity"
@@ -588,7 +605,7 @@ class SQLiteCollectionJournal:
             )
 
     async def finish_pass(self, *, now: datetime) -> None:
-        await asyncio.to_thread(self._finish_pass)
+        await settled_io(self._finish_pass)
 
     def _finish_pass(self) -> None:
         with self._transaction(control=True) as db:
@@ -601,7 +618,7 @@ class SQLiteCollectionJournal:
     async def suspend_at_capacity(
         self, *, now: datetime, scan_ids: tuple[str, ...] = ()
     ) -> None:
-        await asyncio.to_thread(self._suspend_at_capacity, now, scan_ids)
+        await settled_io(self._suspend_at_capacity, now, scan_ids)
 
     def _suspend_at_capacity(self, now: datetime, scan_ids: tuple[str, ...]) -> None:
         with self._transaction(control=True) as db:

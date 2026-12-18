@@ -252,24 +252,28 @@ async def test_failed_page_is_not_acknowledged_and_refusal_is_distinct_from_empt
     assert progress.pages_acquired == 1
 
 
-async def test_invalid_page_rolls_back_evidence_and_continuation(tmp_path):
-    path = tmp_path / "jobs.sqlite"
-    store = SQLiteCollectionJournal(path)
-    scan = run()
-    await store.attach(scan, (partition(),), now=NOW, budget=10)
-    work = await store.claim("search", "a", now=NOW)
-    report = DiscoveryArticle(
+def capture():
+    return DiscoveryArticle(
         SourceReference(
             "publisher",
             "Publisher",
             "Flood",
-            "https://publisher.example/report",
+            lead().canonical_url,
             NOW,
             None,
             NOW,
         ),
         "Two people died in the flood.",
     )
+
+
+async def test_invalid_page_rolls_back_evidence_and_continuation(tmp_path):
+    path = tmp_path / "jobs.sqlite"
+    store = SQLiteCollectionJournal(path)
+    scan = run()
+    await store.attach(scan, (partition(),), now=NOW, budget=10)
+    work = await store.claim("search", "a", now=NOW)
+    report = capture()
     with sqlite3.connect(path) as db:
         db.execute(
             "CREATE TRIGGER fail_evidence BEFORE INSERT ON evidence "
@@ -328,3 +332,95 @@ async def test_capacity_preserves_unacknowledged_page_for_a_later_configured_lim
     resumed = await configured.claim("search", "b", now=NOW)
     assert resumed.partition.cursor == ""
     assert await configured.commit_page(resumed, page, now=NOW)
+
+
+async def test_duplicate_captures_only_need_one_evidence_slot_and_preserve_work_links(
+    tmp_path,
+):
+    path = tmp_path / "jobs.sqlite"
+    store = SQLiteCollectionJournal(path, maximum_leads=1)
+    scan = run()
+    await store.attach(
+        scan, (partition("first"), partition("second")), now=NOW, budget=10
+    )
+    report = capture()
+    first = await store.claim("search", "one", now=NOW)
+    assert await store.commit_page(
+        first, CollectionPage(articles=(report, report)), now=NOW
+    )
+    second = await store.claim("search", "two", now=NOW)
+    assert await store.commit_page(
+        second, CollectionPage(articles=(report,), leads=(lead(),)), now=NOW
+    )
+    retrieval = await store.claim("retrieve", "reader", now=NOW)
+    assert await store.commit_article(retrieval, report, now=NOW)
+    snapshot = await store.snapshot(scan.scan_id, now=NOW)
+    assert snapshot.articles == (report,)
+    assert snapshot.progress.pages_acquired == 2
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM work_evidence").fetchone()[0] == 3
+
+
+@pytest.mark.parametrize("changed", [True, False])
+async def test_retrieval_at_capacity_accepts_only_exact_recaptures(tmp_path, changed):
+    store = SQLiteCollectionJournal(tmp_path / "jobs.sqlite", maximum_leads=1)
+    scan = run()
+    await store.attach(scan, (partition(),), now=NOW, budget=10)
+    work = await store.claim("search", "index", now=NOW)
+    report = capture()
+    assert await store.commit_page(
+        work, CollectionPage(articles=(report,), leads=(lead(),)), now=NOW
+    )
+    retrieval = await store.claim("retrieve", "reader", now=NOW)
+    incoming = replace(report, text="Revised report") if changed else report
+    assert await store.commit_article(retrieval, incoming, now=NOW) is (not changed)
+    snapshot = await store.snapshot(scan.scan_id, now=NOW)
+    assert snapshot.articles == (report,)
+    assert snapshot.progress.can_continue is changed
+
+
+@pytest.mark.parametrize("capacity", [False, True])
+async def test_search_retry_budget_starts_fresh_after_page_or_capacity_reset(
+    tmp_path, capacity
+):
+    store = SQLiteCollectionJournal(tmp_path / "jobs.sqlite")
+    scan = run()
+    await store.attach(scan, (partition(),), now=NOW, budget=10)
+    work = await store.claim("search", "index", now=NOW)
+    later = NOW + timedelta(seconds=1)
+    await store.fail(
+        work, outcome="policy_deferred", detail="Wait", now=NOW, retry_at=later
+    )
+    work = await store.claim("search", "index", now=later)
+    assert work.policy_deferrals == 1
+    if capacity:
+        await store.fail(work, outcome="capacity_exhausted", detail="Full", now=later)
+        await store.finish_pass(now=later)
+        await store.continue_scan(scan.scan_id, now=later, budget=10)
+    else:
+        await store.commit_page(work, CollectionPage(next_cursor="2"), now=later)
+    next_work = await store.claim("search", "index", now=later)
+    assert next_work.attempts == 1 and next_work.policy_deferrals == 0
+
+
+async def test_cursor_cycle_across_restarts_keeps_last_evidence_and_stops(tmp_path):
+    path = tmp_path / "jobs.sqlite"
+    store = SQLiteCollectionJournal(path)
+    scan = run()
+    await store.attach(scan, (partition(),), now=NOW, budget=10)
+    for cursor in ("first", "second"):
+        work = await store.claim("search", "index", now=NOW)
+        await store.commit_page(work, CollectionPage(next_cursor=cursor), now=NOW)
+    reopened = SQLiteCollectionJournal(path)
+    work = await reopened.claim("search", "index", now=NOW)
+    report = capture()
+    assert await reopened.commit_page(
+        work, CollectionPage(next_cursor="first", articles=(report,)), now=NOW
+    )
+    assert await reopened.claim("search", "repeat", now=NOW) is None
+    await reopened.finish_pass(now=NOW)
+    view = await reopened.snapshot(scan.scan_id, now=NOW)
+    assert view.articles == (report,)
+    assert view.progress.searches_saturated == 1
+    assert view.progress.state == "partial" and not view.progress.can_continue
+    assert any("cursor" in notice for notice in view.progress.notices)

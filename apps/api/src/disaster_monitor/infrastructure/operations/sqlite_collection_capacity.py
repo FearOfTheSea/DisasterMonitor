@@ -1,6 +1,7 @@
 """SQLite page admission budget with reserved space for durable stop metadata."""
 
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,51 +23,72 @@ class CollectionLeadBudget:
         ):
             raise ValueError("Lead reservation must fit within total capacity.")
 
+    def fits_evidence(
+        self, db: sqlite3.Connection, capture_ids: Collection[str]
+    ) -> bool:
+        if not capture_ids:
+            return True
+        slots = (
+            self.maximum_leads
+            - db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+        )
+        return _fits(db, slots, capture_ids, "SELECT 1 FROM evidence WHERE id=?")
+
     def page_refusal(
         self,
         db: sqlite3.Connection,
         provider: str,
         urls: set[str],
-        articles: int,
+        capture_ids: Collection[str] = (),
     ) -> str | None:
-        existing = {row[0] for row in db.execute("SELECT url FROM leads")}
-        evidence = db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+        full = "Evidence storage capacity reached; page not acknowledged."
+        if not self.fits_evidence(db, capture_ids):
+            return full
+        if not urls:
+            return None
+        slots = (
+            self.maximum_leads - db.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+        )
+        lookup = "SELECT 1 FROM leads WHERE url=?"
+        if not _fits(db, slots, urls, lookup):
+            return full
         if (
-            len(existing | urls) > self.maximum_leads
-            or evidence + articles > self.maximum_leads
-        ):
-            return "Evidence storage capacity reached; page not acknowledged."
-        if (
-            not self.reserved_targeted_leads
+            slots >= self.reserved_targeted_leads + len(urls)
+            or not self.reserved_targeted_leads
             or provider not in self.bulk_index_providers
         ):
             return None
+        # Every retained URL has at least one producer. A targeted discovery
+        # (even of a bulk URL) satisfies one slot of the reservation.
         providers = tuple(sorted(self.bulk_index_providers))
         placeholders = ",".join("?" for _ in providers)
-        bulk = {
-            row[0]
-            for row in db.execute(
-                "SELECT DISTINCT l.url FROM work_leads l JOIN work w ON w.id=l.work "
-                f"WHERE w.provider IN ({placeholders})",
-                providers,
-            )
-        }
-        targeted = {
-            row[0]
-            for row in db.execute(
-                "SELECT DISTINCT l.url FROM work_leads l JOIN work w ON w.id=l.work "
-                f"WHERE w.provider NOT IN ({placeholders})",
-                providers,
-            )
-        }
-        before = len(bulk - targeted)
-        after = len((bulk | urls) - targeted)
-        if after > self.maximum_leads - self.reserved_targeted_leads and after > before:
+        targeted = db.execute(
+            "SELECT COUNT(DISTINCT l.url) FROM work_leads l JOIN work w ON w.id=l.work "
+            f"WHERE w.provider NOT IN ({placeholders})",
+            providers,
+        ).fetchone()[0]
+        reserved = max(0, self.reserved_targeted_leads - targeted)
+        if reserved and not _fits(db, slots - reserved, urls, lookup):
             return (
                 "Bulk archive lead capacity reached; other discovery routes retain "
                 "reserved space. Page not acknowledged."
             )
         return None
+
+
+def _fits(
+    db: sqlite3.Connection, slots: int, keys: Collection[str], lookup: str
+) -> bool:
+    # Only check primary keys near capacity. Even after a limit reduction,
+    # existing records can still be linked without allocating another slot.
+    if len(keys) <= slots:
+        return True
+    for key in keys:
+        if db.execute(lookup, (key,)).fetchone() is None:
+            slots -= 1
+            if slots < 0:
+                return False
+    return True
 
 
 @dataclass(frozen=True)

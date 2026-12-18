@@ -217,6 +217,8 @@ class _Composite[Provider, Record]:
                     )
                 self.last_record_counts[name] = len(accepted)
             except Exception as error:
+                if self._role == ProviderRole.EVENT_DISCOVERY:
+                    scan_complete = False
                 if isinstance(error, DisasterProviderError):
                     issues.append(_issue(name, error))
                 elif isinstance(error, SourceEvidencePolicyError):

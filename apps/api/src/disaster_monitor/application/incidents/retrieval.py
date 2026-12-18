@@ -9,6 +9,7 @@ from disaster_monitor.application.disaster import (
     DisasterQuery,
     ObservationKind,
     ProviderBatch,
+    ProviderIssue,
     WorldwideDisasterQuery,
     worldwide_retrieval_time_bounds,
 )
@@ -144,43 +145,44 @@ class IncidentRetrieval:
                 warnings=("A configured event provider could not be queried.",),
                 degraded=True,
                 retryable=True,
+                scan_complete=False,
             )
         policy = self._event_policies.for_disaster(watch.disaster)
-        physical_records = tuple(
-            record
-            for record in batch.records
-            if record.observation_kind is ObservationKind.PHYSICAL_EVENT
-        )
-        observations = tuple(
-            country_observation(record)
-            for record in batch.records
-            if record.observation_kind is not ObservationKind.PHYSICAL_EVENT
-        )
-        identities = policy.identify(physical_records).physical_events
-        retained = tuple(
-            sorted(
-                (
-                    country_incident(identity)
-                    for identity in identities
-                    if identity.event.disaster is watch.disaster
-                    and identity.event.country.alpha3_code == country.alpha3_code
-                    and identity.event.event_time
-                    >= now - timedelta(days=query.time_window_days)
-                ),
-                key=lambda item: (-item.event_time.timestamp(), item.event_id),
-            )[: query.limit_per_disaster]
-        )
-        material_issues = tuple(
-            issue for issue in batch.issues if issue.reason_code != "empty_result"
-        )
+        start = now - timedelta(days=query.time_window_days)
+        physical_records = []
+        observations = []
+        for record in batch.records:
+            if (
+                record.disaster is not watch.disaster
+                or record.country.alpha3_code != country.alpha3_code
+                or not event_temporality_overlaps(
+                    record.event_time,
+                    record.event_time_end,
+                    record.event_time_precision,
+                    start,
+                    now,
+                )
+            ):
+                continue
+            if record.observation_kind is ObservationKind.PHYSICAL_EVENT:
+                physical_records.append(record)
+            else:
+                observations.append(country_observation(record))
+        identities = policy.identify(tuple(physical_records)).physical_events
+        retained = _ordered(country_incident(identity) for identity in identities)[
+            : query.limit_per_disaster
+        ]
+        material_issues, scan_complete = _scan_diagnostics(batch)
         return _retrieval_result(
             watch.disaster,
             selection.registrations,
             retained,
-            observations,
+            _ordered(observations),
             warnings=(issue.message for issue in material_issues),
             degraded=bool(material_issues),
             retryable=any(issue.retryable for issue in material_issues),
+            scan_complete=scan_complete,
+            records_seen=_records_seen(batch),
         )
 
     async def worldwide(
@@ -328,6 +330,7 @@ class IncidentRetrieval:
         observations: list[ActiveIncident] = []
         warnings: list[str] = []
         admission_failure = False
+        publication_times: list[datetime] = []
         interval_start, interval_end = worldwide_retrieval_time_bounds(query, now=now)
         for record in batch.records:
             try:
@@ -344,6 +347,11 @@ class IncidentRetrieval:
                 )
                 admission_failure = True
                 continue
+            publication_times.extend(
+                time
+                for time in (event.source.updated_at, event.source.published_at)
+                if time is not None
+            )
             normalized = incident(event, registration.tier, self._country_resolver)
             if not event_temporality_overlaps(
                 normalized.event_time,
@@ -362,15 +370,10 @@ class IncidentRetrieval:
                     "A worldwide event has no trusted country association and is "
                     "retained as a countryless incident."
                 )
-        material_issues = tuple(
-            issue for issue in batch.issues if issue.reason_code != "empty_result"
-        )
+        material_issues, scan_complete = _scan_diagnostics(batch)
         warnings.extend(issue.message for issue in material_issues)
         retryable = any(issue.retryable for issue in material_issues)
-        scan_complete = batch.scan_complete and not any(
-            issue.reason_code == "pagination_limit_reached" for issue in batch.issues
-        )
-        if not batch.records:
+        if not batch.records and scan_complete:
             attempt_outcome = (
                 ProviderAttemptOutcome.FAILED
                 if material_issues
@@ -392,23 +395,8 @@ class IncidentRetrieval:
             http_status=(
                 attempt_issue.http_status if attempt_issue is not None else None
             ),
-            records_seen=(
-                batch.records_seen
-                if batch.records_seen is not None
-                else len(batch.records)
-            ),
-            published_at=max(
-                (
-                    source_time
-                    for record in batch.records
-                    for source_time in (
-                        record.source.updated_at,
-                        record.source.published_at,
-                    )
-                    if source_time is not None
-                ),
-                default=None,
-            ),
+            records_seen=_records_seen(batch),
+            published_at=max(publication_times, default=None),
             parse_failure=any(
                 issue.reason_code in {"invalid_payload", "schema_changed"}
                 for issue in material_issues
@@ -427,6 +415,31 @@ class IncidentRetrieval:
             records_seen=provider_attempt.records_seen,
             attempt=provider_attempt,
         )
+
+
+def _records_seen[T](batch: ProviderBatch[T]) -> int:
+    return len(batch.records) if batch.records_seen is None else batch.records_seen
+
+
+def _scan_diagnostics[T](
+    batch: ProviderBatch[T],
+) -> tuple[tuple[ProviderIssue, ...], bool]:
+    issues = tuple(
+        issue for issue in batch.issues if issue.reason_code != "empty_result"
+    )
+    complete = batch.scan_complete and not any(
+        issue.reason_code in {"pagination_limit_reached", "acquisition_limit_reached"}
+        for issue in issues
+    )
+    if not complete and not issues:
+        issues = (
+            ProviderIssue(
+                "Event discovery",
+                "The provider scan did not finish. Matching records may be missing.",
+                reason_code="incomplete_scan",
+            ),
+        )
+    return issues, complete
 
 
 def _ordered(items: Iterable[ActiveIncident]) -> tuple[ActiveIncident, ...]:
@@ -451,7 +464,7 @@ def _retrieval_result(
     warnings: Iterable[str],
     degraded: bool,
     retryable: bool,
-    scan_complete: bool = True,
+    scan_complete: bool,
     records_seen: int = 0,
     attempts: tuple[ProviderAttempt, ...] = (),
 ) -> IncidentRetrievalResult:
@@ -516,6 +529,6 @@ def _coverage_detail(state: IncidentCoverageState, incident_count: int) -> str:
             "matching records. This is not evidence that no disaster occurred."
         )
     return (
-        "Usable records may be incomplete because a provider failed or returned "
+        "Coverage is partial. A provider scan was incomplete, failed, or returned "
         "evidence that could not be admitted."
     )

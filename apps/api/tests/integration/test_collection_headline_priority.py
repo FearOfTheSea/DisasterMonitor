@@ -80,7 +80,7 @@ async def test_richer_same_generation_rediscovery_upgrades_pending_payload_and_o
     retrieved = await journal.claim("retrieve", "reader", now=NOW)
     assert retrieved.lead == EXPLICIT
     snapshot = await journal.snapshot(run.scan_id, now=NOW)
-    assert len(snapshot.leads) == 2
+    assert set(snapshot.leads) == {WEAK, EXPLICIT}
     assert snapshot.progress.pages_acquired == 2
     assert snapshot.progress.articles_pending == 2
 
@@ -170,3 +170,17 @@ async def test_richer_rediscovery_does_not_reset_an_active_lease_or_completed_wo
     assert snapshot.articles == (article,)
     assert snapshot.progress.articles_pending == 0
     assert snapshot.progress.articles_retrieved == 1
+
+
+async def test_each_generation_displays_its_own_retrieval_lead(tmp_path):
+    journal, run = await prepare(tmp_path / "journal.sqlite")
+    placeholder = replace(EXPLICIT, title="Article title unavailable")
+    first = await journal.claim("search", "index", now=NOW)
+    await journal.commit_page(first, CollectionPage(leads=(placeholder,)), now=NOW)
+    later = replace(run, scan_id=str(uuid4()))
+    partition = replace(first.partition, generation="next")
+    await journal.attach(later, (partition,), now=NOW, budget=10)
+    second = await journal.claim("search", "rss", now=NOW)
+    await journal.commit_page(second, CollectionPage(leads=(EXPLICIT,)), now=NOW)
+    assert (await journal.snapshot(run.scan_id, now=NOW)).leads == (placeholder,)
+    assert (await journal.snapshot(later.scan_id, now=NOW)).leads == (EXPLICIT,)

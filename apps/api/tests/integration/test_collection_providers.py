@@ -260,3 +260,67 @@ async def test_invalid_reliefweb_total_does_not_hide_the_next_page(total):
     assert page.next_cursor == "2"
     assert len(page.articles) == 1
     assert page.notices == ("ReliefWeb excluded 1 malformed reports.",)
+
+
+@pytest.mark.parametrize("total", [43, 61])
+async def test_short_reliefweb_page_advances_by_rows_received_including_invalid(total):
+    row = {"fields": {"title": "Flood report", "url": "https://reliefweb.int/node/1"}}
+    response = httpx.Response(
+        200, json={"offset": 40, "totalCount": total, "data": [row, None]}
+    )
+    page = await reliefweb_page(lambda _: response, cursor="40")
+    assert page.next_cursor == "42"
+    assert len(page.articles) == 1
+    assert page.notices
+
+
+@pytest.mark.parametrize("offset", [0, True, "20"])
+async def test_reliefweb_does_not_commit_a_different_page_as_the_requested_one(offset):
+    response = httpx.Response(
+        200, json={"offset": offset, "totalCount": 50, "data": [None]}
+    )
+    with pytest.raises(CollectionProviderError, match="offset"):
+        await reliefweb_page(lambda _: response, cursor="20")
+
+
+async def test_reliefweb_empty_page_with_outstanding_rows_is_visible():
+    response = httpx.Response(200, json={"totalCount": 13, "data": []})
+    page = await reliefweb_page(lambda _: response)
+    assert page.notices and page.next_cursor is None
+
+
+@pytest.mark.parametrize(
+    "date, expected",
+    [
+        ("2026-10-18", "eligible"),
+        ("2026-10-18T00:00:00+07:00", "eligible"),
+        ("2026-10-19T00:00:00+07:00", "uncertain_publication"),
+    ],
+)
+async def test_reliefweb_retains_the_publishers_calendar_day(date, expected):
+    from disaster_monitor.domain.discovery import ReportingInterval, assess_article
+
+    fields = {
+        "title": "Flood in Riverton",
+        "url": "https://reliefweb.int/node/1",
+        "body": "Floods struck Riverton. Two people died.",
+        "date": {"original": date},
+    }
+    response = httpx.Response(200, json={"data": [{"fields": fields}]})
+    page = await reliefweb_page(lambda _: response)
+    (article,) = page.articles
+    assert article.source.publication_precision == "day"
+    interval = ReportingInterval.at_start(3, NOW)
+    assert assess_article(article, interval).eligibility == expected
+
+
+async def test_reliefweb_mixed_case_scheme_cannot_drop_other_reports():
+    rows = [
+        {"fields": {"title": "Flood", "url": f"{scheme}://reliefweb.int/node/{i}"}}
+        for i, scheme in enumerate(("HTTPS", "https"))
+    ]
+    page = await reliefweb_page(lambda _: httpx.Response(200, json={"data": rows}))
+    assert [r.source.canonical_url for r in page.articles] == [
+        "https://reliefweb.int/node/0",
+        "https://reliefweb.int/node/1",
+    ]

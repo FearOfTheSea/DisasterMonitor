@@ -9,6 +9,9 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
+from disaster_monitor.application.incidents.discovery_report_versions import (
+    assess_article_versions,
+)
 from disaster_monitor.application.incidents.discovery_reprocessing import (
     reprocess_retained_run,
 )
@@ -26,13 +29,16 @@ from disaster_monitor.application.ports.reporting_captures import ReportingCaptu
 from disaster_monitor.domain.discovery import (
     DiscoveryRun,
     ReportingInterval,
-    assess_article,
     group_reports,
     supplement_events,
 )
 
 logger = logging.getLogger(__name__)
 _MAX_PENDING_REASSESSMENTS = 10
+_PENDING_NOTICE = (
+    "Retained report reassessment is pending. Visible records are "
+    "the previous assessment; no new news acquisition is running."
+)
 
 
 class DiscoveryScanService:
@@ -72,7 +78,10 @@ class DiscoveryScanService:
         async with self._lock:
             # Reuse only running work with the same period, started within 60s.
             active = self._active.get(days)
-            if active and (interval.end - active.interval.end).total_seconds() <= 60:
+            if (
+                active
+                and 0 <= (interval.end - active.interval.end).total_seconds() <= 60
+            ):
                 return await self.get(active.scan_id)
             if len(self._tasks) >= 5:
                 raise ValueError(
@@ -97,9 +106,32 @@ class DiscoveryScanService:
                     scan_id not in self._tasks
                     and len(self._tasks) < _MAX_PENDING_REASSESSMENTS
                 ):
-                    original = await self._retained_run(run.reprocessed_from)
-                    self._launch_reprocessing(run, original)
+                    # A previous worker may have finished while this read waited.
+                    run = await self._retained_run(scan_id)
+                    if run.status == "running" and run.reprocessed_from:
+                        await self._resume_reprocessing(run)
         return run
+
+    async def _resume_reprocessing(self, pending: DiscoveryRun) -> None:
+        assert pending.reprocessed_from
+        if pending.collection is None:
+            original = await self._retained_run(pending.reprocessed_from)
+        else:
+            # The original collection can advance while this job is stopped.
+            # Reassess the saved inputs and coverage from when it was requested.
+            issues = pending.issues
+            if issues[-1:] == (_PENDING_NOTICE,):
+                issues = issues[:-1]
+            original = replace(
+                pending,
+                scan_id=pending.reprocessed_from,
+                reprocessed_from=None,
+                status="completed"
+                if pending.collection.state == "finished"
+                else "incomplete",
+                issues=issues,
+            )
+        self._launch_reprocessing(pending, original)
 
     async def _retained_run(self, scan_id: str) -> DiscoveryRun:
         if scan_id in self._persistence_failures:
@@ -146,8 +178,7 @@ class DiscoveryScanService:
                 reprocessed_from=original.scan_id,
                 issues=(
                     *original.issues,
-                    "Retained report reassessment is pending. Visible records are "
-                    "the previous assessment; no new news acquisition is running.",
+                    _PENDING_NOTICE,
                 ),
             )
             # Persist the recoverable job before acknowledging it to the browser.
@@ -229,23 +260,32 @@ class DiscoveryScanService:
             await self._collection.wait(scan_id)
             return
 
+    async def _save_progress(self, run: DiscoveryRun) -> DiscoveryRun:
+        try:
+            await self._store.save(run)
+        except Exception:
+            # A later checkpoint includes the entire bounded result so far.
+            notice = "An intermediate scan save failed. Collection continued."
+            if notice not in run.issues:
+                logger.exception("Could not save scan progress: %s", run.scan_id)
+                return replace(run, issues=(*run.issues, notice))
+        return run
+
     async def _execute(self, run: DiscoveryRun) -> None:
         try:
             for feed in self._feeds:
                 try:
                     async with asyncio.timeout(self._timeout):
                         async for batch in feed.discover(interval=run.interval):
-                            reports = {
-                                r.article.source.canonical_url: r for r in run.reports
-                            }
-                            for article in batch.articles:
-                                reports[article.source.canonical_url] = assess_article(
-                                    article,
-                                    run.interval,
-                                    country_names=self._country_names,
-                                )
+                            reports = await assess_article_versions(
+                                (*(r.article for r in run.reports), *batch.articles),
+                                run.reports,
+                                run.interval,
+                                country_names=self._country_names,
+                                limit=self._maximum_reports + 1,
+                            )
                             capped = len(reports) > self._maximum_reports
-                            retained = tuple(reports.values())[: self._maximum_reports]
+                            retained = reports[: self._maximum_reports]
                             supplemental = (*run.supplemental, *batch.supplemental)
                             grouped = await asyncio.to_thread(
                                 group_reports, retained, run.events
@@ -285,7 +325,7 @@ class DiscoveryScanService:
                                     for event in run.events
                                 ),
                             )
-                            await self._store.save(run)
+                            run = await self._save_progress(run)
                             if capped:
                                 break
                 except Exception:

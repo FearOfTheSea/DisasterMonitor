@@ -139,3 +139,14 @@ def test_invalid_reservation_is_rejected(tmp_path, reserved):
             maximum_leads=5,
             reserved_targeted_leads=reserved,
         )
+
+
+async def test_reduced_limit_still_allows_progress_without_new_urls(tmp_path):
+    path = tmp_path / "journal.sqlite"
+    journal, run = await setup(path)
+    assert (await commit(journal, "index", 1, 2, next_cursor="next"))[1]
+    smaller = SQLiteCollectionJournal(path, maximum_leads=1)
+    assert (await commit(smaller, "index", 1, next_cursor="last"))[1]
+    assert (await commit(smaller, "index"))[1]
+    assert not (await commit(smaller, "targeted", 1, 3))[1]
+    assert len((await smaller.snapshot(run.scan_id, now=NOW)).leads) == 2

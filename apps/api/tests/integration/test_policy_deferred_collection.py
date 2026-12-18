@@ -80,9 +80,9 @@ async def test_policy_waits_survive_more_than_four_continuations_without_failing
             ).fetchone()[0]
             == 1
         )
-    assert (
-        await journal.snapshot(run.scan_id, now=now)
-    ).progress.articles_retrieved == 1
+    progress = (await journal.snapshot(run.scan_id, now=now)).progress
+    assert progress.articles_retrieved == 1
+    assert "Publisher robots timing." not in progress.notices
 
 
 async def test_real_failure_allowance_still_exhausts_after_policy_deferrals(tmp_path):

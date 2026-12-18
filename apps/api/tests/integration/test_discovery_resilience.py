@@ -9,7 +9,10 @@ from disaster_monitor.infrastructure.news.discovery_feed import GdeltDiscoveryFe
 from disaster_monitor.infrastructure.news.reliefweb_discovery import (
     ReliefWebDiscoveryFeed,
 )
-from disaster_monitor.infrastructure.news.request_schedule import ScheduledNewsJson
+from disaster_monitor.infrastructure.news.request_schedule import (
+    NewsRequestError,
+    ScheduledNewsJson,
+)
 
 NOW = datetime(2026, 10, 18, tzinfo=UTC)
 
@@ -316,3 +319,81 @@ async def test_same_url_does_not_reuse_another_scans_index_metadata():
             assert article.source.title == "Report " + interval.start.strftime(
                 "%Y%m%d%H%M%S"
             )
+
+
+async def test_reliefweb_short_pages_keep_separate_page_budgets_and_offsets():
+    offsets = []
+
+    def respond(request):
+        offset = int(request.url.params["offset"])
+        offsets.append(offset)
+        row = {
+            "fields": {
+                "title": "Flood report",
+                "url": f"https://reliefweb.int/node/{offset}",
+            }
+        }
+        return httpx.Response(200, json={"totalCount": 3, "data": [row]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        feed = ReliefWebDiscoveryFeed(
+            app_name="approved-test",
+            client=client,
+            maximum_records=20,
+            maximum_pages=2,
+            minimum_request_interval=0,
+        )
+        batches = [
+            batch
+            async for batch in feed.discover(
+                interval=ReportingInterval.at_start(7, NOW)
+            )
+        ]
+    assert set(offsets) == {0, 1}
+    assert offsets == sorted(offsets)
+    assert [batch.truncated for batch in batches] == [offset == 1 for offset in offsets]
+    assert sum(len(batch.articles) for batch in batches) == 2
+
+
+async def test_reliefweb_repeated_url_keeps_corrected_body_and_skips_exact_repeats():
+    def respond(request):
+        category = request.url.params["filter[conditions][0][value]"]
+        fields = {
+            "title": "Flood report",
+            "url": "https://reliefweb.int/node/1",
+            "body": "Initial report" if category == "Earthquake" else "Correction",
+        }
+        return httpx.Response(200, json={"data": [{"fields": fields}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        feed = ReliefWebDiscoveryFeed(
+            app_name="approved-test", client=client, minimum_request_interval=0
+        )
+        batches = [
+            b async for b in feed.discover(interval=ReportingInterval.at_start(7, NOW))
+        ]
+    assert [a.text for b in batches for a in b.articles] == [
+        "Initial report",
+        "Correction",
+    ]
+    assert sum(b.acquisition[0].duplicate_urls for b in batches) == len(batches) - 2
+
+
+async def test_scheduled_refusal_replays_only_the_remaining_cooldown():
+    now = 0
+    calls = []
+
+    def refuse(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "1800"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
+        schedule = ScheduledNewsJson(client, minimum_interval=0, clock=lambda: now)
+        with pytest.raises(NewsRequestError) as first:
+            await schedule.get("https://provider.example/news", {})
+        now += 120
+        with pytest.raises(NewsRequestError) as second:
+            await schedule.get("https://provider.example/news", {})
+        assert second.value.retry_after_seconds == 1680
+        assert first.value.retry_after_seconds == 1800
+        assert len(calls) == 1

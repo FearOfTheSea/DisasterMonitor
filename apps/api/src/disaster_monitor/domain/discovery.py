@@ -1,7 +1,7 @@
 """Publication-window discovery, attributed claims, and conservative association."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -34,14 +34,19 @@ class ReportingInterval:
             or self.days not in (1, 3, 7, 14, 30)
         ):
             raise ValueError("Reporting period must be 1, 3, 7, 14, or 30 days.")
-        if self.start.tzinfo is None or self.end.tzinfo is None:
+        if self.start.utcoffset() is None or self.end.utcoffset() is None:
             raise ValueError("Reporting interval requires timezone-aware times.")
-        if self.end - self.start != timedelta(days=self.days):
+        if self.end.astimezone(UTC) - self.start.astimezone(UTC) != timedelta(
+            days=self.days
+        ):
             raise ValueError("Reporting interval must be a fixed rolling duration.")
 
     @classmethod
     def at_start(cls, days: int, now: datetime) -> "ReportingInterval":
-        return cls(days, now - timedelta(days=days), now)
+        if now.utcoffset() is None:
+            raise ValueError("Reporting interval requires timezone-aware times.")
+        end = now.astimezone(UTC)
+        return cls(days, end - timedelta(days=days), end)
 
     def may_include_retained(self, article: "DiscoveryArticle") -> bool:
         """Admit possible reporting; an observation never supplies publication time."""
@@ -64,9 +69,11 @@ def publication_bounds(source: SourceReference) -> tuple[datetime, datetime] | N
     if source.published_at is None or source.publication_precision == "unknown":
         return None
     if source.publication_precision == "day":
-        start = source.published_at.astimezone(UTC).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
+        # Midnight belongs to the publisher’s calendar, even east of UTC.
+        start = source.published_at.replace(hour=0, minute=0, second=0, microsecond=0)
+        # A publisher may supply a sentinel date at the datetime ceiling.
+        if start.date() == datetime.max.date():
+            return start, datetime.max.replace(tzinfo=start.tzinfo)
         return start, start + timedelta(days=1)
     return source.published_at, source.published_at
 
@@ -100,6 +107,29 @@ class DiscoveryArticle:
                 value.tzinfo is None or value.utcoffset() is None
             ):
                 raise ValueError("Discovery timestamps must be timezone-aware.")
+
+
+_OBSERVATION_CLOCK = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _publisher_source(source: SourceReference) -> SourceReference:
+    return replace(source, retrieved_at=_OBSERVATION_CLOCK, snapshot_id=None)
+
+
+def publisher_article_version(article: DiscoveryArticle) -> DiscoveryArticle:
+    """Separate a publisher account from repeated observations of that account."""
+    # Index sightings, retrieval clocks and snapshot pointers are observation
+    # metadata. Changed publisher clocks, text, authors and origins are versions.
+    return replace(
+        article,
+        source=_publisher_source(article.source),
+        geometry=replace(
+            article.geometry, source=_publisher_source(article.geometry.source)
+        )
+        if article.geometry
+        else None,
+        indexed_at=None,
+    )
 
 
 @dataclass(frozen=True, slots=True)

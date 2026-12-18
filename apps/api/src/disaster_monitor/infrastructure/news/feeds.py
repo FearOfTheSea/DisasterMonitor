@@ -48,8 +48,9 @@ class GdeltDocNewsFeed(HttpAdapter):
         self, *, since: datetime, now: datetime
     ) -> tuple[NewsFeedItem, ...]:
         _validate_window(since, now)
-        check_cooldown(self._client, self.endpoint)
         params = gdelt_parameters(_DISASTER_QUERY, since, now, self._maximum_records)
+        url = self._client.build_request("GET", self.endpoint, params=params).url
+        check_cooldown(self._client, str(url))
         async with self._client.stream("GET", self.endpoint, params=params) as response:
             if response.status_code == 429 or response.status_code >= 500:
                 record_failure(

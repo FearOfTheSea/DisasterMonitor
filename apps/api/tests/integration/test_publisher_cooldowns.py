@@ -62,7 +62,12 @@ async def prepare(store):
     return run
 
 
-async def test_article_adapter_retains_retry_after_without_repeating_request():
+@pytest.mark.parametrize(
+    "status,outcome", [(429, "rate_limited"), (503, "article_unavailable")]
+)
+async def test_article_adapter_retains_retry_after_without_repeating_request(
+    status, outcome
+):
     calls = []
 
     class Refused:
@@ -70,7 +75,7 @@ async def test_article_adapter_retains_retry_after_without_repeating_request():
             calls.append(url)
             request = httpx.Request("GET", url)
             response = httpx.Response(
-                429, request=request, headers={"Retry-After": "1800"}
+                status, request=request, headers={"Retry-After": "1800"}
             )
             response.raise_for_status()
 
@@ -78,7 +83,7 @@ async def test_article_adapter_retains_retry_after_without_repeating_request():
         await PublicCollectionArticleReader(reader=Refused()).retrieve(
             lead("blocked.example", "one")
         )
-    assert failure.value.outcome == "rate_limited"
+    assert failure.value.outcome == outcome
     assert failure.value.retry_after_seconds == 1800
     assert len(calls) == 1
 
@@ -213,9 +218,17 @@ async def test_retained_legacy_refusal_defers_host_without_changing_evidence(tmp
         )
 
 
-@pytest.mark.parametrize("retry_after", [None, 1800])
+@pytest.mark.parametrize(
+    "outcome,retry_after",
+    [
+        ("rate_limited", None),
+        ("rate_limited", 1800),
+        ("transport_failed", 1800),
+    ],
+)
 async def test_article_worker_preserves_deadline_and_bounds_retries(
     tmp_path,
+    outcome,
     retry_after,
 ):
     now = [NOW]
@@ -234,7 +247,7 @@ async def test_article_worker_preserves_deadline_and_bounds_retries(
         async def retrieve(self, item):
             calls.append(item.canonical_url)
             raise CollectionProviderError(
-                "rate_limited", "Publisher HTTP 429.", retry_after
+                outcome, "Temporary publisher refusal.", retry_after
             )
 
     path = tmp_path / "journal.sqlite"
@@ -365,3 +378,38 @@ async def test_first_real_refusal_after_policy_wait_still_seeks_an_alternate(tmp
         assert result.collection.articles_pending == 1
     finally:
         await runtime.aclose()
+
+
+async def test_terminal_refusal_defers_other_articles_on_the_same_host(tmp_path):
+    class Index:
+        source_id = "controlled"
+        queries = ("flood",)
+        supports_time_filter = supports_alternates = False
+
+        async def fetch_page(self, partition):
+            return CollectionPage(
+                leads=tuple(lead("daily.example", n) for n in ("one", "two"))
+            )
+
+    class Reader:
+        async def retrieve(self, item):
+            raise CollectionProviderError(
+                "article_unavailable", "Publisher HTTP 503.", 1800
+            )
+
+    path = tmp_path / "journal.sqlite"
+    service = ResumableDiscovery(
+        (Index(),), Reader(), SQLiteCollectionJournal(path), clock=lambda: NOW
+    )
+    try:
+        run = await service.start(1)
+        await service.wait(run.scan_id)
+        progress = (await service.get(run.scan_id)).collection
+        assert progress.articles_unavailable == progress.articles_pending == 1
+        assert progress.retry_at == NOW + timedelta(seconds=1800)
+        assert (
+            await SQLiteCollectionJournal(path).claim("retrieve", "early", now=NOW)
+            is None
+        )
+    finally:
+        await service.aclose()

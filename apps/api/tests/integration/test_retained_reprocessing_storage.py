@@ -4,11 +4,16 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import pytest
+
 from disaster_monitor.application.incidents.discovery_scan import DiscoveryScanService
 from disaster_monitor.application.incidents.resumable_discovery import (
     ResumableDiscovery,
 )
 from disaster_monitor.domain.discovery import DiscoveryRun, ReportingInterval
+from disaster_monitor.infrastructure.operations.file_discovery_store import (
+    FileDiscoveryStore,
+)
 from disaster_monitor.infrastructure.operations.sqlite_collection import (
     SQLiteCollectionJournal,
 )
@@ -21,9 +26,16 @@ class NoArticleReader:
         raise AssertionError("Retained reassessment must not acquire articles")
 
 
-async def test_saved_reassessment_recovers_same_identity_without_acquisition(tmp_path):
+@pytest.mark.parametrize("storage", ["sqlite", "file", "file_after_retention"])
+async def test_saved_reassessment_recovers_same_identity_without_acquisition(
+    tmp_path, storage
+):
     path = tmp_path / "jobs.sqlite"
-    store = SQLiteCollectionJournal(path)
+    store = (
+        SQLiteCollectionJournal(path)
+        if storage == "sqlite"
+        else FileDiscoveryStore(tmp_path)
+    )
     original = DiscoveryRun(
         str(uuid4()),
         ReportingInterval.at_start(30, NOW),
@@ -40,8 +52,17 @@ async def test_saved_reassessment_recovers_same_identity_without_acquisition(tmp
     )
     await store.save(original)
     await store.save(pending)
-    reopened = SQLiteCollectionJournal(path)
-    runtime = ResumableDiscovery((), NoArticleReader(), reopened, clock=lambda: NOW)
+    if storage == "file_after_retention":
+        for _ in range(10):
+            await store.save(replace(original, scan_id=str(uuid4())))
+    if storage == "sqlite":
+        reopened = SQLiteCollectionJournal(path)
+        runtime = ResumableDiscovery((), NoArticleReader(), reopened, clock=lambda: NOW)
+    else:
+        reopened = FileDiscoveryStore(tmp_path)
+        await reopened.recover()
+        runtime = None
+    assert await reopened.read(original.scan_id) == original
     service = DiscoveryScanService(
         (),
         reopened,
@@ -50,7 +71,8 @@ async def test_saved_reassessment_recovers_same_identity_without_acquisition(tmp
     )
     try:
         await service.recover()
-        assert not await reopened.active_scans()
+        if runtime:
+            assert not await reopened.active_scans()
         await service.get(pending.scan_id)
         await service.wait(pending.scan_id)
         result = await service.get(pending.scan_id)
@@ -59,6 +81,7 @@ async def test_saved_reassessment_recovers_same_identity_without_acquisition(tmp
         assert result.interval == original.interval
         assert result.reprocessed_from == original.scan_id
         assert await reopened.read(original.scan_id) == original
-        assert not await reopened.active_scans()
+        if runtime:
+            assert not await reopened.active_scans()
     finally:
         await service.aclose()

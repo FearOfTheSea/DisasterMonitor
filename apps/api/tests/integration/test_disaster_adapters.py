@@ -508,6 +508,7 @@ async def test_http_failures_keep_typed_issue_and_bounded_retry(
     )
     result = await composite.find_recent_events(QUERY, now=NOW)
     assert attempts == expected_attempts
+    assert not result.scan_complete
     assert result.records == ()
     assert result.issues[0].reason_code == expected_code
     assert result.issues[0].retryable is (status in {429, 503})

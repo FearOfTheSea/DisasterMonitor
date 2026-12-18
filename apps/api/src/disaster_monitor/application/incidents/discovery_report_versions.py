@@ -1,30 +1,14 @@
 """Retain changed publisher accounts while deduplicating repeated observations."""
 
 import asyncio
-from dataclasses import replace
-from datetime import UTC, datetime
 
 from disaster_monitor.domain.discovery import (
     AssessedReport,
     DiscoveryArticle,
     ReportingInterval,
     assess_article,
+    publisher_article_version,
 )
-
-_OBSERVATION_CLOCK = datetime(1970, 1, 1, tzinfo=UTC)
-
-
-def publisher_article_version(article: DiscoveryArticle) -> DiscoveryArticle:
-    """Separate a publisher account from repeated observations of that account."""
-    # Index sightings, retrieval clocks and snapshot pointers are observation
-    # metadata. Changed publisher clocks, text, authors and origins are versions.
-    return replace(
-        article,
-        source=replace(
-            article.source, retrieved_at=_OBSERVATION_CLOCK, snapshot_id=None
-        ),
-        indexed_at=None,
-    )
 
 
 async def assess_article_versions(
@@ -33,26 +17,40 @@ async def assess_article_versions(
     interval: ReportingInterval,
     *,
     country_names: frozenset[str],
+    limit: int | None = None,
 ) -> tuple[AssessedReport, ...]:
     by_url: dict[str, dict[DiscoveryArticle, DiscoveryArticle]] = {}
-    for article in sorted(articles, key=lambda a: a.source.retrieved_at):
-        by_url.setdefault(article.source.canonical_url, {})[
-            publisher_article_version(article)
-        ] = article
-    previous = {publisher_article_version(r.article): r for r in retained}
-    reports = []
-    for versions in by_url.values():
-        # Association retains the newest instance of identical mention wording.
-        # Changed accounts remain separate, including an out-of-window republication.
-        for article in sorted(
-            versions.values(), key=lambda a: a.source.retrieved_at, reverse=True
+    for article in articles:
+        versions = by_url.setdefault(article.source.canonical_url, {})
+        key = publisher_article_version(article)
+        previous = versions.get(key)
+        if (
+            previous is None
+            or previous.source.retrieved_at <= article.source.retrieved_at
         ):
-            old = previous.get(publisher_article_version(article))
-            reports.append(
-                old
-                if old is not None and old.article == article
-                else await asyncio.to_thread(
-                    assess_article, article, interval, country_names=country_names
-                )
+            versions[key] = article
+
+    # In a bounded scan, give distinct URLs a slot before retaining older editions.
+    newest = []
+    older = []
+    for versions in by_url.values():
+        ordered = sorted(
+            versions.values(),
+            key=lambda a: (a.source.retrieved_at, a.source.effective_at),
+            reverse=True,
+        )
+        newest.append(ordered[0])
+        older.extend(ordered[1:])
+
+    assessed = {report.article: report for report in retained}
+    reports = []
+    for article in (newest + older)[:limit]:
+        old = assessed.get(article)
+        reports.append(
+            old
+            if old is not None
+            else await asyncio.to_thread(
+                assess_article, article, interval, country_names=country_names
             )
+        )
     return tuple(reports)

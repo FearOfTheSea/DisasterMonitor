@@ -49,12 +49,13 @@ async def test_news_feed_rejects_oversized_responses() -> None:
             await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
 
 
-async def test_gdelt_retry_after_defers_followup_network_requests():
+@pytest.mark.parametrize("status,headers", [(429, {"Retry-After": "120"}), (503, {})])
+async def test_gdelt_failure_defers_followup_network_requests(status, headers):
     calls = []
 
     def respond(request):
         calls.append(request)
-        return httpx.Response(429, headers={"Retry-After": "120"})
+        return httpx.Response(status, headers=headers)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         feed = GdeltDocNewsFeed(client=client)

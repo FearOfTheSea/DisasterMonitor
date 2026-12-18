@@ -11,9 +11,23 @@ from disaster_monitor.application.incidents.discovery_reprocessing import (
     reprocess_retained_run,
 )
 from disaster_monitor.application.incidents.discovery_scan import DiscoveryScanService
-from disaster_monitor.domain.discovery import DiscoveryRun, ReportingInterval
+from disaster_monitor.domain.discovery import (
+    CollectionProgress,
+    DiscoveryRun,
+    ReportingInterval,
+)
 
 NOW = datetime(2026, 10, 16, tzinfo=UTC)
+
+
+def completed_run(scan_id="original"):
+    return DiscoveryRun(
+        scan_id,
+        ReportingInterval.at_start(7, NOW),
+        status="completed",
+        finished_at=NOW,
+        successful_operations=1,
+    )
 
 
 class MemoryStore:
@@ -47,13 +61,7 @@ async def test_reassessment_acknowledges_saved_job_before_processing_and_shares_
         delayed,
     )
     store = MemoryStore()
-    original = DiscoveryRun(
-        "original",
-        ReportingInterval.at_start(7, NOW),
-        status="completed",
-        finished_at=NOW,
-        successful_operations=1,
-    )
+    original = completed_run()
     await store.save(original)
     service = DiscoveryScanService((), store, clock=lambda: NOW)
     request = asyncio.create_task(service.reprocess(original.scan_id))
@@ -85,13 +93,7 @@ async def test_reassessment_acknowledges_saved_job_before_processing_and_shares_
 
 async def test_opening_saved_reassessment_after_restart_resumes_same_job():
     store = MemoryStore()
-    original = DiscoveryRun(
-        "original",
-        ReportingInterval.at_start(7, NOW),
-        status="completed",
-        finished_at=NOW,
-        successful_operations=1,
-    )
+    original = completed_run()
     pending = replace(
         original,
         scan_id="pending",
@@ -128,13 +130,7 @@ async def test_assessment_failure_stops_polling_without_losing_previous_results(
         failed,
     )
     store = MemoryStore()
-    original = DiscoveryRun(
-        "original",
-        ReportingInterval.at_start(7, NOW),
-        status="completed",
-        finished_at=NOW,
-        successful_operations=1,
-    )
+    original = completed_run()
     await store.save(original)
     service = DiscoveryScanService((), store, clock=lambda: NOW)
     try:
@@ -160,13 +156,7 @@ async def test_reassessment_storage_failure_is_visible_without_a_running_job():
             await super().save(run)
 
     store = RefusedStore()
-    original = DiscoveryRun(
-        "original",
-        ReportingInterval.at_start(7, NOW),
-        status="completed",
-        finished_at=NOW,
-        successful_operations=1,
-    )
+    original = completed_run()
     await store.save(original)
     service = DiscoveryScanService((), store, clock=lambda: NOW)
     try:
@@ -195,13 +185,7 @@ async def test_shutdown_drains_an_accepted_result_write_before_returning():
             await super().save(run)
 
     store = DelayedStore()
-    original = DiscoveryRun(
-        "original",
-        ReportingInterval.at_start(7, NOW),
-        status="completed",
-        finished_at=NOW,
-        successful_operations=1,
-    )
+    original = completed_run()
     await store.save(original)
     service = DiscoveryScanService((), store, clock=lambda: NOW)
     closing = None
@@ -238,16 +222,7 @@ async def test_ten_users_can_queue_distinct_reassessments_with_one_worker(monkey
         delayed,
     )
     store = MemoryStore()
-    originals = [
-        DiscoveryRun(
-            f"original-{index}",
-            ReportingInterval.at_start(7, NOW),
-            status="completed",
-            finished_at=NOW,
-            successful_operations=1,
-        )
-        for index in range(11)
-    ]
+    originals = [completed_run(f"original-{index}") for index in range(11)]
     for original in originals:
         await store.save(original)
     service = DiscoveryScanService((), store, clock=lambda: NOW)
@@ -271,3 +246,47 @@ async def test_ten_users_can_queue_distinct_reassessments_with_one_worker(monkey
     finally:
         release.set()
         await service.aclose()
+
+
+@pytest.mark.parametrize("new_status", ["running", "completed"])
+async def test_restart_reassesses_the_saved_snapshot_even_if_collection_continued(
+    new_status,
+):
+    store = MemoryStore()
+    original = DiscoveryRun(
+        "original",
+        ReportingInterval.at_start(1, NOW),
+        status="incomplete",
+        collection=CollectionProgress(
+            state="partial", pages_acquired=1, can_continue=True
+        ),
+        issues=("First page only.",),
+        successful_operations=1,
+        truncated=True,
+    )
+    await store.save(original)
+    service = DiscoveryScanService((), store, clock=lambda: NOW)
+    pending = await service.reprocess(original.scan_id)
+    await service.aclose()
+    assert (await store.read(pending.scan_id)).status == "running"
+    await store.save(
+        replace(
+            original,
+            status=new_status,
+            issues=(),
+            successful_operations=2,
+            collection=CollectionProgress(state="finished", pages_acquired=2),
+        )
+    )
+    restarted = DiscoveryScanService((), store, clock=lambda: NOW)
+    try:
+        await restarted.get(pending.scan_id)
+        await restarted.wait(pending.scan_id)
+        result = await store.read(pending.scan_id)
+        assert result.status == "incomplete"
+        assert result.collection == original.collection
+        assert result.successful_operations == 1
+        assert "First page only." in result.issues
+        assert all("pending" not in issue for issue in result.issues)
+    finally:
+        await restarted.aclose()

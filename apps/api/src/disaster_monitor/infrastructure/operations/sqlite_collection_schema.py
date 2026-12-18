@@ -116,6 +116,11 @@ def initialize_collection_schema(
     # Its MAX lookup must not traverse the ledger inside the writer lock.
     try:
         db.execute("CREATE INDEX IF NOT EXISTS work_sequence ON work(sequence)")
+        # Detect pagination cycles across restarts without reparsing every page.
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS page_cursor ON pages("
+            "work,json_extract(CAST(page AS TEXT),'$.next_cursor'))"
+        )
     except sqlite3.Error as error:
         # An optimization must not hide retained views in a full journal.
         # A later open retries it when storage capacity is available.

@@ -1,8 +1,10 @@
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
 from disaster_monitor.application.disaster import (
+    GeographicScope,
     ObservationKind,
     ProviderBatch,
     ProviderIssue,
@@ -16,6 +18,8 @@ from disaster_monitor.application.incidents.retrieval import IncidentRetrieval
 from disaster_monitor.application.sources.provider_registry import ProviderRegistry
 from disaster_monitor.domain.disaster import (
     Disaster,
+    DisasterEvent,
+    IncidentWatchScope,
     ProviderTier,
     SourceAuthority,
     WatchCoverageState,
@@ -38,7 +42,15 @@ from .active_incidents_support import (
 )
 
 
-@pytest.mark.asyncio
+def _service(*registrations):
+    return _active_incidents_service(ProviderRegistry(registrations), clock=lambda: NOW)
+
+
+def _event_provider(source_id, disaster, event_id, at=NOW, **details):
+    event = _event(source_id, disaster, event_id, at, **details)
+    return FakeWorldwideProvider(source_id, ProviderBatch((event,)))
+
+
 async def test_aggregates_supported_disasters_and_orders_newest_then_identity() -> None:
     earthquake = FakeWorldwideProvider(
         "earthquake-source",
@@ -59,27 +71,10 @@ async def test_aggregates_supported_disasters_and_orders_newest_then_identity() 
             )
         ),
     )
-    flood = FakeWorldwideProvider(
-        "flood-source",
-        ProviderBatch(
-            (
-                _event(
-                    "flood-source",
-                    Disaster.FLOOD,
-                    "flood-new",
-                    NOW,
-                ),
-            )
-        ),
-    )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (
-                _registration("Earthquakes", earthquake, Disaster.EARTHQUAKE),
-                _registration("Floods", flood, Disaster.FLOOD),
-            )
-        ),
-        clock=lambda: NOW,
+    flood = _event_provider("flood-source", Disaster.FLOOD, "flood-new")
+    service = _service(
+        _registration("Earthquakes", earthquake, Disaster.EARTHQUAKE),
+        _registration("Floods", flood, Disaster.FLOOD),
     )
 
     snapshot = await service.execute()
@@ -104,34 +99,22 @@ async def test_aggregates_supported_disasters_and_orders_newest_then_identity() 
     assert flood.queries[0][0].limit == 500
 
 
-@pytest.mark.asyncio
 async def test_labels_on_land_coordinates_for_each_disaster() -> None:
     providers = tuple(
         _registration(
             f"{disaster.value}-source",
-            FakeWorldwideProvider(
+            _event_provider(
                 f"{disaster.value}-source",
-                ProviderBatch(
-                    (
-                        _event(
-                            f"{disaster.value}-source",
-                            disaster,
-                            f"{disaster.value}-event",
-                            NOW,
-                            latitude=32.5,
-                            longitude=133.5,
-                        ),
-                    )
-                ),
+                disaster,
+                f"{disaster.value}-event",
+                latitude=32.5,
+                longitude=133.5,
             ),
             disaster,
         )
         for disaster in Disaster
     )
-    service = _active_incidents_service(
-        ProviderRegistry(providers),
-        clock=lambda: NOW,
-    )
+    service = _service(*providers)
 
     snapshot = await service.execute()
 
@@ -142,27 +125,11 @@ async def test_labels_on_land_coordinates_for_each_disaster() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_retains_record_when_country_cannot_be_resolved() -> None:
-    provider = FakeWorldwideProvider(
-        "offshore-floods",
-        ProviderBatch(
-            (
-                _event(
-                    "offshore-floods",
-                    Disaster.FLOOD,
-                    "offshore-flood",
-                    NOW,
-                    latitude=0.0,
-                    longitude=0.0,
-                ),
-            )
-        ),
+    provider = _event_provider(
+        "offshore-floods", Disaster.FLOOD, "offshore-flood", latitude=0.0, longitude=0.0
     )
-    service = _active_incidents_service(
-        ProviderRegistry((_registration("Offshore floods", provider, Disaster.FLOOD),)),
-        clock=lambda: NOW,
-    )
+    service = _service(_registration("Offshore floods", provider, Disaster.FLOOD))
 
     snapshot = await service.execute()
 
@@ -177,29 +144,17 @@ async def test_retains_record_when_country_cannot_be_resolved() -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_uses_source_country_when_coordinate_is_offshore() -> None:
-    provider = FakeWorldwideProvider(
+    provider = _event_provider(
         "offshore-earthquakes",
-        ProviderBatch(
-            (
-                _event(
-                    "offshore-earthquakes",
-                    Disaster.EARTHQUAKE,
-                    "offshore-earthquake",
-                    NOW,
-                    latitude=10.0,
-                    longitude=111.0,
-                    location="OFFSHORE REGION, VIETNAM",
-                ),
-            )
-        ),
+        Disaster.EARTHQUAKE,
+        "offshore-earthquake",
+        latitude=10.0,
+        longitude=111.0,
+        location="OFFSHORE REGION, VIETNAM",
     )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (_registration("Offshore earthquakes", provider, Disaster.EARTHQUAKE),)
-        ),
-        clock=lambda: NOW,
+    service = _service(
+        _registration("Offshore earthquakes", provider, Disaster.EARTHQUAKE)
     )
 
     snapshot = await service.execute()
@@ -208,43 +163,18 @@ async def test_uses_source_country_when_coordinate_is_offshore() -> None:
     assert snapshot.incidents[0].location == "OFFSHORE REGION, VIETNAM"
 
 
-@pytest.mark.asyncio
 async def test_union_of_provider_tiers_preserves_distinct_records() -> None:
-    primary = FakeWorldwideProvider(
-        "primary-floods",
-        ProviderBatch((_event("primary-floods", Disaster.FLOOD, "primary", NOW),)),
+    primary = _event_provider("primary-floods", Disaster.FLOOD, "primary")
+    secondary = _event_provider(
+        "secondary-floods", Disaster.FLOOD, "secondary", NOW - timedelta(hours=1)
     )
-    secondary = FakeWorldwideProvider(
-        "secondary-floods",
-        ProviderBatch(
-            (
-                _event(
-                    "secondary-floods",
-                    Disaster.FLOOD,
-                    "secondary",
-                    NOW - timedelta(hours=1),
-                ),
-            )
+    service = _service(
+        _registration(
+            "Secondary floods", secondary, Disaster.FLOOD, tier=ProviderTier.SECONDARY
         ),
-    )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (
-                _registration(
-                    "Secondary floods",
-                    secondary,
-                    Disaster.FLOOD,
-                    tier=ProviderTier.SECONDARY,
-                ),
-                _registration(
-                    "Primary floods",
-                    primary,
-                    Disaster.FLOOD,
-                    tier=ProviderTier.PRIMARY,
-                ),
-            )
+        _registration(
+            "Primary floods", primary, Disaster.FLOOD, tier=ProviderTier.PRIMARY
         ),
-        clock=lambda: NOW,
     )
 
     snapshot = await service.execute()
@@ -256,7 +186,6 @@ async def test_union_of_provider_tiers_preserves_distinct_records() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_worldwide_earthquake_identity_merges_cross_source_events() -> None:
     emsc = FakeWorldwideProvider(
         "emsc-earthquakes",
@@ -281,29 +210,17 @@ async def test_worldwide_earthquake_identity_merges_cross_source_events() -> Non
             )
         ),
     )
-    usgs = FakeWorldwideProvider(
+    usgs = _event_provider(
         "usgs-earthquakes",
-        ProviderBatch(
-            (
-                _event(
-                    "usgs-earthquakes",
-                    Disaster.EARTHQUAKE,
-                    "usgs-1",
-                    NOW - timedelta(seconds=30),
-                    latitude=35.01,
-                    longitude=139.01,
-                ),
-            )
-        ),
+        Disaster.EARTHQUAKE,
+        "usgs-1",
+        NOW - timedelta(seconds=30),
+        latitude=35.01,
+        longitude=139.01,
     )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (
-                _registration("EMSC", emsc, Disaster.EARTHQUAKE),
-                _registration("USGS", usgs, Disaster.EARTHQUAKE),
-            )
-        ),
-        clock=lambda: NOW,
+    service = _service(
+        _registration("EMSC", emsc, Disaster.EARTHQUAKE),
+        _registration("USGS", usgs, Disaster.EARTHQUAKE),
     )
 
     snapshot = await service.execute()
@@ -321,7 +238,6 @@ async def test_worldwide_earthquake_identity_merges_cross_source_events() -> Non
     }
 
 
-@pytest.mark.asyncio
 async def test_acquisition_observations_are_separate_from_incident_counts() -> None:
     provider = FakeWorldwideProvider(
         "gfm-observations",
@@ -344,10 +260,7 @@ async def test_acquisition_observations_are_separate_from_incident_counts() -> N
             )
         ),
     )
-    service = _active_incidents_service(
-        ProviderRegistry((_registration("GFM", provider, Disaster.FLOOD),)),
-        clock=lambda: NOW,
-    )
+    service = _service(_registration("GFM", provider, Disaster.FLOOD))
 
     snapshot = await service.execute()
 
@@ -357,7 +270,6 @@ async def test_acquisition_observations_are_separate_from_incident_counts() -> N
     assert _coverage(snapshot)[Disaster.FLOOD].incident_count == 0
 
 
-@pytest.mark.asyncio
 async def test_secondary_records_are_fallback_after_empty_primary() -> None:
     primary = FakeWorldwideProvider(
         "primary-floods",
@@ -371,28 +283,14 @@ async def test_secondary_records_are_fallback_after_empty_primary() -> None:
             )
         ),
     )
-    secondary = FakeWorldwideProvider(
-        "secondary-floods",
-        ProviderBatch((_event("secondary-floods", Disaster.FLOOD, "fallback", NOW),)),
-    )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (
-                _registration(
-                    "Primary floods",
-                    primary,
-                    Disaster.FLOOD,
-                    tier=ProviderTier.PRIMARY,
-                ),
-                _registration(
-                    "Secondary floods",
-                    secondary,
-                    Disaster.FLOOD,
-                    tier=ProviderTier.SECONDARY,
-                ),
-            )
+    secondary = _event_provider("secondary-floods", Disaster.FLOOD, "fallback")
+    service = _service(
+        _registration(
+            "Primary floods", primary, Disaster.FLOOD, tier=ProviderTier.PRIMARY
         ),
-        clock=lambda: NOW,
+        _registration(
+            "Secondary floods", secondary, Disaster.FLOOD, tier=ProviderTier.SECONDARY
+        ),
     )
 
     snapshot = await service.execute()
@@ -404,23 +302,12 @@ async def test_secondary_records_are_fallback_after_empty_primary() -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_provider_failure_degrades_only_affected_coverage() -> None:
     failed = FakeWorldwideProvider("failed-floods", RuntimeError("secret failure"))
-    earthquake = FakeWorldwideProvider(
-        "earthquake-source",
-        ProviderBatch(
-            (_event("earthquake-source", Disaster.EARTHQUAKE, "quake", NOW),)
-        ),
-    )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (
-                _registration("Failed floods", failed, Disaster.FLOOD),
-                _registration("Earthquakes", earthquake, Disaster.EARTHQUAKE),
-            )
-        ),
-        clock=lambda: NOW,
+    earthquake = _event_provider("earthquake-source", Disaster.EARTHQUAKE, "quake")
+    service = _service(
+        _registration("Failed floods", failed, Disaster.FLOOD),
+        _registration("Earthquakes", earthquake, Disaster.EARTHQUAKE),
     )
 
     snapshot = await service.execute()
@@ -437,16 +324,12 @@ async def test_provider_failure_degrades_only_affected_coverage() -> None:
     assert "secret failure" not in snapshot.warnings[0]
 
 
-@pytest.mark.asyncio
 async def test_source_policy_invalid_records_are_excluded() -> None:
     invalid = FakeWorldwideProvider(
         "approved-source",
         ProviderBatch((_event("spoofed-source", Disaster.WILDFIRE, "bad", NOW),)),
     )
-    service = _active_incidents_service(
-        ProviderRegistry((_registration("Wildfires", invalid, Disaster.WILDFIRE),)),
-        clock=lambda: NOW,
-    )
+    service = _service(_registration("Wildfires", invalid, Disaster.WILDFIRE))
 
     snapshot = await service.execute()
 
@@ -459,18 +342,12 @@ async def test_source_policy_invalid_records_are_excluded() -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_successful_empty_result_differs_from_provider_failure() -> None:
     empty = FakeWorldwideProvider("empty-earthquakes", ProviderBatch())
     failed = FakeWorldwideProvider("failed-floods", RuntimeError("offline"))
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (
-                _registration("Empty earthquakes", empty, Disaster.EARTHQUAKE),
-                _registration("Failed floods", failed, Disaster.FLOOD),
-            )
-        ),
-        clock=lambda: NOW,
+    service = _service(
+        _registration("Empty earthquakes", empty, Disaster.EARTHQUAKE),
+        _registration("Failed floods", failed, Disaster.FLOOD),
     )
 
     snapshot = await service.execute()
@@ -481,21 +358,12 @@ async def test_successful_empty_result_differs_from_provider_failure() -> None:
     assert _coverage(snapshot)[Disaster.FLOOD].state is IncidentCoverageState.DEGRADED
 
 
-@pytest.mark.asyncio
 async def test_unconfigured_worldwide_coverage_is_unavailable() -> None:
     provider = FakeWorldwideProvider("wildfires", ProviderBatch())
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (
-                _registration(
-                    "Unconfigured wildfires",
-                    provider,
-                    Disaster.WILDFIRE,
-                    configured=False,
-                ),
-            )
-        ),
-        clock=lambda: NOW,
+    service = _service(
+        _registration(
+            "Unconfigured wildfires", provider, Disaster.WILDFIRE, configured=False
+        )
     )
 
     snapshot = await service.execute()
@@ -506,34 +374,18 @@ async def test_unconfigured_worldwide_coverage_is_unavailable() -> None:
     assert provider.queries == []
 
 
-@pytest.mark.asyncio
 async def test_watch_observation_preserves_empty_failure_stale_and_unavailable() -> (
     None
 ):
     empty = FakeWorldwideProvider("empty-earthquakes", ProviderBatch())
     failed = FakeWorldwideProvider("failed-floods", RuntimeError("offline"))
-    stale = FakeWorldwideProvider(
-        "stale-wildfires",
-        ProviderBatch(
-            (
-                _event(
-                    "stale-wildfires",
-                    Disaster.WILDFIRE,
-                    "old-fire",
-                    NOW - timedelta(days=2),
-                ),
-            )
-        ),
+    stale = _event_provider(
+        "stale-wildfires", Disaster.WILDFIRE, "old-fire", NOW - timedelta(days=2)
     )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (
-                _registration("Empty earthquakes", empty, Disaster.EARTHQUAKE),
-                _registration("Failed floods", failed, Disaster.FLOOD),
-                _registration("Stale wildfires", stale, Disaster.WILDFIRE),
-            )
-        ),
-        clock=lambda: NOW,
+    service = _service(
+        _registration("Empty earthquakes", empty, Disaster.EARTHQUAKE),
+        _registration("Failed floods", failed, Disaster.FLOOD),
+        _registration("Stale wildfires", stale, Disaster.WILDFIRE),
     )
 
     no_match = await service.observe_watch(_watch(Disaster.EARTHQUAKE))
@@ -552,20 +404,15 @@ async def test_watch_observation_preserves_empty_failure_stale_and_unavailable()
     assert unavailable.successful is False
 
 
-@pytest.mark.asyncio
 async def test_query_bounds_separate_acquisition_from_result_paging() -> None:
-    with pytest.raises(ValueError, match="time_window_days"):
-        ActiveIncidentsQuery(time_window_days=0)
-    with pytest.raises(ValueError, match="time_window_days"):
-        ActiveIncidentsQuery(time_window_days=31)
-    with pytest.raises(ValueError, match="limit_per_disaster"):
-        ActiveIncidentsQuery(limit_per_disaster=0)
-    with pytest.raises(ValueError, match="limit_per_disaster"):
-        ActiveIncidentsQuery(limit_per_disaster=21)
-    with pytest.raises(ValueError, match="acquisition_limit_per_disaster"):
-        ActiveIncidentsQuery(acquisition_limit_per_disaster=0)
-    with pytest.raises(ValueError, match="acquisition_limit_per_disaster"):
-        ActiveIncidentsQuery(acquisition_limit_per_disaster=501)
+    for field, maximum in (
+        ("time_window_days", 30),
+        ("limit_per_disaster", 20),
+        ("acquisition_limit_per_disaster", 500),
+    ):
+        for value in (0, maximum + 1, True):
+            with pytest.raises(ValueError, match=field):
+                ActiveIncidentsQuery(**{field: value})
 
     events = tuple(
         _event(
@@ -577,12 +424,7 @@ async def test_query_bounds_separate_acquisition_from_result_paging() -> None:
         for index in range(5)
     )
     provider = FakeWorldwideProvider("earthquakes", ProviderBatch(events))
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (_registration("Earthquakes", provider, Disaster.EARTHQUAKE),)
-        ),
-        clock=lambda: NOW,
-    )
+    service = _service(_registration("Earthquakes", provider, Disaster.EARTHQUAKE))
 
     snapshot = await service.execute(
         ActiveIncidentsQuery(
@@ -605,7 +447,6 @@ async def test_query_bounds_separate_acquisition_from_result_paging() -> None:
     assert provider_now == NOW
 
 
-@pytest.mark.asyncio
 async def test_incomplete_provider_scan_is_distinct_from_page_continuation() -> None:
     provider = FakeWorldwideProvider(
         "earthquakes",
@@ -622,12 +463,7 @@ async def test_incomplete_provider_scan_is_distinct_from_page_continuation() -> 
             records_seen=50,
         ),
     )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (_registration("Earthquakes", provider, Disaster.EARTHQUAKE),)
-        ),
-        clock=lambda: NOW,
-    )
+    service = _service(_registration("Earthquakes", provider, Disaster.EARTHQUAKE))
 
     snapshot = await service.execute(ActiveIncidentsQuery(page_size=3))
 
@@ -636,9 +472,9 @@ async def test_incomplete_provider_scan_is_distinct_from_page_continuation() -> 
     assert coverage.scan_complete is False
     assert coverage.records_seen == 50
     assert coverage.truncated is True
+    assert coverage.state is IncidentCoverageState.DEGRADED
 
 
-@pytest.mark.asyncio
 async def test_worldwide_provider_results_keep_coverage_and_retry_diagnostics() -> None:
     incomplete = FakeWorldwideProvider(
         "incomplete-floods",
@@ -675,29 +511,15 @@ async def test_worldwide_provider_results_keep_coverage_and_retry_diagnostics() 
     }
 
 
-@pytest.mark.asyncio
 async def test_descriptive_geometry_remains_without_coordinates() -> None:
-    provider = FakeWorldwideProvider(
+    provider = _event_provider(
         "cyclones",
-        ProviderBatch(
-            (
-                _event(
-                    "cyclones",
-                    Disaster.TROPICAL_CYCLONE,
-                    "storm",
-                    NOW,
-                    descriptive=True,
-                    location="Japan",
-                ),
-            )
-        ),
+        Disaster.TROPICAL_CYCLONE,
+        "storm",
+        descriptive=True,
+        location="Japan",
     )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (_registration("Cyclones", provider, Disaster.TROPICAL_CYCLONE),)
-        ),
-        clock=lambda: NOW,
-    )
+    service = _service(_registration("Cyclones", provider, Disaster.TROPICAL_CYCLONE))
 
     snapshot = await service.execute()
 
@@ -708,3 +530,130 @@ async def test_descriptive_geometry_remains_without_coordinates() -> None:
     assert snapshot.incidents[0].source_authority is (
         SourceAuthority.SCIENTIFIC_AUTHORITY
     )
+
+
+async def _worldwide_flood_batch(batch):
+    provider = FakeWorldwideProvider("floods", batch)
+    retrieval = IncidentRetrieval(
+        ProviderRegistry((_registration("Floods", provider, Disaster.FLOOD),)),
+        country_catalog=StaticCountryCatalog(),
+    )
+    return await retrieval.worldwide(Disaster.FLOOD, ActiveIncidentsQuery(), now=NOW)
+
+
+async def test_incomplete_empty_page_is_not_a_successful_no_match():
+    result = await _worldwide_flood_batch(
+        ProviderBatch(scan_complete=False, records_seen=4)
+    )
+    assert result.coverage.state is IncidentCoverageState.DEGRADED
+    assert not result.successful
+    assert result.warnings
+    (attempt,) = result.provider_attempts
+    assert attempt.outcome is ProviderAttemptOutcome.INCOMPLETE
+    assert attempt.truncated and attempt.records_seen == 4
+
+
+@pytest.mark.parametrize("bad", [None, _event("other", Disaster.FLOOD, "foreign", NOW)])
+async def test_rejected_sibling_cannot_supply_provider_freshness_or_drop_a_valid_event(
+    bad,
+):
+    valid = _event("floods", Disaster.FLOOD, "kept", NOW - timedelta(hours=3))
+    result = await _worldwide_flood_batch(ProviderBatch((bad, valid)))
+    assert [event.event_id for event in result.incidents] == ["kept"]
+    (attempt,) = result.provider_attempts
+    assert attempt.admission_failure and attempt.records_seen == 2
+    assert attempt.published_at == valid.source.updated_at
+
+
+@pytest.mark.parametrize(
+    "batch",
+    [
+        ProviderBatch(scan_complete=False, records_seen=9),
+        ProviderBatch(
+            issues=(
+                ProviderIssue(
+                    "Floods", "Page limit", reason_code="pagination_limit_reached"
+                ),
+            ),
+            records_seen=9,
+        ),
+        RuntimeError("offline"),
+    ],
+)
+async def test_country_watch_keeps_incomplete_provider_coverage(batch):
+    result = await _country_flood_batch(batch)
+    assert result.coverage.state is IncidentCoverageState.DEGRADED
+    assert not result.successful
+    assert result.coverage.truncated and not result.coverage.scan_complete
+    assert result.coverage.records_seen == (0 if isinstance(batch, Exception) else 9)
+
+
+async def _country_flood_batch(batch):
+    class Provider(FakeWorldwideProvider):
+        find_recent_events = FakeWorldwideProvider.find_worldwide_events
+
+    provider = Provider("floods", batch)
+    registration = _registration("Floods", provider, Disaster.FLOOD)
+    scopes = frozenset({GeographicScope.COUNTRY})
+    registry = ProviderRegistry(
+        (
+            replace(
+                registration,
+                event_provider=provider,
+                capabilities=replace(
+                    registration.capabilities,
+                    geographic_scopes=scopes,
+                    event_scopes=scopes,
+                ),
+            ),
+        )
+    )
+    retrieval = IncidentRetrieval(
+        registry,
+        country_catalog=StaticCountryCatalog(),
+        country_event_provider=provider,
+    )
+    watch = replace(
+        _watch(Disaster.FLOOD), scope=IncidentWatchScope.country("JPN", "Japan")
+    )
+    return await retrieval.country(watch, ActiveIncidentsQuery(), now=NOW)
+
+
+async def test_country_watch_uses_overlap_for_events_and_acquisitions():
+    catalog = StaticCountryCatalog()
+    event = DisasterEvent(
+        "ongoing",
+        Disaster.FLOOD,
+        "Japan",
+        catalog.get_by_alpha3("JPN"),
+        NOW - timedelta(days=8),
+        _source("floods", NOW),
+        event_time_end=NOW,
+    )
+    acquisition = replace(
+        event, event_id="inside", observation_kind=ObservationKind.ACQUISITION
+    )
+    result = await _country_flood_batch(
+        ProviderBatch(
+            (
+                event,
+                acquisition,
+                replace(
+                    event,
+                    event_id="future",
+                    event_time=NOW + timedelta(seconds=1),
+                    event_time_end=None,
+                ),
+                replace(acquisition, event_id="expired", event_time_end=None),
+                replace(
+                    acquisition,
+                    event_id="elsewhere",
+                    country=catalog.get_by_alpha3("VNM"),
+                ),
+                replace(acquisition, event_id="other", disaster=Disaster.EARTHQUAKE),
+            )
+        )
+    )
+    assert [item.event_id for item in result.incidents] == ["ongoing"]
+    assert [item.event_id for item in result.observations] == ["inside"]
+    assert result.coverage.records_seen == 6

@@ -89,8 +89,9 @@ class ScheduledNewsJson:
     ) -> NewsJsonSnapshot:
         try:
             async with self._lock:
-                if self._clock() < self._blocked_until and self._failure:
-                    raise self._failure
+                remaining = self._blocked_until - self._clock()
+                if remaining > 0 and self._failure:
+                    raise replace(self._failure, retry_after_seconds=remaining)
                 for attempt in range(2):
                     await asyncio.sleep(max(0, self._next_request - self._clock()))
                     self._next_request = self._clock() + self._interval
@@ -114,7 +115,7 @@ class ScheduledNewsJson:
         except (httpx.TransportError, TimeoutError) as error:
             self._blocked_until = self._clock() + 30
             self._failure = NewsRequestError("Metadata transport failed or timed out")
-            raise self._failure from error
+            raise replace(self._failure) from error
         finally:
             self._tasks.pop(key, None)
 
@@ -136,7 +137,7 @@ class ScheduledNewsJson:
                 if response.status_code == 429 or response.status_code >= 500 or delay:
                     fallback = 900 if response.status_code == 429 else 30
                     self._blocked_until = self._clock() + max(fallback, delay or 0)
-                    self._failure = error
+                    self._failure = replace(error)
                 raise error
             try:
                 body = await read_bounded(response, self._maximum_bytes)

@@ -634,3 +634,114 @@ async def test_blocked_article_keeps_bounded_searches_and_actual_report_attribut
     assert result.collection.leads_acquired == 2
     assert result.status == "completed"
     await service.aclose()
+
+
+@pytest.mark.parametrize("next_cursor", ["", "page-2", "   "])
+async def test_nonadvancing_cursor_keeps_evidence_and_stops_early(
+    tmp_path, next_cursor
+):
+    class Stuck(Provider):
+        async def fetch_page(self, partition):
+            self.calls.append(partition)
+            if not partition.cursor:
+                return CollectionPage(next_cursor="page-2")
+            return CollectionPage(articles=(article(),), next_cursor=next_cursor)
+
+    provider = Stuck()
+    service = ResumableDiscovery(
+        (provider,),
+        Reader(),
+        SQLiteCollectionJournal(tmp_path / "jobs.sqlite"),
+        clock=lambda: NOW,
+        page_budget=4,
+    )
+    try:
+        run = await service.start(1)
+        await service.wait(run.scan_id)
+        result = await service.get(run.scan_id)
+        assert len(provider.calls) == 2
+        assert len(result.reports) == 1
+        assert result.truncated and result.status == "incomplete"
+        assert not result.collection.can_continue
+        assert any("cursor" in issue.lower() for issue in result.issues)
+    finally:
+        await service.aclose()
+
+
+async def test_earlier_saturated_pages_stay_visible_after_resuming_a_search(tmp_path):
+    class Partial(Provider):
+        async def fetch_page(self, partition):
+            if partition.cursor == "end":
+                return CollectionPage(articles=(article(),))
+            return CollectionPage(
+                saturated=True, next_cursor="end" if partition.cursor else "middle"
+            )
+
+    path = tmp_path / "jobs.sqlite"
+    scan_id = None
+    for attempt in range(3):
+        service = ResumableDiscovery(
+            (Partial(),),
+            Reader(),
+            SQLiteCollectionJournal(path),
+            clock=lambda: NOW,
+            page_budget=1,
+        )
+        try:
+            run = (
+                await service.start(1)
+                if scan_id is None
+                else await service.continue_collection(scan_id)
+            )
+            scan_id = run.scan_id
+            await service.wait(scan_id)
+            result = await service.get(run.scan_id)
+            assert result.collection.pages_acquired == attempt + 1
+        finally:
+            await service.aclose()
+    assert result.status == "incomplete" and result.truncated
+    assert result.collection.searches_saturated == 1
+    assert result.collection.searches_completed == 0
+    assert not result.collection.can_continue
+    assert len(result.reports) == 1
+
+
+@pytest.mark.parametrize("configured", [False, True])
+async def test_missing_searches_or_total_publisher_failure_cannot_claim_completion(
+    tmp_path, configured
+):
+    class Index(Provider):
+        async def fetch_page(self, partition):
+            return CollectionPage(
+                leads=(
+                    NewsFeedItem(
+                        "one",
+                        "Daily",
+                        "Flood",
+                        "https://blocked.example/news",
+                        None,
+                        None,
+                    ),
+                )
+            )
+
+    class Blocked:
+        async def retrieve(self, lead):
+            raise ValueError("Publication unavailable")
+
+    service = ResumableDiscovery(
+        (Index(),) if configured else (),
+        Blocked(),
+        SQLiteCollectionJournal(tmp_path / "jobs.sqlite"),
+        clock=lambda: NOW,
+    )
+    try:
+        run = await service.start(1)
+        await service.wait(run.scan_id)
+        result = await service.get(run.scan_id)
+        assert result.status == "incomplete"
+        assert result.collection.state == "partial"
+        assert result.collection.articles_unavailable == int(configured)
+        assert result.issues and not result.collection.can_continue
+    finally:
+        await service.aclose()

@@ -71,29 +71,33 @@ class SQLiteCollectionViews:
             "LEFT JOIN cooldowns c ON c.provider=w.provider WHERE sw.scan=?",
             (scan_id,),
         ).fetchall()
-        # Index pages repeat lead metadata already read from the unique-lead
-        # table below. Retain only their projection context, one page at a time.
+        # Index pages repeat lead metadata available from the retrieval
+        # payloads below. Retain only their projection context, one page at a time.
         pages_acquired = 0
-        page_notices: list[str] = []
+        page_notices: dict[str, None] = {}
+        saturated_work: set[str] = set()
         supplemental: list[DiscoveryArticle] = []
+        # Drive the join in page order so SQLite need not sort entire page bodies.
         for saved_page in db.execute(
-            "SELECT page FROM pages p JOIN scan_work sw ON "
-            "sw.work=p.work WHERE sw.scan=?",
+            "SELECT p.page,p.work FROM pages p CROSS JOIN scan_work sw ON "
+            "sw.work=p.work WHERE sw.scan=? ORDER BY p.rowid",
             (scan_id,),
         ):
             page = COLLECTION_PAGE.validate_json(saved_page[0])
+            # A later successful page cannot restore coverage lost on an
+            # earlier page of the same search, including across restarts.
+            if page.saturated:
+                saturated_work.add(saved_page[1])
             pages_acquired += 1
-            page_notices.extend(page.notices)
+            page_notices.update(dict.fromkeys(page.notices))
             supplemental.extend(page.supplemental)
-        leads = tuple(
-            NEWS_FEED_ITEM.validate_json(r[0])
-            for r in db.execute(
-                "SELECT DISTINCT l.lead FROM leads l JOIN work_leads wl "
-                "ON wl.url=l.url JOIN scan_work sw ON sw.work=wl.work "
-                "WHERE sw.scan=?",
-                (scan_id,),
-            )
-        )
+        # The global URL index keeps the first hint ever seen. Use this
+        # scan's retrieval payloads, which can gain richer metadata on rediscovery.
+        retrievals = [w for w in work if w["kind"] == "retrieve"]
+        leads = {}
+        for item in sorted(retrievals, key=lambda w: (w["priority"], w["sequence"])):
+            lead = NEWS_FEED_ITEM.validate_json(item["payload"])
+            leads[lead.canonical_url] = lead
         linked_evidence = {
             r[0]
             for r in db.execute(
@@ -122,7 +126,6 @@ class SQLiteCollectionViews:
             )
         )
         searches = [w for w in work if w["kind"] == "search"]
-        retrievals = [w for w in work if w["kind"] == "retrieve"]
 
         def pending(w: sqlite3.Row) -> bool:
             return w["state"] in ("pending", "leased", "capacity")
@@ -143,19 +146,27 @@ class SQLiteCollectionViews:
             )
             for w in work
         )
-        notices = tuple(
-            dict.fromkeys(
-                [w["detail"] for w in work if w["detail"]]
-                + page_notices
-                + ([DISCOVERY_CAPACITY_NOTICE] if capacity_stopped else [])
-            )
+        notices = dict.fromkeys(w["detail"] for w in work if w["detail"])
+        notices.update(page_notices)
+        if capacity_stopped:
+            notices[DISCOVERY_CAPACITY_NOTICE] = None
+        if not searches and not row["active"]:
+            notices["No discovery searches were scheduled for this interval."] = None
+        unavailable = sum(w["state"] in ("failed", "refused") for w in retrievals)
+        # Unrelated retained articles can appear in this window even if every
+        # publisher request failed. Only linked captures show actual coverage.
+        missing_coverage = not searches or (unavailable and not linked_evidence)
+        refused = sum(w["state"] in ("failed", "refused") for w in searches)
+        saturated = sum(
+            w["state"] == "saturated"
+            or (w["state"] == "done" and w["id"] in saturated_work)
+            for w in searches
         )
-        failed = sum(w["state"] in ("failed", "refused", "saturated") for w in searches)
         state: CollectionProgressState = (
             "collecting"
             if row["active"]
             else "partial"
-            if remaining or failed or capacity_stopped
+            if remaining or refused or saturated or capacity_stopped or missing_coverage
             else "finished"
         )
         if retries and remaining and row["active"] and not progressing:
@@ -163,25 +174,25 @@ class SQLiteCollectionViews:
         progress = CollectionProgress(
             state=state,
             searches_pending=sum(pending(w) for w in searches),
-            searches_completed=sum(w["state"] == "done" for w in searches),
-            searches_refused=sum(w["state"] in ("refused", "failed") for w in searches),
-            searches_saturated=sum(w["state"] == "saturated" for w in searches),
+            searches_completed=sum(
+                w["state"] == "done" and w["id"] not in saturated_work for w in searches
+            ),
+            searches_refused=refused,
+            searches_saturated=saturated,
             pages_acquired=pages_acquired,
             leads_acquired=len(leads),
             articles_pending=sum(pending(w) for w in retrievals),
-            articles_retrieved=len([a for a in evidence if a.text]),
-            articles_unavailable=sum(
-                w["state"] in ("failed", "refused") for w in retrievals
-            ),
+            articles_retrieved=sum(bool(a.text) for a in evidence),
+            articles_unavailable=unavailable,
             retry_at=datetime.fromtimestamp(min(retries), UTC) if retries else None,
             can_continue=bool(remaining or capacity_stopped),
-            notices=notices,
+            notices=tuple(notices),
             provider_requests=requests,
         )
         return CollectionSnapshot(
             run,
             tuple(evidence),
-            leads,
+            tuple(leads.values()),
             tuple(supplemental),
             progress,
         )

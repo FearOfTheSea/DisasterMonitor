@@ -304,6 +304,7 @@ class ResumableDiscovery:
             except Exception as error:
                 if isinstance(error, CollectionProviderError) and error.outcome in (
                     "rate_limited",
+                    "transport_failed",
                     "policy_deferred",
                 ):
                     await self._record_error(work, error)
@@ -312,9 +313,17 @@ class ResumableDiscovery:
                 # A bounded outcome retains the lead and actual provider attribution.
                 # Do not retain exception messages that may contain sensitive URLs.
                 now = self._clock()
+                delay = (
+                    error.retry_after_seconds
+                    if isinstance(error, CollectionProviderError)
+                    else None
+                )
                 await self._journal.fail(
                     work,
                     outcome="article_unavailable",
+                    retry_at=now + timedelta(seconds=delay)
+                    if delay and delay > 0
+                    else None,
                     detail=error.detail
                     if isinstance(error, CollectionProviderError)
                     else f"Publisher article unavailable ({type(error).__name__}).",

@@ -6,8 +6,10 @@ editorial catalog is complementary coverage, never a universal publisher gate.
 
 import re
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -18,11 +20,12 @@ from disaster_monitor.domain.discovery import (
     DiscoveryArticle,
     DiscoveryBatch,
     ReportingInterval,
+    publisher_article_version,
 )
 from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.news import NewsFeedItem
 
-from .discovery_parser import _date
+from .discovery_parser import _date, _publication_date
 from .public_documents import original_article_url, public_document_host
 from .publisher_document_links import publisher_pdf_lead
 from .request_schedule import NewsRequestError, ScheduledNewsJson
@@ -87,23 +90,54 @@ def report_parameters(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class ReportPage:
+    articles: tuple[DiscoveryArticle, ...]
+    received: int
+    next_offset: int | None
+    gap: bool
+
+    @property
+    def invalid(self) -> int:
+        return self.received - len(self.articles)
+
+    @property
+    def notices(self) -> tuple[str, ...]:
+        if self.gap:
+            return ("ReliefWeb returned an empty page before the reported total.",)
+        if self.invalid:
+            return (f"ReliefWeb excluded {self.invalid} malformed reports.",)
+        return ()
+
+
 def report_page(
     payload: object, *, retrieved_at: datetime, offset: int, limit: int
-) -> tuple[tuple[DiscoveryArticle, ...], int, bool]:
+) -> ReportPage:
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         raise ValueError("ReliefWeb returned no valid report list.")
+    actual_offset = payload.get("offset", offset)
+    if type(actual_offset) is not int or actual_offset != offset:
+        raise ValueError("ReliefWeb returned an unexpected page offset.")
     rows = payload["data"]
     articles = tuple(
         article for row in rows if (article := _article(row, retrieved_at=retrieved_at))
     )
     total = payload.get("totalCount")
-    # A malformed count must not suppress continuation of a full page.
-    has_more = (
-        total > offset + limit
-        if type(total) is int and total >= offset + len(rows)
-        else len(rows) >= limit
+    # Malformed rows still consume slots. For an empty gap, skip one requested
+    # window and report the gap instead of repeatedly issuing the same request.
+    next_offset = offset + (len(rows) or limit)
+    if type(total) is int and total >= offset + len(rows):
+        has_more = total > next_offset
+        gap = not rows and total > offset
+    else:
+        has_more = len(rows) >= limit
+        gap = False
+    return ReportPage(
+        articles,
+        len(rows),
+        next_offset if has_more else None,
+        gap=gap,
     )
-    return articles, len(rows) - len(articles), has_more
 
 
 class ReliefWebDiscoveryFeed:
@@ -150,41 +184,38 @@ class ReliefWebDiscoveryFeed:
                 ),
             )
             return
-        seen: set[str] = set()
+        seen: set[DiscoveryArticle] = set()
         # Breadth first: category coverage precedes additional pages.
-        pending = [(category, 0) for category in _CATEGORIES]
+        pending = [(category, 0, 0) for category in _CATEGORIES]
         start = interval.start.replace(hour=0, minute=0, second=0, microsecond=0)
         end = interval.end.replace(
             hour=0, minute=0, second=0, microsecond=0
         ) + timedelta(days=1)
         while pending:
-            category, page = pending.pop(0)
-            offset = page * self._limit
+            category, page, offset = pending.pop(0)
             params = report_parameters(
                 self._app_name, category, start, end, limit=self._limit, offset=offset
             )
             try:
                 snapshot = await self._schedule.get(self.endpoint, params)
-                reports, invalid, has_more = report_page(
+                reports = report_page(
                     snapshot.payload,
                     retrieved_at=snapshot.retrieved_at,
                     offset=offset,
                     limit=self._limit,
                 )
                 articles = []
-                for article in reports:
-                    if article.source.canonical_url not in seen:
+                for article in reports.articles:
+                    version = publisher_article_version(article)
+                    if version not in seen:
                         articles.append(article)
-                        seen.add(article.source.canonical_url)
-                truncated = has_more and page + 1 >= self._pages
-                if has_more and not truncated:
-                    pending.append((category, page + 1))
-                issues = []
-                if invalid:
-                    issues.append(
-                        f"ReliefWeb {category}: {invalid} malformed reports excluded."
-                    )
-                if truncated:
+                        seen.add(version)
+                more = reports.next_offset
+                at_limit = more is not None and page + 1 >= self._pages
+                if more is not None and not at_limit:
+                    pending.append((category, page + 1, more))
+                issues = [f"{category}: {notice}" for notice in reports.notices]
+                if at_limit:
                     issues.append(
                         f"ReliefWeb {category}: page budget reached; "
                         "additional reports uncollected."
@@ -192,15 +223,15 @@ class ReliefWebDiscoveryFeed:
                 yield DiscoveryBatch(
                     articles=tuple(articles),
                     successful_operations=1,
-                    truncated=truncated,
+                    truncated=at_limit or reports.gap,
                     issues=tuple(issues),
                     acquisition=(
                         AcquisitionAudit(
                             provider=self.source_id,
                             partition=f"{category} page {page + 1}",
-                            leads_received=len(reports) + invalid,
-                            invalid_leads=invalid,
-                            duplicate_urls=len(reports) - len(articles),
+                            leads_received=reports.received,
+                            invalid_leads=reports.invalid,
+                            duplicate_urls=len(reports.articles) - len(articles),
                         ),
                     ),
                 )
@@ -255,7 +286,7 @@ def _article(item: Any, *, retrieved_at: datetime) -> DiscoveryArticle | None:
     )
     country = fields.get("primary_country")
     country = country if isinstance(country, dict) else {}
-    publication = _date(dates.get("original"))
+    publication, _ = _publication_date(dates.get("original"))
     date_only = publication is not None and publication.time().isoformat() == "00:00:00"
     notices = [
         "ReliefWeb-supplied report text; source link retained."
@@ -276,7 +307,7 @@ def _article(item: Any, *, retrieved_at: datetime) -> DiscoveryArticle | None:
             source_id="reliefweb-discovery",
             publisher="; ".join(names) or "ReliefWeb (origin unknown)",
             title=title,
-            canonical_url=url,
+            canonical_url=urlsplit(url).geturl(),
             published_at=publication,
             publication_precision="day"
             if date_only
