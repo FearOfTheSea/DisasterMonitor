@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -6,6 +7,7 @@ from disaster_monitor.application.disaster import ProviderBatch
 from disaster_monitor.application.incidents.active_incidents import (
     ActiveIncidentsQuery,
     ActiveIncidentsService,
+    IncidentCoverageState,
 )
 from disaster_monitor.application.ingestion.projection_jobs import (
     WorldwideIncidentProjectionScheduler,
@@ -15,6 +17,9 @@ from disaster_monitor.domain.disaster import Disaster, SourceAuthority, SourceRe
 from disaster_monitor.domain.news import IncidentCandidate, IncidentCandidateStatus
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
+)
+from disaster_monitor.infrastructure.operations.file_incident_identity_store import (
+    FileIncidentIdentityStore,
 )
 from disaster_monitor.infrastructure.operations.memory_repository import (
     InMemoryOperationalRepository,
@@ -104,11 +109,7 @@ async def test_projection_scheduler_is_idempotent_and_worker_dispatches_it() -> 
     assert repository.jobs[job.job_id].status.value == "succeeded"
 
 
-@pytest.mark.asyncio
-async def test_projection_publishes_news_candidate_with_complete_detection_clock() -> (
-    None
-):
-    repository = InMemoryOperationalRepository()
+def wildfire_candidate():
     published = NOW - timedelta(hours=2)
     source = SourceReference(
         source_id="gdelt-news",
@@ -120,20 +121,28 @@ async def test_projection_publishes_news_candidate_with_complete_detection_clock
         retrieved_at=NOW - timedelta(minutes=10),
         authority=SourceAuthority.SECONDARY,
     )
-    await repository.append_incident_candidate(
-        IncidentCandidate(
-            candidate_id="news-candidate:antalya",
-            revision_id="news-candidate:antalya:1",
-            disaster=Disaster.WILDFIRE,
-            location="Antalya, Turkey",
-            event_time=published,
-            status=IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED,
-            sources=(source,),
-            news_break_at=published,
-            first_observed_at=NOW - timedelta(minutes=10),
-            candidate_created_at=NOW - timedelta(minutes=9),
-        )
+    return IncidentCandidate(
+        candidate_id="news-candidate:antalya",
+        revision_id="news-candidate:antalya:1",
+        disaster=Disaster.WILDFIRE,
+        location="Antalya, Turkey",
+        event_time=published,
+        status=IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED,
+        sources=(source,),
+        news_break_at=published,
+        first_observed_at=NOW - timedelta(minutes=10),
+        candidate_created_at=NOW - timedelta(minutes=9),
     )
+
+
+@pytest.mark.asyncio
+async def test_projection_publishes_news_candidate_with_complete_detection_clock() -> (
+    None
+):
+    repository = InMemoryOperationalRepository()
+    candidate = wildfire_candidate()
+    await repository.append_incident_candidate(candidate)
+    published = candidate.news_break_at
     writer = ActiveIncidentsService(
         ProviderRegistry(()),
         country_catalog=StaticCountryCatalog(),
@@ -145,6 +154,8 @@ async def test_projection_publishes_news_candidate_with_complete_detection_clock
     snapshot = await writer.refresh()
 
     incident = snapshot.incidents[0]
+    coverage = next(c for c in snapshot.coverage if c.disaster is Disaster.WILDFIRE)
+    assert coverage.incident_count == 1
     assert incident.event_id == "news-candidate:antalya"
     assert (
         incident.verification_status
@@ -181,31 +192,13 @@ async def test_projection_publishes_news_candidate_with_complete_detection_clock
 @pytest.mark.asyncio
 async def test_reconciliation_preserves_counts_and_detection_clocks() -> None:
     repository = InMemoryOperationalRepository()
-    published = NOW - timedelta(hours=2)
-    source = SourceReference(
-        source_id="gdelt-news",
-        publisher="Associated Press",
-        title="Wildfire forces evacuations near Antalya, Turkey",
-        canonical_url="https://apnews.com/article/antalya-fire",
-        published_at=published,
-        updated_at=None,
-        retrieved_at=NOW - timedelta(minutes=10),
-        authority=SourceAuthority.SECONDARY,
+    candidate = wildfire_candidate()
+    extra = replace(
+        candidate.sources[0], canonical_url="https://apnews.com/article/second"
     )
-    await repository.append_incident_candidate(
-        IncidentCandidate(
-            candidate_id="news-candidate:antalya",
-            revision_id="news-candidate:antalya:1",
-            disaster=Disaster.WILDFIRE,
-            location="Antalya, Turkey",
-            event_time=published,
-            status=IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED,
-            sources=(source,),
-            news_break_at=published,
-            first_observed_at=NOW - timedelta(minutes=10),
-            candidate_created_at=NOW - timedelta(minutes=9),
-        )
-    )
+    candidate = replace(candidate, sources=(*candidate.sources, extra))
+    await repository.append_incident_candidate(candidate)
+    published = candidate.news_break_at
     provider = FakeWorldwideProvider(
         "authoritative-source",
         ProviderBatch(
@@ -242,7 +235,111 @@ async def test_reconciliation_preserves_counts_and_detection_clocks() -> None:
         ).incident_count
         == 1
     )
+    assert set(candidate.sources) <= set(first.incidents[0].evidence_sources)
+    assert not any("Provisional" in warning for warning in first.warnings)
     assert first.incidents[0].detection.verified_at == NOW
     assert second.incidents[0].detection.verified_at == NOW
     assert second.incidents[0].detection.monitor_visible_at == NOW
     assert second.incidents[0].detection.assistant_ready_at == NOW
+
+
+async def test_refresh_never_uses_provisional_news_as_its_own_confirmation(tmp_path):
+    repository = InMemoryOperationalRepository()
+    candidate = wildfire_candidate()
+    await repository.append_incident_candidate(candidate)
+    service = ActiveIncidentsService(
+        ProviderRegistry(()),
+        country_catalog=StaticCountryCatalog(),
+        clock=lambda: NOW,
+        candidate_store=repository,
+        identity_store=FileIncidentIdentityStore(tmp_path / "identities.json"),
+    )
+    for _ in range(2):
+        snapshot = await service.refresh()
+        (item,) = snapshot.incidents
+        assert item.verification_status is candidate.status
+        assert item.detection.verified_at is None
+        assert not snapshot.is_stale
+        assert item.physical_event_id is None
+    with pytest.raises(LookupError):
+        await service.lookup(candidate.sources[0].source_id)
+
+    await repository.append_incident_candidate(
+        replace(
+            candidate,
+            revision_id="rejected",
+            status=IncidentCandidateStatus.REJECTED,
+            rejected_at=NOW,
+        )
+    )
+    refreshed = await service.refresh()
+    assert not refreshed.incidents
+    assert not any("Provisional" in warning for warning in refreshed.warnings)
+    with pytest.raises(LookupError):
+        await service.lookup(candidate.candidate_id)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+async def test_distinct_news_candidates_cannot_verify_each_other_or_mask_outage(failed):
+    repository = InMemoryOperationalRepository()
+    first = wildfire_candidate()
+    second = replace(
+        first,
+        candidate_id="news-candidate:second",
+        revision_id="second",
+        sources=(
+            replace(
+                first.sources[0], canonical_url="https://apnews.com/article/second"
+            ),
+        ),
+    )
+    for candidate in (first, second):
+        await repository.append_incident_candidate(candidate)
+    provider = FakeWorldwideProvider(
+        "wildfires", RuntimeError("offline") if failed else ProviderBatch()
+    )
+    service = ActiveIncidentsService(
+        ProviderRegistry((_registration("Wildfires", provider, Disaster.WILDFIRE),)),
+        country_catalog=StaticCountryCatalog(),
+        clock=lambda: NOW,
+        candidate_store=repository,
+    )
+    snapshot = await service.refresh()
+    assert {item.event_id for item in snapshot.incidents} == {
+        first.candidate_id,
+        second.candidate_id,
+    }
+    assert all(item.detection.verified_at is None for item in snapshot.incidents)
+    coverage = next(c for c in snapshot.coverage if c.disaster is Disaster.WILDFIRE)
+    assert coverage.incident_count == 2
+    if failed:
+        assert coverage.state is IncidentCoverageState.DEGRADED and coverage.truncated
+        assert "partial" in coverage.detail
+
+
+async def test_ambiguous_provider_matches_leave_the_news_report_provisional():
+    repository = InMemoryOperationalRepository()
+    candidate = wildfire_candidate()
+    await repository.append_incident_candidate(candidate)
+    events = tuple(
+        _event(
+            "wildfires",
+            Disaster.WILDFIRE,
+            f"fire-{index}",
+            NOW - timedelta(days=index),
+            location=candidate.location,
+            latitude=36.0 + index,
+            longitude=30.0,
+        )
+        for index in range(2)
+    )
+    provider = FakeWorldwideProvider("wildfires", ProviderBatch(events))
+    service = ActiveIncidentsService(
+        ProviderRegistry((_registration("Wildfires", provider, Disaster.WILDFIRE),)),
+        country_catalog=StaticCountryCatalog(),
+        clock=lambda: NOW,
+        candidate_store=repository,
+    )
+    snapshot = await service.refresh()
+    assert len(snapshot.incidents) == 3
+    assert all(item.detection.verified_at is None for item in snapshot.incidents)

@@ -74,13 +74,17 @@ class PostgresNewsRepository(PostgresRepositoryBase):
     ) -> tuple[IncidentCandidate, ...]:
         rows = await self._fetchall(
             """
-            SELECT DISTINCT ON (candidate_id)
-                revision_id, candidate_id, disaster, location, event_time,
-                status, sources, news_break_at, first_observed_at,
-                candidate_created_at, verified_at, rejected_at
-            FROM incident_candidate_revision
+            SELECT * FROM (
+                SELECT DISTINCT ON (candidate_id)
+                    revision_id, candidate_id, disaster, location, event_time,
+                    status, sources, news_break_at, first_observed_at,
+                    candidate_created_at, verified_at, rejected_at
+                FROM incident_candidate_revision
+                ORDER BY candidate_id, candidate_created_at DESC,
+                    (rejected_at IS NOT NULL) DESC, (verified_at IS NOT NULL) DESC,
+                    jsonb_array_length(sources) DESC, revision_id DESC
+            ) AS latest
             WHERE news_break_at >= %s
-            ORDER BY candidate_id, candidate_created_at DESC, revision_id DESC
             """,
             (since,),
         )

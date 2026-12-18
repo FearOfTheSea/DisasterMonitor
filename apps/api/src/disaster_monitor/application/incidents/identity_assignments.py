@@ -27,6 +27,8 @@ from disaster_monitor.domain.event_identifiers import (
 
 
 def _aliases(incident: ActiveIncident) -> set[str]:
+    if incident.is_news_candidate:
+        return set()
     return {
         value
         for value in (
@@ -58,6 +60,7 @@ class IncidentIdentityAssignments:
             self._incidents = {
                 item.physical_event_id or item.event_id: item
                 for item in snapshot.incidents
+                if not item.is_news_candidate
             }
             self._aliases = {
                 key: set(values) for key, values in document["aliases"].items()
@@ -65,6 +68,7 @@ class IncidentIdentityAssignments:
             self._seen = {
                 key: datetime.fromisoformat(value)
                 for key, value in document["seen"].items()
+                if key in self._incidents
             }
             if len(self._incidents) > maximum_records:
                 raise ValueError("Incident identity store exceeds its record bound.")
@@ -87,6 +91,9 @@ class IncidentIdentityAssignments:
             counts = Counter(value for value in proposed if value)
             rows = []
             for incident, identity in zip(snapshot.incidents, proposed, strict=True):
+                if incident.is_news_candidate:
+                    rows.append(incident)
+                    continue
                 if identity and counts[identity] == 1:
                     incident = replace(incident, physical_event_id=identity)
                 stable = incident.physical_event_id or incident.event_id

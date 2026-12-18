@@ -1,5 +1,6 @@
 """Project and reconcile eligible news candidates into incident snapshots."""
 
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime
 
@@ -8,7 +9,7 @@ from disaster_monitor.application.incidents.models import (
     DisasterIncidentCoverage,
     IncidentCoverageState,
 )
-from disaster_monitor.domain.disaster import Disaster, ProviderTier
+from disaster_monitor.domain.disaster import ProviderTier
 from disaster_monitor.domain.news import (
     IncidentCandidate,
     IncidentCandidateStatus,
@@ -24,27 +25,24 @@ def merge_news_candidates(
     previous_incidents: tuple[ActiveIncident, ...] = (),
 ) -> tuple[ActiveIncident, ...]:
     merged = list(incidents)
-    previous_by_id = {item.event_id: item for item in previous_incidents}
+    previous_by_id = {
+        (item.disaster, item.event_id): item for item in previous_incidents
+    }
     for candidate in candidates:
         if candidate.status is IncidentCandidateStatus.REJECTED:
             continue
-        match_index = next(
-            (
-                index
-                for index, incident in enumerate(merged)
-                if _candidate_matches_incident(candidate, incident)
-            ),
-            None,
-        )
-        previous = previous_by_id.get(candidate.candidate_id)
+        # A location and time shared by multiple provider events cannot
+        # identify which one the report corroborates.
+        matches = [
+            index
+            for index, incident in enumerate(incidents)
+            if _candidate_matches_incident(candidate, incident)
+        ]
+        match_index = matches[0] if len(matches) == 1 else None
+        previous = previous_by_id.get((candidate.disaster, candidate.candidate_id))
         if previous is None and match_index is not None:
-            previous = next(
-                (
-                    incident
-                    for incident in previous_incidents
-                    if _candidate_matches_incident(candidate, incident)
-                ),
-                None,
+            previous = previous_by_id.get(
+                (candidate.disaster, incidents[match_index].event_id)
             )
         timeline = IncidentDetectionTimeline(
             news_break_at=candidate.news_break_at,
@@ -52,6 +50,7 @@ def merge_news_candidates(
             candidate_created_at=candidate.candidate_created_at,
             verified_at=(
                 (previous.detection.verified_at if previous is not None else None)
+                or candidate.verified_at
                 or visible_at
                 if match_index is not None
                 else candidate.verified_at
@@ -67,13 +66,13 @@ def merge_news_candidates(
         )
         if match_index is not None:
             incident = merged[match_index]
-            evidence = {item.source_id: item for item in incident.evidence_sources}
-            evidence.update({item.source_id: item for item in candidate.sources})
+            evidence = {
+                (item.source_id, item.canonical_url): item
+                for item in (*incident.evidence_sources, *candidate.sources)
+            }
             merged[match_index] = replace(
                 incident,
-                evidence_sources=tuple(
-                    sorted(evidence.values(), key=lambda item: item.source_id)
-                ),
+                evidence_sources=tuple(evidence[key] for key in sorted(evidence)),
                 verification_status=IncidentCandidateStatus.SOURCE_BACKED,
                 detection=timeline,
             )
@@ -88,7 +87,7 @@ def merge_news_candidates(
                 event_time=candidate.event_time,
                 geometry=None,
                 measurements=(),
-                provider_ids=tuple(item.source_id for item in candidate.sources),
+                provider_ids=(),
                 provider_tier=ProviderTier.SECONDARY,
                 source_authority=source.authority,
                 source=source,
@@ -111,42 +110,32 @@ def merge_news_candidates(
 
 def coverage_with_news_candidates(
     coverage: tuple[DisasterIncidentCoverage, ...],
-    candidates: tuple[IncidentCandidate, ...],
     projected_incidents: tuple[ActiveIncident, ...],
+    retained: tuple[ActiveIncident, ...],
 ) -> tuple[DisasterIncidentCoverage, ...]:
-    projected_ids = {incident.event_id for incident in projected_incidents}
-    counts = {
-        disaster: sum(
-            candidate.disaster is disaster
-            and candidate.status is not IncidentCandidateStatus.REJECTED
-            and candidate.candidate_id in projected_ids
-            for candidate in candidates
-        )
-        for disaster in Disaster
-    }
-    return tuple(
-        replace(
-            item,
-            state=(
-                IncidentCoverageState.EVENTS_FOUND
-                if counts[item.disaster]
-                else item.state
-            ),
-            incident_count=item.incident_count + counts[item.disaster],
-            providers=(
-                tuple(dict.fromkeys((*item.providers, "Major-news sensing")))
-                if counts[item.disaster]
-                else item.providers
-            ),
-            detail=(
-                "Includes source-attributed provisional news candidates; "
-                "authoritative corroboration may be pending."
-                if counts[item.disaster]
-                else item.detail
-            ),
-        )
-        for item in coverage
-    )
+    counts = Counter(item.disaster for item in projected_incidents)
+    news = {item.disaster for item in projected_incidents if item.is_news_candidate}
+    stale = {item.disaster for item in retained}
+    result = []
+    for item in coverage:
+        item = replace(item, incident_count=counts[item.disaster])
+        if item.disaster in stale:
+            item = replace(
+                item,
+                detail=item.detail + " Retained the last successful incident rows."
+                " Source retrieval times are unchanged.",
+            )
+        if item.disaster in news:
+            item = replace(
+                item,
+                state=item.state
+                if item.state is IncidentCoverageState.DEGRADED
+                else IncidentCoverageState.EVENTS_FOUND,
+                providers=tuple(dict.fromkeys((*item.providers, "Major-news sensing"))),
+                detail=f"{item.detail} Includes source-attributed news candidates.",
+            )
+        result.append(item)
+    return tuple(result)
 
 
 def _candidate_matches_incident(

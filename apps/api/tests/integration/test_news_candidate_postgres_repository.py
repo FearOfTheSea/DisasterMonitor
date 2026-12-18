@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -11,19 +12,15 @@ from disaster_monitor.domain.news import (
     NewsFeedItem,
     NewsObservation,
 )
+from disaster_monitor.infrastructure.operations.memory_repository import (
+    InMemoryOperationalRepository,
+)
 from disaster_monitor.infrastructure.operations.postgres_repository import (
     PostgresOperationalRepository,
 )
 
 
-@pytest.mark.asyncio
-@pytest.mark.postgres
-async def test_postgres_news_candidate_survives_repository_recreation(
-    postgres_dsn: str,
-) -> None:
-    repository = PostgresOperationalRepository(postgres_dsn)
-    await repository.migrate()
-    now = datetime.now(UTC)
+def wildfire_candidate(now):
     identity = uuid4().hex
     source = SourceReference(
         source_id="gdelt-news",
@@ -34,7 +31,7 @@ async def test_postgres_news_candidate_survives_repository_recreation(
         updated_at=None,
         retrieved_at=now,
     )
-    candidate = IncidentCandidate(
+    return IncidentCandidate(
         candidate_id=f"news-candidate:{identity}",
         revision_id=f"news-candidate:{identity}:1",
         disaster=Disaster.WILDFIRE,
@@ -47,6 +44,15 @@ async def test_postgres_news_candidate_survives_repository_recreation(
         candidate_created_at=now,
     )
 
+
+@pytest.mark.postgres
+async def test_postgres_news_candidate_survives_repository_recreation(
+    postgres_dsn: str,
+) -> None:
+    repository = PostgresOperationalRepository(postgres_dsn)
+    await repository.migrate()
+    now = datetime.now(UTC)
+    candidate = wildfire_candidate(now)
     assert await repository.append_incident_candidate(candidate)
     reopened = PostgresOperationalRepository(postgres_dsn)
 
@@ -86,3 +92,53 @@ async def test_postgres_persists_unknown_publication_and_distinct_indexing(
                 (identity,),
             )
             assert await cursor.fetchone() == (None, now, now)
+
+
+@pytest.fixture(params=["memory", pytest.param("postgres", marks=pytest.mark.postgres)])
+async def store(request):
+    if request.param == "memory":
+        return InMemoryOperationalRepository()
+    repository = PostgresOperationalRepository(request.getfixturevalue("postgres_dsn"))
+    await repository.migrate()
+    return repository
+
+
+async def test_candidate_window_applies_after_revision_selection(store):
+    now = datetime.now(UTC)
+    first = wildfire_candidate(now)
+    earlier = now - timedelta(days=2)
+    revised = replace(
+        first,
+        revision_id=first.revision_id + "2",
+        news_break_at=earlier,
+        event_time=earlier,
+        candidate_created_at=now + timedelta(seconds=1),
+    )
+    await store.append_incident_candidate(first)
+    await store.append_incident_candidate(revised)
+    assert first not in await store.latest_incident_candidates(
+        since=now - timedelta(days=1)
+    )
+    assert revised in await store.latest_incident_candidates(since=earlier)
+
+
+async def test_concurrent_candidate_updates_keep_richer_evidence_then_review(store):
+    now = datetime.now(UTC)
+    first = wildfire_candidate(now)
+    source = replace(first.sources[0], canonical_url="https://daily.example/second")
+    # The revision suffix is an opaque hash, not a time sequence.
+    richer = replace(
+        first, revision_id=first.candidate_id + ":0", sources=(*first.sources, source)
+    )
+    for revision in (first, richer):
+        await store.append_incident_candidate(revision)
+    since = now - timedelta(days=1)
+    assert richer in await store.latest_incident_candidates(since=since)
+    rejected = replace(
+        richer,
+        revision_id=first.candidate_id + ":00",
+        status=IncidentCandidateStatus.REJECTED,
+        rejected_at=now,
+    )
+    await store.append_incident_candidate(rejected)
+    assert rejected in await store.latest_incident_candidates(since=since)

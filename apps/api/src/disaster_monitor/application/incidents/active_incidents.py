@@ -84,6 +84,7 @@ from disaster_monitor.domain.event_identifiers import (
     event_identifier_role,
 )
 from disaster_monitor.domain.hazards.taxonomy import DEFAULT_HAZARD_TAXONOMY
+from disaster_monitor.domain.news import IncidentCandidateStatus
 
 
 def _now_utc() -> datetime:
@@ -297,7 +298,13 @@ class ActiveIncidentsService:
             if not result.successful and not result.incidents
         }
         retained = (
-            tuple(item for item in prior.incidents if item.disaster in failed_hazards)
+            # Current news revisions are projected below. A provisional row is
+            # never provider evidence, even after an acquisition failure.
+            tuple(
+                item
+                for item in prior.incidents
+                if item.disaster in failed_hazards and not item.is_news_candidate
+            )
             if prior
             else ()
         )
@@ -356,51 +363,27 @@ class ActiveIncidentsService:
                 ),
             )
         )
+        warnings = dict.fromkeys(
+            warning for result in results for warning in result.warnings
+        )
+        if any(
+            item.verification_status
+            is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
+            for item in incidents
+        ):
+            warnings[
+                "Provisional news-detected incidents are visible while "
+                "authoritative corroboration is pending."
+            ] = None
         full_snapshot = ActiveIncidentsSnapshot(
             retrieved_at=now,
             incidents=incidents,
             is_stale=bool(retained),
             refresh_state="stale" if retained else "fresh",
             coverage=coverage_with_news_candidates(
-                tuple(
-                    replace(
-                        result.coverage,
-                        incident_count=sum(
-                            item.disaster is result.coverage.disaster
-                            for item in incidents
-                        ),
-                        detail=result.coverage.detail
-                        + (
-                            " Retained the last successful incident rows; "
-                            "source retrieval times are unchanged."
-                            if result.coverage.disaster in failed_hazards
-                            and any(
-                                item.disaster is result.coverage.disaster
-                                for item in retained
-                            )
-                            else ""
-                        ),
-                    )
-                    for result in results
-                ),
-                candidates,
-                incidents,
+                tuple(result.coverage for result in results), incidents, retained
             ),
-            warnings=tuple(
-                dict.fromkeys(
-                    (
-                        *(warning for result in results for warning in result.warnings),
-                        *(
-                            (
-                                "Provisional news-detected incidents are visible while "
-                                "authoritative corroboration is pending.",
-                            )
-                            if candidates
-                            else ()
-                        ),
-                    )
-                )
-            ),
+            warnings=tuple(warnings),
             observations=observations,
             correlations=self._correlation_service.correlate(incidents),
             snapshot_version=snapshot_version(now, incidents, observations),

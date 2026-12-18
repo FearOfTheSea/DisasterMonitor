@@ -147,6 +147,14 @@ class ActiveIncident:
             self.observation_kind,
         )
 
+    @property
+    def is_news_candidate(self) -> bool:
+        """Standalone news rows have their own revisions and no provider identity."""
+        return (
+            self.verification_status is not IncidentCandidateStatus.SOURCE_BACKED
+            or self.event_id.startswith("news-candidate:")
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class DisasterIncidentCoverage:
