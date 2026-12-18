@@ -324,3 +324,36 @@ async def test_reliefweb_mixed_case_scheme_cannot_drop_other_reports():
         "https://reliefweb.int/node/0",
         "https://reliefweb.int/node/1",
     ]
+
+
+async def test_gdelt_unexpected_overflow_is_reported_separately_from_invalid_rows():
+    page = await gdelt_page(
+        httpx.Response(
+            200,
+            json={
+                "articles": [ARTICLE, {**ARTICLE, "url": "https://daily.example/extra"}]
+            },
+        ),
+        window=timedelta(minutes=10),
+        limit=1,
+    )
+    assert len(page.leads) == 1 and page.saturated
+    assert any("limit" in notice for notice in page.notices)
+    assert not any("invalid" in notice for notice in page.notices)
+
+
+async def test_future_gdelt_partition_defers_without_an_inverted_request():
+    start = datetime.now(UTC) + timedelta(hours=1)
+    part = CollectionPartition(
+        "gdelt-discovery", "flood", start, start + timedelta(days=1)
+    )
+
+    def respond(request):
+        pytest.fail("future partition requested")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GdeltCollectionProvider(client=client, minimum_interval=0)
+        with pytest.raises(CollectionProviderError) as exc:
+            await provider.fetch_page(part)
+    assert exc.value.outcome == "work_deferred"
+    assert 3500 < exc.value.retry_after_seconds < 3700

@@ -44,6 +44,7 @@ def fatality_hint_needs_followup(lead: NewsFeedItem, article: DiscoveryArticle) 
 
 FailureOutcome = Literal[
     "policy_deferred",
+    "work_deferred",
     "rate_limited",
     "access_refused",
     "transport_failed",

@@ -296,3 +296,34 @@ async def test_excluded_lead_can_still_be_read_by_a_later_category():
     audit = batches[0].acquisition[0]
     assert audit.duplicate_urls == audit.budget_excluded == 1
     assert batches[1].acquisition[0].duplicate_urls == 0
+
+
+async def test_gdelt_audit_separates_excess_records_from_invalid_rows():
+    row = {
+        "url": "https://daily.example/1",
+        "title": "Flood",
+        "seendate": "20261017T110000Z",
+    }
+
+    def respond(request):
+        return httpx.Response(
+            200,
+            json={"articles": [None, row, {**row, "url": "https://daily.example/2"}]},
+        )
+
+    class Reader:
+        async def read(self, url):
+            return "<article>Source text</article>"
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        feed = GdeltDiscoveryFeed(
+            client=client, reader=Reader(), maximum_records=2, maximum_queries=1
+        )
+        batches = [
+            b async for b in feed.discover(interval=ReportingInterval.at_start(1, NOW))
+        ]
+    audit = batches[0].acquisition[0]
+    assert audit.leads_received == 3
+    assert audit.invalid_leads == audit.article_attempts == audit.budget_excluded == 1
+    assert audit.duplicate_urls == 0
+    assert any(b.truncated for b in batches)

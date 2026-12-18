@@ -535,13 +535,11 @@ class SQLiteCollectionJournal:
         retry_at: datetime | None,
     ) -> None:
         # A terminal article refusal can still delay other work on its host.
+        deferred = outcome in ("policy_deferred", "work_deferred")
         retry = (
             retry_at is not None
             and outcome != "article_unavailable"
-            and (
-                outcome == "policy_deferred"
-                or work.attempts - work.policy_deferrals < 4
-            )
+            and (deferred or work.attempts - work.policy_deferrals < 4)
         )
         state = (
             "capacity"
@@ -562,7 +560,7 @@ class SQLiteCollectionJournal:
                 retry_at.timestamp() if retry_at else 0,
                 outcome,
                 detail[:300],
-                int(outcome == "policy_deferred"),
+                int(deferred),
                 work.work_id,
             ),
         )
@@ -581,7 +579,7 @@ class SQLiteCollectionJournal:
                 "JOIN passes p ON p.id=s.pass_id WHERE sw.work=? AND p.active=1)",
                 (work.provider, work.work_id),
             )
-        if retry_at:
+        if retry_at and outcome != "work_deferred":
             row = db.execute(
                 "SELECT * FROM work WHERE id=?", (work.work_id,)
             ).fetchone()

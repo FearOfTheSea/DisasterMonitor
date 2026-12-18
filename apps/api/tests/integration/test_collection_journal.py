@@ -424,3 +424,19 @@ async def test_cursor_cycle_across_restarts_keeps_last_evidence_and_stops(tmp_pa
     assert view.progress.searches_saturated == 1
     assert view.progress.state == "partial" and not view.progress.can_continue
     assert any("cursor" in notice for notice in view.progress.notices)
+
+
+async def test_work_deferral_does_not_cool_down_other_queries(tmp_path):
+    store = SQLiteCollectionJournal(tmp_path / "jobs.sqlite")
+    await store.attach(
+        run(), (partition(), partition(query="fire")), now=NOW, budget=10
+    )
+    first = await store.claim("search", "worker", now=NOW)
+    later = NOW + timedelta(seconds=30)
+    await store.fail(
+        first, outcome="work_deferred", detail="not yet due", now=NOW, retry_at=later
+    )
+    sibling = await store.claim("search", "worker", now=NOW)
+    assert sibling and sibling.partition != first.partition
+    resumed = await store.claim("search", "worker", now=later)
+    assert resumed.partition == first.partition and resumed.policy_deferrals == 1

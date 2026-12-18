@@ -101,7 +101,9 @@ class GdeltDiscoveryFeed:
                     self.endpoint,
                     gdelt_parameters(query, start, end, self._maximum_records),
                 )
-                received, leads = gdelt_articles(snapshot.payload)
+                received, leads, overflow = gdelt_articles(
+                    snapshot.payload, limit=self._maximum_records
+                )
                 capped = received >= self._maximum_records
                 can_split = end - start >= timedelta(minutes=30)
                 if capped and can_split:
@@ -111,7 +113,7 @@ class GdeltDiscoveryFeed:
                 for lead in leads:
                     if lead.canonical_url not in seen:
                         candidates.setdefault(lead.canonical_url, lead)
-                invalid_leads = received - len(leads)
+                invalid_leads = received - overflow - len(leads)
                 duplicates = len(leads) - len(candidates)
                 allowance = min(
                     remaining_reads, category_limit - category_counts[query]
@@ -134,6 +136,10 @@ class GdeltDiscoveryFeed:
                 issues: list[str] = []
                 failures = 0
                 access_failures: dict[str, str] = {}
+                if overflow:
+                    issues.append(
+                        f"GDELT returned {overflow} leads beyond the request limit."
+                    )
                 if invalid_leads:
                     issues.append(
                         f"{invalid_leads} invalid or non-HTTPS leads excluded."
@@ -192,7 +198,7 @@ class GdeltDiscoveryFeed:
                             leads_received=received,
                             invalid_leads=invalid_leads,
                             duplicate_urls=duplicates,
-                            budget_excluded=excluded,
+                            budget_excluded=excluded + overflow,
                             article_attempts=len(items),
                             article_failures=failures,
                         ),

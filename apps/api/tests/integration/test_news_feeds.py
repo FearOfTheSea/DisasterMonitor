@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -72,3 +73,24 @@ async def test_missing_article_list_is_a_failure(payload):
     ) as client:
         with pytest.raises(ValueError, match="article list"):
             await GdeltDocNewsFeed(client=client).fetch_since(since=NOW, now=NOW)
+
+
+@pytest.mark.parametrize("field", ["url", "url_mobile", "domain", "title"])
+async def test_invalid_storage_text_does_not_poison_other_gdelt_rows(field):
+    valid = {
+        "url": "https://daily.example/flood",
+        "title": "Flood",
+        "seendate": "20260909T114500Z",
+    }
+    rows = [
+        {**valid, field: "https://daily.example/" + bad} for bad in ("\ud800", "\x00")
+    ]
+    rows.extend((valid, {**valid, "url": "https://daily.example/excess"}))
+
+    def respond(request):
+        return httpx.Response(200, content=json.dumps({"articles": rows}).encode())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        feed = GdeltDocNewsFeed(client=client, maximum_records=3)
+        items = await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
+    assert [item.canonical_url for item in items] == [valid["url"]]

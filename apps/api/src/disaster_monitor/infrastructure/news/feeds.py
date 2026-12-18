@@ -68,7 +68,7 @@ class GdeltDocNewsFeed(HttpAdapter):
             response.raise_for_status()
             body = await read_bounded(response, self._maximum_response_bytes)
         try:
-            _, items = gdelt_articles(json.loads(body))
+            _, items, _ = gdelt_articles(json.loads(body), limit=self._maximum_records)
         except RecursionError as error:
             raise ValueError("Invalid GDELT JSON.") from error
         return items
@@ -77,6 +77,8 @@ class GdeltDocNewsFeed(HttpAdapter):
 def gdelt_parameters(
     query: str, start: datetime, end: datetime, limit: int
 ) -> dict[str, str]:
+    if limit <= 0:
+        raise ValueError("GDELT requires a positive record limit.")
     return {
         "query": query,
         "mode": "artlist",
@@ -88,17 +90,31 @@ def gdelt_parameters(
     }
 
 
-def gdelt_articles(payload: object) -> tuple[int, tuple[NewsFeedItem, ...]]:
+def gdelt_articles(
+    payload: object, *, limit: int
+) -> tuple[int, tuple[NewsFeedItem, ...], int]:
     """Keep the raw count for saturation and invalid-row accounting."""
     if not isinstance(payload, dict) or not isinstance(payload.get("articles"), list):
         raise ValueError("GDELT returned no valid article list.")
     rows = payload["articles"]
-    return len(rows), tuple(item for row in rows if (item := _gdelt_item(row)))
+    items = tuple(item for row in rows[:limit] if (item := _gdelt_item(row)))
+    return len(rows), items, max(0, len(rows) - limit)
 
 
 def _gdelt_item(value: object) -> NewsFeedItem | None:
     if not isinstance(value, dict):
         return None
+    # JSON can carry escaped NULs and unpaired surrogates that cannot be
+    # stored in the journal or in PostgreSQL text columns.
+    for key in ("url", "url_mobile", "domain", "title"):
+        field = value.get(key)
+        if isinstance(field, str):
+            if "\x00" in field:
+                return None
+            try:
+                field.encode("utf-8")
+            except UnicodeEncodeError:
+                return None
     url = value.get("url")
     title = value.get("title")
     seen = _parse_gdelt_datetime(value.get("seendate"))

@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from random import random
@@ -43,6 +44,25 @@ _COLLECTION_INTERRUPTED = (
 )
 
 
+@asynccontextmanager
+async def _pass_timeout(deadline: float) -> AsyncIterator[None]:
+    # Release the lease for continuation without treating the end of this
+    # pass as a provider failure or imposing a host-wide cooldown.
+    remaining = deadline - monotonic()
+    timeout = asyncio.timeout(remaining)
+    try:
+        async with timeout:
+            if remaining <= 0:
+                raise TimeoutError
+            yield
+    except TimeoutError as error:
+        if remaining > 0 and not timeout.expired():
+            raise
+        raise CollectionProviderError(
+            "work_deferred", "Collection pass time limit reached."
+        ) from error
+
+
 class ResumableDiscovery:
     def __init__(
         self,
@@ -53,6 +73,7 @@ class ResumableDiscovery:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         page_budget: int = 28,
         pass_seconds: float = 180,
+        search_timeout: float = 60,
         article_timeout: float = 20,
         country_names: frozenset[str] = frozenset(),
     ) -> None:
@@ -63,6 +84,7 @@ class ResumableDiscovery:
         self._clock = clock
         self._budget = page_budget
         self._pass_seconds = pass_seconds
+        self._search_timeout = search_timeout
         self._article_timeout = article_timeout
         self._country_names = country_names
         self._pump_task: asyncio.Task[None] | None = None
@@ -200,7 +222,9 @@ class ResumableDiscovery:
     async def _collect_batch(self, deadline: float) -> None:
         searches_done = asyncio.Event()
         retrievals = [
-            asyncio.create_task(self._article_worker(searches_done, str(index)))
+            asyncio.create_task(
+                self._article_worker(searches_done, str(index), deadline)
+            )
             for index in range(_PUBLISHER_WORKERS)
         ]
         searches = [
@@ -241,7 +265,13 @@ class ResumableDiscovery:
                         "access_refused",
                         "Configured discovery provider is unavailable.",
                     )
-                page = await self._by_provider[work.provider].fetch_page(work.partition)
+                async with (
+                    _pass_timeout(deadline),
+                    asyncio.timeout(self._search_timeout),
+                ):
+                    page = await self._by_provider[work.provider].fetch_page(
+                        work.partition
+                    )
             except DiscoveryCapacityError:
                 raise
             except CollectionProviderError as error:
@@ -262,7 +292,7 @@ class ResumableDiscovery:
     ) -> None:
         now = self._clock()
         retry_at = None
-        if error.outcome == "policy_deferred":
+        if error.outcome in ("policy_deferred", "work_deferred"):
             retry_at = now + timedelta(seconds=max(0.1, error.retry_after_seconds or 0))
         elif error.outcome in ("rate_limited", "transport_failed"):
             minimum = (
@@ -281,12 +311,14 @@ class ResumableDiscovery:
             alternates=plan_alternate_reports(work, self._providers, observed_at=now)
             if work.kind == "retrieve"
             and work.attempts - work.policy_deferrals == 1
-            and error.outcome != "policy_deferred"
+            and error.outcome not in ("policy_deferred", "work_deferred")
             else (),
         )
 
-    async def _article_worker(self, searches_done: asyncio.Event, worker: str) -> None:
-        while True:
+    async def _article_worker(
+        self, searches_done: asyncio.Event, worker: str, deadline: float
+    ) -> None:
+        while monotonic() < deadline:
             work = await self._journal.claim(
                 "retrieve", "article:" + worker, now=self._clock()
             )
@@ -297,7 +329,10 @@ class ResumableDiscovery:
                 continue
             assert work.lead is not None
             try:
-                async with asyncio.timeout(self._article_timeout):
+                async with (
+                    _pass_timeout(deadline),
+                    asyncio.timeout(self._article_timeout),
+                ):
                     article = await self._reader.retrieve(work.lead)
             except DiscoveryCapacityError:
                 raise
@@ -306,6 +341,7 @@ class ResumableDiscovery:
                     "rate_limited",
                     "transport_failed",
                     "policy_deferred",
+                    "work_deferred",
                 ):
                     await self._record_error(work, error)
                     self._dirty.set()

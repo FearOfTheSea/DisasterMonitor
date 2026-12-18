@@ -62,7 +62,14 @@ class GdeltCollectionProvider:
         self._limit = limit
 
     async def fetch_page(self, partition: CollectionPartition) -> CollectionPage:
-        requested_end = min(partition.end, datetime.now(UTC))
+        now = datetime.now(UTC)
+        if partition.start >= now:
+            raise CollectionProviderError(
+                "work_deferred",
+                "GDELT search window has not started.",
+                (partition.start - now).total_seconds() + 1,
+            )
+        requested_end = min(partition.end, now)
         snapshot = await self._http.get_json(
             self.endpoint,
             gdelt_parameters(
@@ -70,7 +77,9 @@ class GdeltCollectionProvider:
             ),
         )
         try:
-            received, leads = gdelt_articles(snapshot.payload)
+            received, leads, overflow = gdelt_articles(
+                snapshot.payload, limit=self._limit
+            )
         except ValueError as error:
             raise CollectionProviderError("invalid_response", str(error)) from error
         capped = received >= self._limit
@@ -93,14 +102,19 @@ class GdeltCollectionProvider:
                     depth=partition.depth + 1,
                 ),
             )
-        invalid = received - len(leads)
+        invalid = received - overflow - len(leads)
+        notices = []
+        if invalid:
+            notices.append(f"GDELT excluded {invalid} invalid leads.")
+        if overflow:
+            notices.append(f"GDELT returned {overflow} leads beyond the request limit.")
         return CollectionPage(
             requested_start=partition.start,
             requested_end=requested_end,
             leads=leads,
             children=children,
             saturated=capped and not can_split,
-            notices=(f"GDELT excluded {invalid} invalid leads.",) if invalid else (),
+            notices=tuple(notices),
         )
 
     async def aclose(self) -> None:
