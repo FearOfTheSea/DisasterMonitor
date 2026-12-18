@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import timedelta
 
@@ -8,6 +9,7 @@ from disaster_monitor.application.incidents.active_incidents import (
     ActiveIncidentsQuery,
     ActiveIncidentsService,
     IncidentCoverageState,
+    IncidentView,
 )
 from disaster_monitor.application.ingestion.projection_jobs import (
     WorldwideIncidentProjectionScheduler,
@@ -343,3 +345,107 @@ async def test_ambiguous_provider_matches_leave_the_news_report_provisional():
     snapshot = await service.refresh()
     assert len(snapshot.incidents) == 3
     assert all(item.detection.verified_at is None for item in snapshot.incidents)
+
+
+def projected_service(repository, now, *, result=None):
+    registry = ProviderRegistry(())
+    if result is not None:
+        provider = FakeWorldwideProvider("quakes", result)
+        registry = ProviderRegistry(
+            (_registration("Quakes", provider, Disaster.EARTHQUAKE),)
+        )
+    return ActiveIncidentsService(
+        registry,
+        country_catalog=StaticCountryCatalog(),
+        clock=lambda: now,
+        projection_store=repository,
+        read_from_projection=result is None,
+    )
+
+
+@pytest.fixture
+async def saved_quakes():
+    repository = InMemoryOperationalRepository()
+    records = tuple(
+        _event(
+            "quakes",
+            Disaster.EARTHQUAKE,
+            f"event-{index}",
+            NOW - timedelta(hours=index),
+        )
+        for index in range(2)
+    )
+    await projected_service(repository, NOW, result=ProviderBatch(records)).refresh()
+    return repository
+
+
+async def test_restart_during_an_outage_retains_recent_provider_evidence(saved_quakes):
+    writer = projected_service(
+        saved_quakes, NOW + timedelta(minutes=6), result=RuntimeError("offline")
+    )
+    snapshot = await writer.refresh()
+    assert len(snapshot.incidents) == 2
+    assert snapshot.is_stale and snapshot.refresh_state == "stale"
+    assert all(row.source.retrieved_at == NOW for row in snapshot.incidents)
+
+
+async def test_historical_refresh_does_not_replace_live_projection(saved_quakes):
+    now = NOW + timedelta(minutes=1)
+    writer = projected_service(saved_quakes, now, result=ProviderBatch())
+    await writer.refresh(
+        ActiveIncidentsQuery(
+            view=IncidentView.HISTORICAL,
+            occurrence_start=NOW - timedelta(days=20),
+            occurrence_end=NOW - timedelta(days=18),
+        )
+    )
+    live = await projected_service(saved_quakes, now).execute()
+    assert len(live.incidents) == 2 and live.retrieved_at == NOW
+
+
+@pytest.mark.parametrize("minutes", [6, 31])
+async def test_unchanged_projection_can_be_paged_again_after_cursor_expiry(
+    saved_quakes,
+    minutes,
+):
+    now = NOW
+    reader = ActiveIncidentsService(
+        ProviderRegistry(()),
+        country_catalog=StaticCountryCatalog(),
+        clock=lambda: now,
+        projection_store=saved_quakes,
+        read_from_projection=True,
+    )
+    query = ActiveIncidentsQuery(page_size=1)
+    await reader.execute(query)
+    now += timedelta(minutes=minutes)
+    first = await reader.execute(query)
+    second = await reader.execute(replace(query, cursor=first.next_cursor))
+    assert first.is_stale and second.is_stale
+    assert [item.event_id for item in first.incidents + second.incidents] == [
+        "event-0",
+        "event-1",
+    ]
+
+
+@pytest.mark.parametrize("bad", ["clock", "event", "coverage", "missing"])
+async def test_invalid_projection_is_reported_as_unavailable(saved_quakes, bad):
+    record = await saved_quakes.latest_incident_projection()
+    payload = json.loads(record.payload_json)
+    if bad == "clock":
+        payload["retrieved_at"] = (NOW + timedelta(days=1)).isoformat()
+    elif bad == "event":
+        payload["incidents"][0]["event_time"] = "2026-08-20"
+    elif bad == "coverage":
+        payload["coverage"][0]["scan_complete"] = "false"
+    else:
+        del payload["incidents"]
+    saved_quakes.incident_projections[record.projection_id] = replace(
+        record, payload_json=json.dumps(payload)
+    )
+    result = await projected_service(saved_quakes, NOW).execute()
+    assert not result.incidents and result.warnings
+    assert all(
+        c.state is IncidentCoverageState.UNAVAILABLE and not c.scan_complete
+        for c in result.coverage
+    )

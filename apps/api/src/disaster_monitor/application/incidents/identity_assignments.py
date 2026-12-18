@@ -85,10 +85,16 @@ class IncidentIdentityAssignments:
                     for alias in _aliases(incident)
                     for identity in self._aliases.get(alias, ())
                     if identity in self._incidents
+                    and self._incidents[identity].disaster is incident.disaster
                     and now - self._seen[identity] <= timedelta(days=30)
                 }
                 proposed.append(next(iter(known)) if len(known) == 1 else None)
             counts = Counter(value for value in proposed if value)
+            # Readers must see only the last successfully persisted assignment.
+            incidents = self._incidents.copy()
+            seen = self._seen.copy()
+            aliases = self._aliases.copy()
+            current_aliases: dict[str, set[str]] = {}
             rows = []
             for incident, identity in zip(snapshot.incidents, proposed, strict=True):
                 if incident.is_news_candidate:
@@ -97,11 +103,13 @@ class IncidentIdentityAssignments:
                 if identity and counts[identity] == 1:
                     incident = replace(incident, physical_event_id=identity)
                 stable = incident.physical_event_id or incident.event_id
-                self._incidents[stable] = incident
-                self._seen[stable] = now
+                incidents[stable] = incident
+                seen[stable] = now
                 for alias in _aliases(incident):
-                    self._aliases.setdefault(alias, set()).add(stable)
+                    current_aliases.setdefault(alias, set()).add(stable)
                 rows.append(incident)
+            for alias, keys in current_aliases.items():
+                aliases[alias] = aliases.get(alias, set()) | keys
             # A formerly merged cluster can split. Its old link must disclose ambiguity.
             for previous, count in counts.items():
                 if count <= 1:
@@ -111,47 +119,49 @@ class IncidentIdentityAssignments:
                     for row, proposed_id in zip(rows, proposed, strict=True)
                     if proposed_id == previous
                 }
-                current_aliases: dict[str, set[str]] = {}
-                for row in rows:
-                    for alias in _aliases(row):
-                        current_aliases.setdefault(alias, set()).add(
-                            row.physical_event_id or row.event_id
-                        )
-                for alias, identities in tuple(self._aliases.items()):
+                for alias, identities in tuple(aliases.items()):
                     if previous in identities:
-                        self._aliases[alias] = current_aliases.get(
+                        aliases[alias] = current_aliases.get(
                             alias, (identities - {previous}) | replacements
                         )
-                self._aliases[previous] = replacements
-                self._incidents.pop(previous, None)
-                self._seen.pop(previous, None)
-            sorted_keys = sorted(
-                self._seen, key=lambda key: (self._seen[key], key), reverse=True
-            )
+                aliases[previous] = replacements
+                if previous not in replacements:
+                    incidents.pop(previous, None)
+                    seen.pop(previous, None)
+            sorted_keys = sorted(seen, key=lambda key: (seen[key], key), reverse=True)
             retained = {
                 key
                 for key in sorted_keys[: self._maximum_records]
-                if now - self._seen[key] <= timedelta(days=30)
+                if now - seen[key] <= timedelta(days=30)
             }
-            self._incidents = {
-                key: value for key, value in self._incidents.items() if key in retained
+            incidents = {
+                key: value for key, value in incidents.items() if key in retained
             }
-            self._seen = {
-                key: value for key, value in self._seen.items() if key in retained
-            }
-            self._aliases = {
+            seen = {key: value for key, value in seen.items() if key in retained}
+            aliases = {
                 key: values & retained
-                for key, values in self._aliases.items()
+                for key, values in aliases.items()
                 if values & retained
             }
             # Aliases are additionally bounded; physical IDs and newest records win.
-            if len(self._aliases) > self._maximum_records * 16:
-                self._aliases = dict(
-                    list(self._aliases.items())[-self._maximum_records * 16 :]
+            capacity = self._maximum_records * 16
+            if len(aliases) > capacity:
+                event_ids = {item.event_id for item in incidents.values()}
+                ordered = sorted(
+                    aliases,
+                    key=lambda key: (
+                        key in retained,
+                        key in event_ids,
+                        key in current_aliases,
+                        max(seen[value] for value in aliases[key]),
+                        key,
+                    ),
+                    reverse=True,
                 )
+                aliases = {key: aliases[key] for key in ordered[:capacity]}
             archive = replace(
                 snapshot,
-                incidents=tuple(self._incidents.values()),
+                incidents=tuple(incidents.values()),
                 observations=(),
                 coverage=(),
                 warnings=(),
@@ -159,22 +169,29 @@ class IncidentIdentityAssignments:
                 snapshot_version="identities",
             )
             projection = snapshot_to_projection(archive, created_at=now)
-            await self._store.write(
-                json.dumps(
-                    {
-                        "version": 1,
-                        "retrieved_at": now.isoformat(),
-                        "projection": projection.payload_json,
-                        "aliases": {
-                            key: sorted(values) for key, values in self._aliases.items()
-                        },
-                        "seen": {
-                            key: value.isoformat() for key, value in self._seen.items()
-                        },
-                    },
-                    separators=(",", ":"),
-                )
+            content = json.dumps(
+                {
+                    "version": 1,
+                    "retrieved_at": now.isoformat(),
+                    "projection": projection.payload_json,
+                    "aliases": {key: sorted(values) for key, values in aliases.items()},
+                    "seen": {key: value.isoformat() for key, value in seen.items()},
+                },
+                separators=(",", ":"),
             )
+            # File writes can outlive cancellation. Keep the lock until the
+            # outcome is known, then publish the same state a restart would see.
+            write = asyncio.create_task(self._store.write(content))
+            cancelled = None
+            while not write.done():
+                try:
+                    await asyncio.wait((write,))
+                except asyncio.CancelledError as error:
+                    cancelled = error
+            write.result()
+            self._incidents, self._seen, self._aliases = incidents, seen, aliases
+            if cancelled is not None:
+                raise cancelled
             return replace(snapshot, incidents=tuple(rows))
 
     def lookup(self, identifier: str, *, now: datetime) -> ActiveIncident | None:

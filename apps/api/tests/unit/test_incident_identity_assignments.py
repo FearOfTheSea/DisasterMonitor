@@ -1,3 +1,6 @@
+import asyncio
+from dataclasses import replace
+
 import pytest
 
 from disaster_monitor.application.incidents.identity_assignments import (
@@ -57,7 +60,8 @@ async def test_unique_alias_preserves_physical_id_and_link_across_restart():
     assert restarted.lookup("usgs:1", now=NOW).event_id == "gdacs:eq:1"
 
 
-async def test_split_cluster_makes_old_link_ambiguous():
+@pytest.mark.parametrize("left", ["physical:a", "physical:old"])
+async def test_split_cluster_makes_old_link_ambiguous(left):
     store = Store()
     registry = IncidentIdentityAssignments(store)
     await registry.stabilize(
@@ -65,13 +69,81 @@ async def test_split_cluster_makes_old_link_ambiguous():
     )
     updated = await registry.stabilize(
         snapshot(
-            row("usgs:1", "physical:a", ("usgs:1",)),
+            row("usgs:1", left, ("usgs:1",)),
             row("gdacs:eq:2", "physical:b", ("gdacs:eq:2",)),
         )
     )
     assert {item.physical_event_id for item in updated.incidents} == {
-        "physical:a",
+        left,
         "physical:b",
     }
+    assert registry.lookup("usgs:1", now=NOW).physical_event_id == left
     with pytest.raises(ValueError, match="ambiguous"):
         registry.lookup("physical:old", now=NOW)
+
+
+async def test_failed_write_does_not_publish_or_reuse_uncommitted_aliases():
+    class Failing(Store):
+        async def write(self, content):
+            if self.raw is not None:
+                raise OSError("disk full")
+            await super().write(content)
+
+    store = Failing()
+    registry = IncidentIdentityAssignments(store)
+    original = row("usgs:1", "physical:1", ("usgs:1",))
+    await registry.stabilize(snapshot(original))
+    with pytest.raises(OSError):
+        await registry.stabilize(snapshot(row("emsc:2", "physical:2", ("usgs:1",))))
+    assert registry.lookup("emsc:2", now=NOW) is None
+    assert registry.lookup("usgs:1", now=NOW) == original
+
+
+async def test_cancellation_during_identity_write_publishes_only_a_committed_result():
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class Slow(Store):
+        async def write(self, content):
+            started.set()
+            await release.wait()
+            await super().write(content)
+
+    store = Slow()
+    registry = IncidentIdentityAssignments(store)
+    original = row("usgs:1", "physical:1", ("usgs:1",))
+    task = asyncio.create_task(registry.stabilize(snapshot(original)))
+    await started.wait()
+    during = registry.lookup("usgs:1", now=NOW)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert during is None
+    assert registry.lookup("usgs:1", now=NOW) == original
+    assert IncidentIdentityAssignments(store).lookup("usgs:1", now=NOW) == original
+
+
+async def test_identifier_shared_by_different_hazards_does_not_reassign_identity():
+    registry = IncidentIdentityAssignments(Store())
+    quake = row("1", "physical:quake", ("usgs:1",))
+    flood = replace(
+        row("1", "physical:flood", ("gdacs:fl:1",)), disaster=Disaster.FLOOD
+    )
+    await registry.stabilize(snapshot(quake))
+    assert (await registry.stabilize(snapshot(flood))).incidents == (flood,)
+    assert registry.lookup("usgs:1", now=NOW) == quake
+    with pytest.raises(ValueError, match="ambiguous"):
+        registry.lookup("1", now=NOW)
+
+
+async def test_alias_capacity_protects_physical_and_current_provider_links():
+    store = Store()
+    registry = IncidentIdentityAssignments(store, maximum_records=1)
+    for index in range(18):
+        latest = row(f"usgs:{index}", "physical:original", (f"usgs:{index}",))
+        await registry.stabilize(snapshot(latest))
+        assert registry.lookup("physical:original", now=NOW) == latest
+    reopened = IncidentIdentityAssignments(store, maximum_records=1)
+    assert reopened.lookup("physical:original", now=NOW) == latest
+    assert reopened.lookup(latest.event_id, now=NOW) == latest

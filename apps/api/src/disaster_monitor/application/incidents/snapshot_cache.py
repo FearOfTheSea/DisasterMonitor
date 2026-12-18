@@ -29,9 +29,9 @@ class IncidentSnapshotCache:
 
     def put(self, snapshot: ActiveIncidentsSnapshot, *, now: datetime) -> None:
         version = snapshot.snapshot_version
+        self._expire(now)
         if version is None or version in self._entries:
             return
-        self._expire(now)
         size = len(
             snapshot_to_projection(snapshot, created_at=now).payload_json.encode()
         )

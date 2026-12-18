@@ -274,7 +274,11 @@ class ActiveIncidentsService:
         """Acquire providers once, persist the complete result, and return a page."""
         bounded_query = query
         now = self._clock()
-        previous_incidents = await self._previous_incidents()
+        previous = await self._previous_snapshot()
+        previous_incidents = previous.incidents if previous else ()
+        live_projection = _acquisition_key(query) == _acquisition_key(
+            ActiveIncidentsQuery()
+        )
         results = await asyncio.gather(
             *(
                 self._retrieval.worldwide(disaster, bounded_query, now=now)
@@ -292,6 +296,15 @@ class ActiveIncidentsService:
             if prior_version
             else None
         )
+        if (
+            prior is None
+            and live_projection
+            and self._projection_store is not None
+            and previous is not None
+            and not previous.historical_limitations
+            and timedelta(0) <= now - previous.retrieved_at < timedelta(days=1)
+        ):
+            prior = previous
         failed_hazards = {
             result.coverage.disaster
             for result in results
@@ -400,7 +413,8 @@ class ActiveIncidentsService:
         )
         if self._identities is not None:
             full_snapshot = await self._identities.stabilize(full_snapshot)
-        if self._projection_store is not None:
+        # Only a full live acquisition can replace the scheduler's projection.
+        if self._projection_store is not None and live_projection:
             await self._projection_store.append_incident_projection(
                 snapshot_to_projection(full_snapshot, created_at=now)
             )
@@ -427,18 +441,25 @@ class ActiveIncidentsService:
                 "operator review is required before it can be served.",
             )
         self._remember_snapshot(snapshot)
-        return page_snapshot(snapshot, query)
+        return page_snapshot(self._with_freshness(snapshot), query)
 
-    async def _previous_incidents(self) -> tuple[ActiveIncident, ...]:
+    def _with_freshness(
+        self, snapshot: ActiveIncidentsSnapshot
+    ) -> ActiveIncidentsSnapshot:
+        if self._clock() - snapshot.retrieved_at >= timedelta(minutes=5):
+            return replace(snapshot, is_stale=True, refresh_state="stale")
+        return snapshot
+
+    async def _previous_snapshot(self) -> ActiveIncidentsSnapshot | None:
         if self._projection_store is None:
-            return self._latest_snapshot.incidents if self._latest_snapshot else ()
+            return self._latest_snapshot
         projection = await self._projection_store.latest_incident_projection()
         if projection is None:
-            return ()
+            return None
         try:
-            return projection_to_snapshot(projection).incidents
+            return projection_to_snapshot(projection)
         except ValueError:
-            return ()
+            return None
 
     async def observe_watch(self, watch: IncidentWatch) -> IncidentWatchObservation:
         return await observe_watch(self._retrieval, watch, now=self._clock())
@@ -462,7 +483,9 @@ class ActiveIncidentsService:
             )
         if not cursor.matches_query(query):
             raise ValueError("The incident cursor does not match the query.")
-        return page_snapshot(snapshot, query, offset=cursor.offset)
+        return page_snapshot(
+            self._with_freshness(snapshot), query, offset=cursor.offset
+        )
 
 
 def _empty_projection_snapshot(
@@ -479,6 +502,8 @@ def _empty_projection_snapshot(
                 incident_count=0,
                 providers=(),
                 detail="No durable worldwide projection is available.",
+                scan_complete=False,
+                truncated=True,
             )
             for disaster in Disaster
         ),

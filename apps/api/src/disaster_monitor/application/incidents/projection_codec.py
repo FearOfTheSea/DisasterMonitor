@@ -78,6 +78,12 @@ def projection_to_snapshot(
 ) -> ActiveIncidentsSnapshot:
     try:
         payload = _mapping(json.loads(projection.payload_json))
+        retrieved = _datetime(payload["retrieved_at"])
+        if retrieved != projection.retrieved_at:
+            raise ValueError("Projection payload and row timestamps differ.")
+        if "incidents" not in payload or "coverage" not in payload:
+            raise ValueError("Projection is missing incidents or coverage.")
+        stale = _flag(payload.get("is_stale", False))
         incidents = tuple(
             _incident_from_document(item) for item in _list(payload, "incidents")
         )
@@ -95,13 +101,13 @@ def projection_to_snapshot(
             raise ValueError("Projection payload and row versions differ.")
         total = payload.get("total_incident_count")
         return ActiveIncidentsSnapshot(
-            retrieved_at=datetime.fromisoformat(str(payload["retrieved_at"])),
+            retrieved_at=retrieved,
             refresh_state="refreshing"
             if payload.get("refresh_state") == "refreshing"
             else "stale"
-            if payload.get("is_stale")
+            if stale
             else "fresh",
-            is_stale=bool(payload.get("is_stale", False)),
+            is_stale=stale,
             incidents=incidents,
             observations=observations,
             coverage=coverage,
@@ -113,7 +119,7 @@ def projection_to_snapshot(
                 str(item) for item in payload.get("historical_limitations", [])
             ),
         )
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise ValueError("The durable incident projection is invalid.") from error
 
 
@@ -193,7 +199,7 @@ def _incident_from_document(value: object) -> ActiveIncident:
         disaster=Disaster(str(item["disaster"])),
         country=country,
         location=str(item["location"]),
-        event_time=datetime.fromisoformat(str(item["event_time"])),
+        event_time=_datetime(item["event_time"]),
         event_time_end=_optional_datetime(item.get("event_time_end")),
         event_time_precision=EventTimePrecision(
             str(item.get("event_time_precision", EventTimePrecision.EXACT))
@@ -240,8 +246,21 @@ def _optional_time(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _datetime(value: object) -> datetime:
+    parsed = datetime.fromisoformat(str(value))
+    if parsed.tzinfo is None:
+        raise ValueError("Projection timestamps must be timezone-aware.")
+    return parsed
+
+
 def _optional_datetime(value: object) -> datetime | None:
-    return datetime.fromisoformat(str(value)) if value is not None else None
+    return _datetime(value) if value is not None else None
+
+
+def _flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("Projection flags must be booleans.")
+    return value
 
 
 def _coverage_document(value: DisasterIncidentCoverage) -> dict[str, object]:
@@ -265,9 +284,9 @@ def _coverage_from_document(value: object) -> DisasterIncidentCoverage:
         incident_count=int(item["incident_count"]),
         providers=tuple(str(entry) for entry in _list(item, "providers")),
         detail=str(item["detail"]),
-        scan_complete=bool(item.get("scan_complete", True)),
+        scan_complete=_flag(item.get("scan_complete", True)),
         records_seen=int(item.get("records_seen", 0)),
-        truncated=bool(item.get("truncated", False)),
+        truncated=_flag(item.get("truncated", False)),
     )
 
 
