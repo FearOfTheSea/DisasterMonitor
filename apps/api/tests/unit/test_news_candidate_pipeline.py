@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -18,29 +19,36 @@ from disaster_monitor.infrastructure.operations.memory_repository import (
 NOW = datetime(2026, 9, 9, 12, tzinfo=UTC)
 
 
-class FakeNewsFeed:
-    source_id = "approved-web-test-feed"
+class BatchFeed:
+    def __init__(self, *items: NewsFeedItem, source_id="approved-web-test-feed"):
+        self.source_id = source_id
+        self.items = items
+        self.requests = []
 
-    async def fetch_since(self, *, since: datetime, now: datetime):
-        assert since == NOW - timedelta(minutes=30)
-        assert now == NOW
-        return (
-            NewsFeedItem(
-                external_id="ap-antalya-1",
-                publisher="Associated Press",
-                title="Wildfire forces evacuations near Antalya, Turkey",
-                canonical_url="https://apnews.com/article/antalya-fire",
-                published_at=NOW - timedelta(hours=2),
-                updated_at=None,
-            ),
-        )
+    async def fetch_since(self, *, since, now):
+        self.requests.append((since, now))
+        return self.items
 
 
-@pytest.mark.asyncio
-async def test_news_ingestion_persists_observation_and_publishable_candidate() -> None:
+@pytest.fixture
+def story():
+    return NewsFeedItem(
+        external_id="ap-antalya-1",
+        publisher="Associated Press",
+        title="Wildfire forces evacuations near Antalya, Turkey",
+        canonical_url="https://apnews.com/article/antalya-fire",
+        published_at=NOW - timedelta(hours=2),
+        updated_at=None,
+    )
+
+
+async def test_news_ingestion_persists_observation_and_publishable_candidate(
+    story,
+) -> None:
     repository = InMemoryOperationalRepository()
+    feed = BatchFeed(story)
     service = NewsCandidateIngestion(
-        FakeNewsFeed(),
+        feed,
         repository,
         clock=lambda: NOW,
         lookback=timedelta(minutes=30),
@@ -48,6 +56,7 @@ async def test_news_ingestion_persists_observation_and_publishable_candidate() -
 
     result = await service.refresh()
 
+    assert feed.requests == [(NOW - timedelta(minutes=30), NOW)]
     assert result.observations_seen == 1
     assert result.observations_inserted == 1
     assert result.candidates_inserted == 1
@@ -64,10 +73,9 @@ async def test_news_ingestion_persists_observation_and_publishable_candidate() -
     assert candidate.location == "Antalya, Turkey"
 
 
-@pytest.mark.asyncio
-async def test_news_ingestion_is_idempotent() -> None:
+async def test_news_ingestion_is_idempotent(story) -> None:
     repository = InMemoryOperationalRepository()
-    service = NewsCandidateIngestion(FakeNewsFeed(), repository, clock=lambda: NOW)
+    service = NewsCandidateIngestion(BatchFeed(story), repository, clock=lambda: NOW)
 
     first = await service.refresh()
     second = await service.refresh()
@@ -77,36 +85,34 @@ async def test_news_ingestion_is_idempotent() -> None:
     assert second.candidates_inserted == 0
 
 
-@pytest.mark.asyncio
-async def test_non_disaster_headline_is_observed_but_not_promoted() -> None:
-    class NonDisasterFeed:
-        source_id = "unapproved-test-feed"
-
-        async def fetch_since(self, *, since: datetime, now: datetime):
-            return (
-                NewsFeedItem(
-                    external_id="markets-1",
-                    publisher="Reuters",
-                    title="Markets rise after central bank decision",
-                    canonical_url="https://www.reuters.com/markets/example",
-                    published_at=NOW,
-                    updated_at=None,
-                ),
-            )
-
+@pytest.mark.parametrize(
+    ("title", "promoted"),
+    [
+        ("Markets rise after central bank decision", 0),
+        ("Major flood forces evacuations in Example Province", 1),
+    ],
+)
+async def test_discovery_from_unfamiliar_publishers_only_promotes_hazards(
+    story, title, promoted
+):
+    item = replace(
+        story,
+        title=title,
+        publisher="unknown-local.example",
+        canonical_url="https://unknown-local.example/report",
+    )
     repository = InMemoryOperationalRepository()
     result = await NewsCandidateIngestion(
-        NonDisasterFeed(), repository, clock=lambda: NOW
+        BatchFeed(item, source_id="gdelt-news"), repository, clock=lambda: NOW
     ).refresh()
-
     assert result.observations_inserted == 1
-    assert result.candidates_inserted == 0
+    assert result.candidates_inserted == promoted
     assert (
-        await repository.latest_incident_candidates(since=NOW - timedelta(days=1)) == ()
+        len(await repository.latest_incident_candidates(since=NOW - timedelta(days=1)))
+        == promoted
     )
 
 
-@pytest.mark.asyncio
 async def test_news_scheduler_enqueues_each_feed_once_per_interval() -> None:
     repository = InMemoryOperationalRepository()
     scheduler = NewsFeedScheduler(repository, ("source-a", "gdelt-news"))
@@ -119,103 +125,139 @@ async def test_news_scheduler_enqueues_each_feed_once_per_interval() -> None:
     }
 
 
-@pytest.mark.asyncio
-async def test_discovery_feed_accepts_traceable_unfamiliar_publishers() -> None:
-    class LocalOutletFeed:
-        source_id = "gdelt-news"
-
-        async def fetch_since(self, *, since: datetime, now: datetime):
-            return (
-                NewsFeedItem(
-                    external_id="local-1",
-                    publisher="unknown-local.example",
-                    title="Major flood forces evacuations in Example Province",
-                    canonical_url="https://unknown-local.example/flood",
-                    published_at=NOW,
-                    updated_at=None,
-                ),
-            )
-
+@pytest.mark.parametrize("same_feed", [True, False])
+async def test_reports_for_same_hazard_place_and_day_retain_both_sources(
+    story, same_feed
+):
     repository = InMemoryOperationalRepository()
+    second = replace(
+        story,
+        external_id="reuters-1",
+        publisher="Reuters",
+        title="Major " + story.title,
+        canonical_url="https://www.reuters.com/world/antalya-fire",
+        published_at=NOW - timedelta(hours=1),
+    )
+    feeds = (
+        (BatchFeed(story, second, source_id="gdelt-news"),)
+        if same_feed
+        else (BatchFeed(story), BatchFeed(second, source_id="approved-web-test-feed-b"))
+    )
+    for feed in feeds:
+        await NewsCandidateIngestion(feed, repository, clock=lambda: NOW).refresh()
+
+    (candidate,) = await repository.latest_incident_candidates(
+        since=NOW - timedelta(days=1)
+    )
+    assert {s.publisher for s in candidate.sources} == {"Associated Press", "Reuters"}
+    assert {s.source_id for s in candidate.sources} == {
+        feed.source_id for feed in feeds
+    }
+    assert len(candidate.sources) == 2
+    assert candidate.news_break_at == NOW - timedelta(hours=2)
+
+
+async def test_future_publication_does_not_drop_a_valid_sibling(story):
+    future = replace(
+        story, external_id="scheduled", published_at=NOW + timedelta(days=1)
+    )
+    repo = InMemoryOperationalRepository()
     result = await NewsCandidateIngestion(
-        LocalOutletFeed(), repository, clock=lambda: NOW
+        BatchFeed(future, story), repo, clock=lambda: NOW
     ).refresh()
+    assert result.observations_seen == 2
+    assert result.observations_inserted == result.candidates_inserted == 1
 
-    assert result.observations_inserted == 1
-    assert result.candidates_inserted == 1
+
+async def test_candidate_write_retry_uses_the_saved_first_observation(story):
+    class Interrupted(InMemoryOperationalRepository):
+        fail = True
+
+        async def append_incident_candidate(self, candidate):
+            if self.fail:
+                self.fail = False
+                raise OSError("Write interrupted")
+            return await super().append_incident_candidate(candidate)
+
+    repo = Interrupted()
+    now = NOW
+    service = NewsCandidateIngestion(BatchFeed(story), repo, clock=lambda: now)
+    with pytest.raises(OSError):
+        await service.refresh()
+    now += timedelta(minutes=5)
+    result = await service.refresh()
+    assert result.observations_inserted == 0 and result.candidates_inserted == 1
+    (candidate,) = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
+    assert candidate.first_observed_at == NOW
+    assert candidate.candidate_created_at == now
 
 
-@pytest.mark.asyncio
-async def test_reports_for_same_hazard_place_and_day_form_one_candidate() -> None:
-    repository = InMemoryOperationalRepository()
+async def test_later_publication_metadata_promotes_a_previously_undated_lead(story):
+    repo = InMemoryOperationalRepository()
+    feed = BatchFeed(replace(story, published_at=None))
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: NOW)
+    assert (await service.refresh()).candidates_inserted == 0
+    feed.items = (story,)
+    result = await service.refresh()
+    assert result.observations_inserted == result.candidates_inserted == 1
+    assert (await service.refresh()).observations_inserted == 0
 
-    class ReutersFeed:
-        source_id = "approved-web-test-feed-b"
 
-        async def fetch_since(self, *, since: datetime, now: datetime):
-            return (
-                NewsFeedItem(
-                    external_id="reuters-antalya-1",
-                    publisher="Reuters",
-                    title="Major wildfire forces evacuations near Antalya, Turkey",
-                    canonical_url="https://www.reuters.com/world/antalya-fire",
-                    published_at=NOW - timedelta(hours=1),
-                    updated_at=None,
-                ),
-            )
-
-    await NewsCandidateIngestion(
-        FakeNewsFeed(), repository, clock=lambda: NOW
-    ).refresh()
-    await NewsCandidateIngestion(ReutersFeed(), repository, clock=lambda: NOW).refresh()
-
-    candidates = await repository.latest_incident_candidates(
-        since=NOW - timedelta(days=1)
+async def test_new_report_does_not_reverse_a_review_decision(story):
+    repo = InMemoryOperationalRepository()
+    feed = BatchFeed(story)
+    now = NOW
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    await service.refresh()
+    since = NOW - timedelta(days=1)
+    (first,) = await repo.latest_incident_candidates(since=since)
+    await repo.append_incident_candidate(
+        replace(
+            first,
+            revision_id="rejected",
+            status=IncidentCandidateStatus.REJECTED,
+            rejected_at=NOW,
+        )
     )
-    assert len(candidates) == 1
-    assert {source.source_id for source in candidates[0].sources} == {
-        "approved-web-test-feed",
-        "approved-web-test-feed-b",
-    }
-    assert candidates[0].news_break_at == NOW - timedelta(hours=2)
-
-
-@pytest.mark.asyncio
-async def test_duplicate_story_cluster_retains_every_original_feed_item() -> None:
-    class AggregatedFeed:
-        source_id = "gdelt-news"
-
-        async def fetch_since(self, *, since: datetime, now: datetime):
-            return (
-                NewsFeedItem(
-                    external_id="ap-1",
-                    publisher="Associated Press",
-                    title="Wildfire forces evacuations near Antalya, Turkey",
-                    canonical_url="https://apnews.com/article/antalya-one",
-                    published_at=NOW - timedelta(hours=2),
-                    updated_at=None,
-                ),
-                NewsFeedItem(
-                    external_id="reuters-1",
-                    publisher="Reuters",
-                    title="Major wildfire forces evacuations near Antalya, Turkey",
-                    canonical_url="https://www.reuters.com/world/antalya-two",
-                    published_at=NOW - timedelta(hours=1),
-                    updated_at=None,
-                ),
-            )
-
-    repository = InMemoryOperationalRepository()
-    await NewsCandidateIngestion(
-        AggregatedFeed(), repository, clock=lambda: NOW
-    ).refresh()
-
-    candidates = await repository.latest_incident_candidates(
-        since=NOW - timedelta(days=1)
+    feed.items = (
+        replace(
+            story, external_id="another", canonical_url="https://daily.example/story"
+        ),
     )
-    assert len(candidates) == 1
-    assert {source.publisher for source in candidates[0].sources} == {
-        "Associated Press",
-        "Reuters",
-    }
-    assert len(candidates[0].sources) == 2
+    now += timedelta(minutes=10)
+    await service.refresh()
+    (latest,) = await repo.latest_incident_candidates(since=since)
+    assert latest.status is IncidentCandidateStatus.REJECTED
+    assert latest.rejected_at == NOW
+
+
+async def test_distinct_non_latin_places_do_not_merge(story):
+    items = (
+        replace(
+            story,
+            title=f"Major wildfire forces evacuations near {city}",
+            canonical_url=f"https://daily.example/{i}",
+        )
+        for i, city in enumerate(("東京", "大阪"))
+    )
+    repo = InMemoryOperationalRepository()
+    await NewsCandidateIngestion(BatchFeed(*items), repo, clock=lambda: NOW).refresh()
+    candidates = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
+    assert {c.location for c in candidates} == {"東京", "大阪"}
+
+
+async def test_corrected_headline_preserves_first_detection_and_resists_replay(story):
+    repo = InMemoryOperationalRepository()
+    feed = BatchFeed(story)
+    now = NOW
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    await service.refresh()
+    now += timedelta(minutes=10)
+    corrected = replace(story, title="Major " + story.title, updated_at=now)
+    feed.items = (corrected,)
+    assert (await service.refresh()).candidates_inserted == 1
+    feed.items = (story,)
+    assert (await service.refresh()).candidates_inserted == 0
+    (latest,) = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
+    assert latest.first_observed_at == NOW
+    assert latest.sources[0].title == corrected.title

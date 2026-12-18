@@ -65,6 +65,9 @@ class ProviderNewsMemoryPort(MemoryState):
         self.news_observations[observation.observation_id] = observation
         return True
 
+    async def read_news_observation(self, observation_id: str) -> NewsObservation:
+        return self.news_observations[observation_id]
+
     async def append_incident_candidate(self, candidate: IncidentCandidate) -> bool:
         existing = self.incident_candidate_revisions.get(candidate.revision_id)
         if existing is not None:

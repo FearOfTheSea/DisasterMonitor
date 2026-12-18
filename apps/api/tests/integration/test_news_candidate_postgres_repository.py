@@ -2,7 +2,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-import psycopg
 import pytest
 
 from disaster_monitor.domain.disaster import Disaster, SourceReference
@@ -84,14 +83,7 @@ async def test_postgres_persists_unknown_publication_and_distinct_indexing(
         now,
     )
     assert await repository.append_news_observation(observation)
-    async with await psycopg.AsyncConnection.connect(postgres_dsn) as connection:
-        async with connection.cursor() as cursor:
-            await cursor.execute(
-                "SELECT published_at,indexed_at,observed_at FROM news_observation "
-                "WHERE observation_id=%s",
-                (identity,),
-            )
-            assert await cursor.fetchone() == (None, now, now)
+    assert await repository.read_news_observation(identity) == observation
 
 
 @pytest.fixture(params=["memory", pytest.param("postgres", marks=pytest.mark.postgres)])

@@ -11,6 +11,7 @@ from disaster_monitor.domain.incident_watch_documents import source_document
 from disaster_monitor.domain.news import (
     IncidentCandidate,
     IncidentCandidateStatus,
+    NewsFeedItem,
     NewsObservation,
 )
 from disaster_monitor.infrastructure.operations.postgres_repository_base import (
@@ -41,6 +42,23 @@ class PostgresNewsRepository(PostgresRepositoryBase):
                 observation.observed_at,
                 item.indexed_at,
             ),
+        )
+
+    async def read_news_observation(self, observation_id: str) -> NewsObservation:
+        row = await self._fetchone(
+            """
+            SELECT source_id, external_id, publisher, title, canonical_url,
+                   published_at, updated_at, indexed_at, observed_at
+            FROM news_observation WHERE observation_id = %s
+            """,
+            (observation_id,),
+        )
+        if row is None:
+            raise KeyError(observation_id)
+        source_id = row.pop("source_id")
+        observed_at = row.pop("observed_at")
+        return NewsObservation(
+            observation_id, source_id, NewsFeedItem(**row), observed_at
         )
 
     async def append_incident_candidate(self, candidate: IncidentCandidate) -> bool:
