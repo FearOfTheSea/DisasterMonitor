@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -63,6 +64,7 @@ def incident(
     *,
     event_id: str = "quake-1",
     magnitude: float = 5.2,
+    measurements: tuple[EventMeasurement, ...] = (),
     latitude: float = 10.5,
     source_records: tuple[SourceReference, ...] | None = None,
     provider_ids: tuple[str, ...] = ("fixture:quake-1",),
@@ -74,7 +76,8 @@ def incident(
         location="Fixture coast",
         event_time=NOW - timedelta(minutes=15),
         geometry=point_event_geometry(latitude, 20.25, primary),
-        measurements=(
+        measurements=measurements
+        or (
             EventMeasurement(
                 MeasurementKind.MAGNITUDE,
                 magnitude,
@@ -208,10 +211,16 @@ def test_change_detection_classifies_typed_source_backed_changes() -> None:
     assert all(item.before_hash and item.after_hash for item in changes)
 
 
-def test_watch_incident_document_round_trip_preserves_each_evidence_source() -> None:
+@pytest.mark.parametrize("same_provider", [False, True])
+def test_watch_incident_document_round_trip_preserves_each_evidence_source(
+    same_provider,
+) -> None:
     primary = source()
     geometry_source = source("fixture-geometry")
     measurement_source = source("fixture-measurement")
+    if same_provider:
+        geometry_source = replace(primary, snapshot_id="snapshot:map")
+        measurement_source = replace(primary, snapshot_id="snapshot:reading")
     value = WatchIncident.from_source_evidence(
         event_id="quake-1",
         disaster=Disaster.EARTHQUAKE,
@@ -236,8 +245,8 @@ def test_watch_incident_document_round_trip_preserves_each_evidence_source() -> 
 
     assert restored == value
     assert restored.geometry is not None
-    assert restored.geometry.source.source_id == "fixture-geometry"
-    assert restored.measurements[0].source.source_id == "fixture-measurement"
+    assert restored.geometry.source == geometry_source
+    assert restored.measurements[0].source == measurement_source
 
 
 def test_new_event_gap_and_coverage_transitions_are_deterministic() -> None:
@@ -348,3 +357,43 @@ async def test_retryable_refresh_persists_degradation_before_worker_retry() -> N
     assert stored is not None
     assert stored.coverage_state is WatchCoverageState.DEGRADED
     assert stored.last_checked_at == NOW
+
+
+@pytest.mark.parametrize("precision", ["exact", "day", "unknown"])
+def test_watch_round_trip_preserves_publication_precision_and_legacy_hashes(precision):
+    extra = replace(source("another"), publication_precision=precision)
+    value = incident(source_records=(extra,))
+    document = watch_incident_document(value)
+    assert ("publication_precision" in document["evidence_sources"][0]) == (
+        precision != "exact"
+    )
+    assert watch_incident_from_document(document) == value
+
+
+@pytest.mark.parametrize(
+    "field,invalid",
+    [
+        ("source_index", -1),
+        ("source_index", True),
+        ("source_index", 99),
+        ("source_id", "unknown"),
+    ],
+)
+def test_invalid_measurement_reference_is_rejected(field, invalid):
+    document = watch_incident_document(incident())
+    document["measurements"][0][field] = invalid
+    with pytest.raises(ValueError):
+        watch_incident_from_document(document)
+
+
+def test_equivalent_measurements_from_sibling_snapshots_have_a_stable_order():
+    one = source()
+    two = replace(one, snapshot_id="snapshot:second")
+    measurements = tuple(
+        EventMeasurement(MeasurementKind.MAGNITUDE, 5.2, source=entry)
+        for entry in (one, two)
+    )
+    assert (
+        incident(measurements=measurements).state_hash
+        == incident(measurements=measurements[::-1]).state_hash
+    )

@@ -30,14 +30,10 @@ from disaster_monitor.domain.disaster import (
     ObservationKind,
     ProviderTier,
     SourceAuthority,
-    geometry_from_document,
-    measurement_from_document,
-    source_from_document,
 )
 from disaster_monitor.domain.incident_watch_documents import (
-    geometry_document,
-    measurement_document,
-    source_document,
+    incident_evidence_document,
+    incident_evidence_from_document,
 )
 from disaster_monitor.domain.news import (
     IncidentCandidateStatus,
@@ -142,14 +138,13 @@ def _incident_document(value: ActiveIncident) -> dict[str, object]:
         "event_time": value.event_time.isoformat(),
         "event_time_end": _optional_time(value.event_time_end),
         "event_time_precision": value.event_time_precision.value,
-        "geometry": geometry_document(value.geometry),
-        "measurements": [measurement_document(item) for item in value.measurements],
+        **incident_evidence_document(
+            value.source, value.evidence_sources, value.geometry, value.measurements
+        ),
         "provider_ids": list(value.provider_ids),
         "lineage_ids": list(value.lineage_ids),
         "provider_tier": value.provider_tier.value,
         "source_authority": value.source_authority.value,
-        "source": source_document(value.source),
-        "evidence_sources": [source_document(item) for item in value.evidence_sources],
         "observation_kind": value.observation_kind.value,
         "activity_status": value.activity_status.value,
         "last_meaningful_change_at": _optional_time(value.last_meaningful_change_at),
@@ -169,11 +164,9 @@ def _incident_document(value: ActiveIncident) -> dict[str, object]:
 
 def _incident_from_document(value: object) -> ActiveIncident:
     item = _mapping(value)
-    source = source_from_document(item["source"])
-    evidence_sources = tuple(
-        source_from_document(entry) for entry in _list(item, "evidence_sources")
+    source, evidence_sources, geometry, measurements = incident_evidence_from_document(
+        item
     )
-    sources_by_id = {entry.source_id: entry for entry in (source, *evidence_sources)}
     country_value = item.get("country")
     country = None
     if country_value is not None:
@@ -204,11 +197,8 @@ def _incident_from_document(value: object) -> ActiveIncident:
         event_time_precision=EventTimePrecision(
             str(item.get("event_time_precision", EventTimePrecision.EXACT))
         ),
-        geometry=geometry_from_document(item.get("geometry"), sources_by_id),
-        measurements=tuple(
-            measurement_from_document(entry, sources_by_id)
-            for entry in _list(item, "measurements")
-        ),
+        geometry=geometry,
+        measurements=measurements,
         provider_ids=tuple(str(entry) for entry in _list(item, "provider_ids")),
         lineage_ids=tuple(str(entry) for entry in _list(item, "lineage_ids")),
         provider_tier=ProviderTier(str(item["provider_tier"])),

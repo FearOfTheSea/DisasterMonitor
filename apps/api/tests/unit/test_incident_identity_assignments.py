@@ -147,3 +147,19 @@ async def test_alias_capacity_protects_physical_and_current_provider_links():
     reopened = IncidentIdentityAssignments(store, maximum_records=1)
     assert reopened.lookup("physical:original", now=NOW) == latest
     assert reopened.lookup(latest.event_id, now=NOW) == latest
+
+
+async def test_same_provider_geometry_keeps_exact_source_after_restart():
+    from disaster_monitor.domain.disaster import point_event_geometry
+
+    store = Store()
+    original = row("usgs:1", "physical:1", ("usgs:1",))
+    map_source = replace(original.source, snapshot_id="snapshot:map")
+    value = replace(
+        original,
+        geometry=point_event_geometry(10, 20, map_source),
+        evidence_sources=(map_source, original.source),
+    )
+    await IncidentIdentityAssignments(store).stabilize(snapshot(value))
+    restored = IncidentIdentityAssignments(store).lookup("usgs:1", now=NOW)
+    assert restored.geometry.source == map_source

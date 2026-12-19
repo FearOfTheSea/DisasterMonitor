@@ -31,6 +31,84 @@ def canonical_hash(value: object) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
+def incident_evidence_document(
+    primary: SourceReference,
+    evidence: tuple[SourceReference, ...],
+    geometry: EventGeometry | None,
+    measurements: tuple[EventMeasurement, ...],
+) -> dict[str, object]:
+    """Bind each observation to its exact source, even within one provider."""
+    sources = list(evidence)
+    for observation in (geometry, *measurements):
+        if (
+            observation
+            and observation.source != primary
+            and observation.source not in sources
+        ):
+            sources.append(observation.source)
+    defaults = {source.source_id: source for source in (*sources, primary)}
+
+    def bind(document: dict[str, object], source: SourceReference) -> None:
+        if defaults[source.source_id] != source:
+            document["source_index"] = sources.index(source)
+
+    shape = geometry_document(geometry)
+    if shape is not None and geometry is not None:
+        bind(shape, geometry.source)
+    readings = []
+    for measurement in measurements:
+        reading = measurement_document(measurement)
+        bind(reading, measurement.source)
+        readings.append(reading)
+    return {
+        "geometry": shape,
+        "measurements": readings,
+        "source": source_document(primary),
+        "evidence_sources": [source_document(entry) for entry in sources],
+    }
+
+
+def incident_evidence_from_document(
+    item: dict[str, Any],
+) -> tuple[
+    SourceReference,
+    tuple[SourceReference, ...],
+    EventGeometry | None,
+    tuple[EventMeasurement, ...],
+]:
+    primary = source_from_document(item["source"])
+    sources = item.get("evidence_sources", [])
+    readings = item.get("measurements", [])
+    if not isinstance(sources, list) or not isinstance(readings, list):
+        raise ValueError("Incident sources and measurements must be lists.")
+    evidence = tuple(source_from_document(entry) for entry in sources)
+    # Older documents only have a provider ID. Prefer the primary source
+    # when a provider supplied more than one reference.
+    by_id = {source.source_id: source for source in (*evidence, primary)}
+
+    def references(document: object) -> dict[str, SourceReference]:
+        if document is None:
+            return by_id
+        reference = _mapping(document)
+        if "source_index" not in reference:
+            return by_id
+        index = reference["source_index"]
+        if type(index) is not int or not 0 <= index < len(evidence):
+            raise ValueError("Invalid incident evidence index.")
+        source = evidence[index]
+        return {source.source_id: source}
+
+    shape = item.get("geometry")
+    return (
+        primary,
+        evidence,
+        geometry_from_document(shape, references(shape)),
+        tuple(
+            measurement_from_document(entry, references(entry)) for entry in readings
+        ),
+    )
+
+
 def watch_incident_document(value: WatchIncident) -> dict[str, object]:
     return {
         "physical_event_id": value.physical_event_id,
@@ -38,13 +116,12 @@ def watch_incident_document(value: WatchIncident) -> dict[str, object]:
         "disaster": value.disaster.value,
         "location": value.location,
         "event_time": value.event_time.isoformat(),
-        "geometry": geometry_document(value.geometry),
-        "measurements": [measurement_document(item) for item in value.measurements],
+        **incident_evidence_document(
+            value.source, value.evidence_sources, value.geometry, value.measurements
+        ),
         "provider_ids": list(value.provider_ids),
         "provider_tier": value.provider_tier.value,
         "source_authority": value.source_authority.value,
-        "source": source_document(value.source),
-        "evidence_sources": [source_document(item) for item in value.evidence_sources],
     }
 
 
@@ -52,25 +129,17 @@ def watch_incident_from_document(value: object) -> WatchIncident:
     from disaster_monitor.domain.incident_watch import WatchIncident
 
     item = _mapping(value)
-    source_value = source_from_document(item["source"])
-    evidence_sources = tuple(
-        source_from_document(entry)
-        for entry in cast(list[object], item.get("evidence_sources", []))
+    source_value, evidence_sources, geometry, measurements = (
+        incident_evidence_from_document(item)
     )
-    sources_by_id = {
-        source.source_id: source for source in (source_value, *evidence_sources)
-    }
     return WatchIncident.from_source_evidence(
         physical_event_id=str(item["physical_event_id"]),
         event_id=str(item["event_id"]),
         disaster=Disaster(str(item["disaster"])),
         location=str(item["location"]),
         event_time=datetime.fromisoformat(str(item["event_time"])),
-        geometry=geometry_from_document(item.get("geometry"), sources_by_id),
-        measurements=tuple(
-            measurement_from_document(entry, sources_by_id)
-            for entry in cast(list[object], item.get("measurements", []))
-        ),
+        geometry=geometry,
+        measurements=measurements,
         provider_ids=tuple(str(entry) for entry in item.get("provider_ids", [])),
         provider_tier=ProviderTier(str(item["provider_tier"])),
         source_authority=SourceAuthority(str(item["source_authority"])),
@@ -80,7 +149,7 @@ def watch_incident_from_document(value: object) -> WatchIncident:
 
 
 def source_document(value: SourceReference) -> dict[str, object]:
-    return {
+    document: dict[str, object] = {
         "source_id": value.source_id,
         "publisher": value.publisher,
         "title": value.title,
@@ -91,6 +160,10 @@ def source_document(value: SourceReference) -> dict[str, object]:
         "authority": value.authority.value,
         "snapshot_id": value.snapshot_id,
     }
+    # Exact precision was implicit in earlier watch fingerprints.
+    if value.publication_precision != "exact":
+        document["publication_precision"] = value.publication_precision
+    return document
 
 
 def source_evidence_document(value: SourceReference) -> dict[str, object]:
@@ -101,7 +174,11 @@ def source_evidence_document(value: SourceReference) -> dict[str, object]:
 
 def source_from_document(value: object) -> SourceReference:
     item = _mapping(value)
+    precision = item.get("publication_precision", "exact")
+    if precision not in ("exact", "day", "unknown"):
+        raise ValueError("Invalid publication precision.")
     return SourceReference(
+        publication_precision=precision,
         source_id=str(item["source_id"]),
         publisher=str(item["publisher"]),
         title=str(item["title"]),
@@ -190,23 +267,29 @@ def _stable_physical_event_id(disaster: Disaster, source_id: str, event_id: str)
     return "watch-event:" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:24]
 
 
-def _source_order_key(value: SourceReference) -> tuple[str, str, str, str]:
+def _source_order_key(value: SourceReference) -> tuple[str, ...]:
     return (
         value.source_id,
         value.canonical_url,
         _optional_datetime(value.updated_at) or "",
         value.snapshot_id or "",
+        _optional_datetime(value.published_at) or "",
+        value.publication_precision,
+        value.publisher,
+        value.title,
+        value.authority.value,
+        value.retrieved_at.isoformat(),
     )
 
 
 def _measurement_order_key(
     value: EventMeasurement,
-) -> tuple[str, str, str, str]:
+) -> tuple[str, ...]:
     return (
         value.kind.value,
         str(value.value),
         value.unit or "",
-        value.source.source_id,
+        *_source_order_key(value.source),
     )
 
 

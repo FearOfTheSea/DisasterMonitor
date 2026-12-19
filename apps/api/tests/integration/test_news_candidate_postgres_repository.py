@@ -117,7 +117,11 @@ async def test_candidate_window_applies_after_revision_selection(store):
 async def test_concurrent_candidate_updates_keep_richer_evidence_then_review(store):
     now = datetime.now(UTC)
     first = wildfire_candidate(now)
-    source = replace(first.sources[0], canonical_url="https://daily.example/second")
+    source = replace(
+        first.sources[0],
+        canonical_url="https://daily.example/second",
+        publication_precision="day",
+    )
     # The revision suffix is an opaque hash, not a time sequence.
     richer = replace(
         first, revision_id=first.candidate_id + ":0", sources=(*first.sources, source)
