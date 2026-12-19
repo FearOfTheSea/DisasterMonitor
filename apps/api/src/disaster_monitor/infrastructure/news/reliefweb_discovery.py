@@ -20,6 +20,7 @@ from disaster_monitor.application.ports.provider_text import (
 from disaster_monitor.domain.collection import CollectionPage, CollectionProviderError
 from disaster_monitor.domain.discovery import (
     AcquisitionAudit,
+    ArticleKey,
     DiscoveryArticle,
     DiscoveryBatch,
     ReportingInterval,
@@ -197,7 +198,7 @@ class ReliefWebDiscoveryFeed:
                 ),
             )
             return
-        seen: set[DiscoveryArticle] = set()
+        seen: set[ArticleKey] = set()
         # Breadth first: category coverage precedes additional pages.
         pending = [(category, 0, 0) for category in _CATEGORIES]
         start = interval.start.replace(hour=0, minute=0, second=0, microsecond=0)

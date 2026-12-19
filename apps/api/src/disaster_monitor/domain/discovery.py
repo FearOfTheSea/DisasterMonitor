@@ -130,11 +130,26 @@ def _publisher_source(source: SourceReference) -> SourceReference:
     return replace(source, retrieved_at=_OBSERVATION_CLOCK, snapshot_id=None)
 
 
-def publisher_article_version(article: DiscoveryArticle) -> DiscoveryArticle:
+ArticleKey = tuple[DiscoveryArticle, str, str, str]
+
+
+def article_key(article: DiscoveryArticle) -> ArticleKey:
+    # Datetime equality collapses different publisher calendars to one instant.
+    # Mention extraction and capture addresses both preserve the written offsets.
+    source = article.source
+    return (
+        article,
+        str(source.published_at),
+        str(source.updated_at),
+        str(source.retrieved_at),
+    )
+
+
+def publisher_article_version(article: DiscoveryArticle) -> ArticleKey:
     """Separate a publisher account from repeated observations of that account."""
     # Index sightings, retrieval clocks and snapshot pointers are observation
     # metadata. Changed publisher clocks, text, authors and origins are versions.
-    return replace(
+    edition = replace(
         article,
         source=_publisher_source(article.source),
         geometry=replace(
@@ -144,6 +159,7 @@ def publisher_article_version(article: DiscoveryArticle) -> DiscoveryArticle:
         else None,
         indexed_at=None,
     )
+    return article_key(edition)
 
 
 @dataclass(frozen=True, slots=True)

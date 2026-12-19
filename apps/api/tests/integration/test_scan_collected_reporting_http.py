@@ -1,7 +1,7 @@
 """Unclassified retained evidence stays inspectable independently of hazard events."""
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -141,26 +141,46 @@ async def test_exact_unclassified_body_and_continuation_are_scan_scoped(client):
     ).status_code == 404
 
 
+@pytest.mark.parametrize("change", ["grow", "shrink", "notice", "filter", "scan"])
 async def test_paging_rejects_stale_catalog_instead_of_silently_skipping_reports(
-    client,
+    client, change
 ):
     http, scans = client
     url = f"/api/v1/discovery-scans/{scans.run.scan_id}/reporting"
     first = await http.get(url)
     assert first.status_code == 200
     page = first.json()
-    scans.run = replace(scans.run, reports=(*scans.run.reports, report(100)))
-    stale = await http.get(url, params={"offset": 25, "version": page["version"]})
+    params = {"offset": page["next_offset"], "version": page["version"]}
+    reports = scans.run.reports
+    if change == "grow":
+        reports = (*reports, report(100))
+    elif change == "shrink":
+        reports = reports[:2]
+    elif change == "notice":
+        article = replace(reports[0].article, access_issue="Partial text")
+        reports = (replace(reports[0], article=article), *reports[1:])
+    elif change == "scan":
+        scans.run = replace(scans.run, scan_id=str(uuid4()))
+        url = f"/api/v1/discovery-scans/{scans.run.scan_id}/reporting"
+    else:
+        params["unlinked_only"] = False
+    scans.run = replace(scans.run, reports=reports)
+    stale = await http.get(url, params=params)
     assert stale.status_code == 409
     assert (await http.get(url, params={"offset": 25})).status_code == 422
 
 
-async def test_same_url_changed_body_remains_another_capture(client):
+@pytest.mark.parametrize("change", ["text", "offset"])
+async def test_same_url_distinct_retained_captures_are_listed(client, change):
     http, scans = client
     original = scans.run.reports[0]
-    revised = replace(
-        original, article=replace(original.article, text="A corrected account.")
-    )
+    article = original.article
+    if change == "offset":
+        local = article.source.retrieved_at.astimezone(timezone(timedelta(hours=7)))
+        revision = replace(article, source=replace(article.source, retrieved_at=local))
+    else:
+        revision = replace(article, text="A corrected account.")
+    revised = replace(original, article=revision)
     scans.run = replace(scans.run, reports=(original, revised))
     response = await http.get(f"/api/v1/discovery-scans/{scans.run.scan_id}/reporting")
     assert response.status_code == 200

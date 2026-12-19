@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -659,3 +659,23 @@ def test_one_catalog_record_cannot_locate_two_incompatible_events():
     assert len(events) == 2
     catalog = replace(first, event_key=None)
     assert supplement_events(events, (catalog,)) == events
+
+
+async def test_changed_publication_calendar_reassesses_weekday_at_equal_instants():
+    interval = ReportingInterval.at_start(7, NOW)
+    sunday = datetime(2026, 10, 11, 23, tzinfo=UTC)
+    monday = sunday.astimezone(timezone(timedelta(hours=7)))
+    item = article()
+    editions = tuple(
+        replace(
+            item,
+            source=replace(item.source, published_at=publication),
+            text="Floods hit Riverton on Monday.",
+        )
+        for publication in (sunday, monday)
+    )
+    retained = (assess_article(editions[0], interval),)
+    reports = await assess_article_versions(
+        editions, retained, interval, country_names=frozenset()
+    )
+    assert sorted(r.mentions[0].time.start.day for r in reports) == [5, 12]

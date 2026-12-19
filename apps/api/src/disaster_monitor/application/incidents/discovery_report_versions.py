@@ -4,9 +4,11 @@ import asyncio
 from datetime import datetime
 
 from disaster_monitor.domain.discovery import (
+    ArticleKey,
     AssessedReport,
     DiscoveryArticle,
     ReportingInterval,
+    article_key,
     assess_article,
     publisher_article_version,
 )
@@ -35,7 +37,7 @@ async def assess_article_versions(
     country_names: frozenset[str],
     limit: int | None = None,
 ) -> tuple[AssessedReport, ...]:
-    by_url: dict[str, dict[DiscoveryArticle, DiscoveryArticle]] = {}
+    by_url: dict[str, dict[ArticleKey, DiscoveryArticle]] = {}
     for article in articles:
         versions = by_url.setdefault(article.source.canonical_url, {})
         key = publisher_article_version(article)
@@ -54,15 +56,18 @@ async def assess_article_versions(
         newest.append(ordered[0])
         older.extend(ordered[1:])
 
-    assessed = {report.article: report for report in retained}
+    assessed = {article_key(report.article): report for report in retained}
     reports = []
     for article in (newest + older)[:limit]:
-        old = assessed.get(article)
+        old = assessed.get(article_key(article)) if assessed else None
         reports.append(
             old
             if old is not None
             else await asyncio.to_thread(
-                assess_article, article, interval, country_names=country_names
+                assess_article,
+                article,
+                interval,
+                country_names=country_names,
             )
         )
     return tuple(reports)
