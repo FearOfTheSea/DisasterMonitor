@@ -323,7 +323,14 @@ class SQLiteCollectionJournal:
     def _store_captures(
         db: sqlite3.Connection, work_id: str, captures: dict[str, bytes]
     ) -> None:
-        db.executemany("INSERT OR IGNORE INTO evidence VALUES(?,?)", captures.items())
+        # The key is the digest of the incoming bytes. A different body at
+        # that exact address is damaged, not another edition of the article.
+        db.executemany(
+            "INSERT INTO evidence VALUES(?,?) ON CONFLICT(id) DO UPDATE "
+            "SET article=excluded.article WHERE "
+            "CAST(evidence.article AS BLOB)<>excluded.article",
+            captures.items(),
+        )
         db.executemany(
             "INSERT OR IGNORE INTO work_evidence VALUES(?,?)",
             ((work_id, key) for key in captures),
@@ -375,6 +382,7 @@ class SQLiteCollectionJournal:
                 or cursor == partition.cursor
                 or db.execute(
                     "SELECT 1 FROM pages WHERE work=? AND "
+                    "json_valid(CAST(page AS TEXT)) AND "
                     "json_extract(CAST(page AS TEXT),'$.next_cursor')=?",
                     (work.work_id, cursor),
                 ).fetchone()
@@ -646,12 +654,21 @@ class SQLiteCollectionJournal:
             )
 
     async def next_retry(
-        self, *, now: datetime, search_provider: str | None = None
+        self,
+        *,
+        now: datetime,
+        search_provider: str | None = None,
+        available_search_providers: frozenset[str] | None = None,
     ) -> datetime | None:
-        return await asyncio.to_thread(self._next_retry, now, search_provider)
+        return await asyncio.to_thread(
+            self._next_retry, now, search_provider, available_search_providers
+        )
 
     def _next_retry(
-        self, now: datetime, search_provider: str | None
+        self,
+        now: datetime,
+        search_provider: str | None,
+        available_search_providers: frozenset[str] | None,
     ) -> datetime | None:
         columns = "w.*"
         scope = ""
@@ -687,6 +704,9 @@ class SQLiteCollectionJournal:
                     (
                         max(schedule.ready_at(row), row["lease_until"] or 0)
                         for row in rows
+                        if row["kind"] != "search"
+                        or available_search_providers is None
+                        or row["provider"] in available_search_providers
                     ),
                     default=None,
                 )

@@ -301,3 +301,9 @@ async def test_mismatched_capture_is_not_reused_or_presented_as_valid_reporting(
     await index(store, "again", (LEAD,))
     work = await store.claim("retrieve", "reader", now=NOW)
     assert work and work.lead == LEAD
+    # Reacquiring the exact original bytes can repair their existing address.
+    assert await store.commit_article(work, ARTICLE, now=NOW)
+    for scan_id in ("before", "again"):
+        restored = await store.snapshot(scan_id, now=NOW)
+        assert restored.articles == (ARTICLE,)
+        assert not any("unreadable" in message for message in restored.progress.notices)

@@ -748,7 +748,10 @@ async def test_missing_searches_or_total_publisher_failure_cannot_claim_completi
 
 
 @pytest.mark.parametrize("stage", ["search", "retrieve"])
-async def test_pass_deadline_releases_stalled_work_for_continuation(tmp_path, stage):
+@pytest.mark.parametrize("pass_expires", [True, False])
+async def test_timeouts_release_stalled_work_for_continuation(
+    tmp_path, stage, pass_expires
+):
     blocked = True
     cancelled = asyncio.Event()
 
@@ -788,7 +791,9 @@ async def test_pass_deadline_releases_stalled_work_for_continuation(tmp_path, st
         Publisher(),
         SQLiteCollectionJournal(tmp_path / "jobs.sqlite"),
         clock=lambda: now,
-        pass_seconds=0.3,
+        pass_seconds=0.3 if pass_expires else 2,
+        search_timeout=2 if pass_expires else 0.05,
+        article_timeout=2 if pass_expires else 0.05,
     )
     try:
         run = await service.start(1)
@@ -801,7 +806,11 @@ async def test_pass_deadline_releases_stalled_work_for_continuation(tmp_path, st
             == 0
         )
         blocked = False
-        now += timedelta(seconds=1)
+        if pass_expires:
+            now += timedelta(seconds=1)
+        else:
+            assert paused.collection.retry_at >= NOW + timedelta(seconds=30)
+            now = paused.collection.retry_at
         await service.continue_collection(run.scan_id)
         await asyncio.wait_for(service.wait(run.scan_id), timeout=1.5)
         finished = await service.get(run.scan_id)
@@ -810,24 +819,29 @@ async def test_pass_deadline_releases_stalled_work_for_continuation(tmp_path, st
         await service.aclose()
 
 
-async def test_provider_timeout_is_retryable_before_the_pass_deadline(tmp_path):
-    class Stalled(Provider):
-        async def fetch_page(self, partition):
-            await asyncio.Event().wait()
-
-    service = ResumableDiscovery(
-        (Stalled(),),
-        Reader(),
-        SQLiteCollectionJournal(tmp_path / "jobs.sqlite"),
-        clock=lambda: NOW,
-        pass_seconds=2,
-        search_timeout=0.05,
-    )
+async def test_restart_without_previous_search_provider_preserves_work_without_polling(
+    tmp_path,
+):
+    journal = SQLiteCollectionJournal(tmp_path / "jobs.sqlite")
+    run = DiscoveryRun("prior", ReportingInterval.at_start(1, NOW))
+    provider = Provider()
+    roots = plan_collection(run.interval, (provider,), observed_at=NOW)
+    await journal.attach(run, roots, now=NOW, budget=10)
+    offline = ResumableDiscovery((), Reader(), journal, clock=lambda: NOW)
     try:
-        run = await service.start(1)
-        await asyncio.wait_for(service.wait(run.scan_id), timeout=1.5)
-        paused = await service.get(run.scan_id)
-        assert paused.collection.retry_at >= NOW + timedelta(seconds=30)
-        assert paused.collection.can_continue
+        await offline.recover()
+        await asyncio.wait_for(offline.wait(run.scan_id), timeout=1)
+        paused = await offline.get(run.scan_id)
+        assert paused.status == "incomplete" and paused.collection.can_continue
+        assert paused.collection.searches_pending == len(roots)
+        assert not paused.collection.provider_requests
     finally:
-        await service.aclose()
+        await offline.aclose()
+    restored = ResumableDiscovery((provider,), Reader(), journal, clock=lambda: NOW)
+    try:
+        await restored.continue_collection(run.scan_id)
+        await restored.wait(run.scan_id)
+        assert (await restored.get(run.scan_id)).status == "completed"
+        assert len(provider.calls) == len(roots)
+    finally:
+        await restored.aclose()

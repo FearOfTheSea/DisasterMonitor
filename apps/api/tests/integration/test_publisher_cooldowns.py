@@ -413,3 +413,20 @@ async def test_terminal_refusal_defers_other_articles_on_the_same_host(tmp_path)
         )
     finally:
         await service.aclose()
+
+
+@pytest.mark.parametrize(
+    "failure", [TimeoutError, httpx.ReadTimeout, httpx.ConnectError]
+)
+async def test_publisher_transport_interruption_is_retryable_and_detail_is_redacted(
+    failure,
+):
+    class Interrupted:
+        async def read(self, url):
+            raise failure("request failed at " + url)
+
+    reader = PublicCollectionArticleReader(reader=Interrupted())
+    with pytest.raises(CollectionProviderError) as error:
+        await reader.retrieve(lead("daily.example", "one"))
+    assert error.value.outcome == "transport_failed"
+    assert "daily.example" not in error.value.detail

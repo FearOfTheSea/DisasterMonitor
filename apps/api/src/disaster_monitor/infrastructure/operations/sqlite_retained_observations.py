@@ -49,7 +49,8 @@ def reuse_retained_observation(
         "SELECT e.id,e.article,w.payload,w.id FROM evidence e "
         "CROSS JOIN work_evidence we ON we.evidence=e.id "
         "CROSS JOIN work w ON w.id=we.work "
-        "WHERE json_extract(e.article,'$.source.canonical_url')=? "
+        "WHERE json_valid(CAST(e.article AS TEXT)) AND "
+        "json_extract(e.article,'$.source.canonical_url')=? "
         "AND w.kind='retrieve' AND w.state='done' AND w.outcome='article_retrieved'",
         (lead.canonical_url,),
     ):

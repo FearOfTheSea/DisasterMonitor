@@ -39,7 +39,8 @@ def initialize_reporting_lookup(db: sqlite3.Connection) -> None:
     try:
         db.execute(
             "CREATE INDEX IF NOT EXISTS evidence_publisher_url "
-            "ON evidence(json_extract(article, '$.source.canonical_url'))"
+            "ON evidence(json_extract(article, '$.source.canonical_url')) "
+            "WHERE json_valid(CAST(article AS TEXT))"
         )
     except sqlite3.Error as error:
         # Full storage must not make already-retained evidence inaccessible.
@@ -56,6 +57,7 @@ def read_reporting_capture(
         placeholders = ",".join("?" for _ in urls)
         for row in db.execute(
             "SELECT id,article FROM evidence WHERE "
+            "json_valid(CAST(article AS TEXT)) AND "
             "json_extract(article, '$.source.canonical_url') IN (" + placeholders + ")",
             urls,
         ):

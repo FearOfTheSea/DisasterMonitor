@@ -212,9 +212,14 @@ class ResumableDiscovery:
 
     async def _collect_pass(self) -> None:
         deadline = monotonic() + self._pass_seconds
+        # A restart can remove a provider. Preserve its queue for continuation
+        # without waiting for work that no worker in this pass can claim.
+        available = frozenset(self._by_provider)
         while monotonic() < deadline:
             await self._collect_batch(deadline)
-            retry = await self._journal.next_retry(now=self._clock())
+            retry = await self._journal.next_retry(
+                now=self._clock(), available_search_providers=available
+            )
             if retry is None:
                 break
             wait = max(0, (retry - self._clock()).total_seconds())
@@ -337,6 +342,13 @@ class ResumableDiscovery:
                     asyncio.timeout(self._article_timeout),
                 ):
                     article = await self._reader.retrieve(work.lead)
+            except TimeoutError:
+                await self._record_error(
+                    work,
+                    CollectionProviderError(
+                        "transport_failed", "Publisher request timed out."
+                    ),
+                )
             except DiscoveryCapacityError:
                 raise
             except Exception as error:

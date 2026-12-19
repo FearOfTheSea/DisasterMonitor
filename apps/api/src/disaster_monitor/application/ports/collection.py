@@ -120,7 +120,11 @@ class CollectionJournal(DiscoveryStore, Protocol):
         ...
 
     async def next_retry(
-        self, *, now: datetime, search_provider: str | None = None
+        self,
+        *,
+        now: datetime,
+        search_provider: str | None = None,
+        available_search_providers: frozenset[str] | None = None,
     ) -> datetime | None: ...
 
 

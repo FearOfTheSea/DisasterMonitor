@@ -233,7 +233,8 @@ async def test_old_journal_adds_lookup_index_without_changing_any_retained_rows(
             == before
         )
         plan = db.execute(
-            "EXPLAIN QUERY PLAN SELECT article FROM evidence WHERE "
+            "EXPLAIN QUERY PLAN SELECT id,article FROM evidence WHERE "
+            "json_valid(CAST(article AS TEXT)) AND "
             "json_extract(article, '$.source.canonical_url') IN (?)",
             (original.source.canonical_url,),
         ).fetchall()
@@ -243,4 +244,30 @@ async def test_old_journal_adds_lookup_index_without_changing_any_retained_rows(
             reporting_capture_id(original), canonical_urls=()
         )
         is None
+    )
+
+
+@pytest.mark.parametrize("damaged", ["article", "page"])
+async def test_old_journal_can_rebuild_indexes_around_truncated_json(retained, damaged):
+    _, path, run, original, _, _, foreign = retained
+    with sqlite3.connect(path) as db:
+        db.execute("DROP INDEX evidence_publisher_url")
+        db.execute("DROP INDEX page_cursor")
+        if damaged == "article":
+            db.execute(
+                "UPDATE evidence SET article=? "
+                "WHERE json_extract(article,'$.source.canonical_url')=?",
+                (b"{", foreign.source.canonical_url),
+            )
+        else:
+            db.execute("UPDATE pages SET page=?", (b"{",))
+    reopened = SQLiteCollectionJournal(path)
+    snapshot = await reopened.snapshot(run.scan_id, now=NOW)
+    assert original in snapshot.articles and snapshot.progress.state == "partial"
+    assert (
+        await SQLiteReportingCaptureReader(path).read_capture(
+            reporting_capture_id(original),
+            canonical_urls=(original.source.canonical_url,),
+        )
+        == original
     )

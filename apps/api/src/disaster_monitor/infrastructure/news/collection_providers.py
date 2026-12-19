@@ -255,6 +255,15 @@ class PublicCollectionArticleReader:
             raise CollectionProviderError(
                 "policy_deferred", str(error), error.retry_after_seconds
             ) from error
+        except (
+            TimeoutError,
+            httpx.TimeoutException,
+            httpx.NetworkError,
+            httpx.RemoteProtocolError,
+        ) as error:
+            raise CollectionProviderError(
+                "transport_failed", "Publisher request interrupted."
+            ) from error
         except httpx.HTTPStatusError as error:
             status = error.response.status_code
             delay = retry_after_seconds(error.response.headers.get("Retry-After"))

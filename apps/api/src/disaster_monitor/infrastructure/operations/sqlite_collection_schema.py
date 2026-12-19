@@ -121,7 +121,8 @@ def initialize_collection_schema(
         # Detect pagination cycles across restarts without reparsing every page.
         db.execute(
             "CREATE INDEX IF NOT EXISTS page_cursor ON pages("
-            "work,json_extract(CAST(page AS TEXT),'$.next_cursor'))"
+            "work,json_extract(CAST(page AS TEXT),'$.next_cursor')) "
+            "WHERE json_valid(CAST(page AS TEXT))"
         )
     except sqlite3.Error as error:
         # An optimization must not hide retained views in a full journal.
