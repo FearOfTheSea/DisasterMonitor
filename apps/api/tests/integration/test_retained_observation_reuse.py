@@ -2,7 +2,7 @@
 
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -121,6 +121,17 @@ async def test_changed_metadata_still_requests_a_new_capture(tmp_path, change):
     await index(store, "after", (changed,))
     work = await store.claim("retrieve", "publisher", now=NOW)
     assert work is not None and work.lead == changed
+
+
+@pytest.mark.parametrize("field", ["published_at", "updated_at"])
+async def test_changed_publisher_calendar_requires_refresh(tmp_path, field):
+    original = ARTICLE.source.published_at
+    lead = replace(LEAD, **{field: original})
+    article = replace(ARTICLE, source=replace(ARTICLE.source, **{field: original}))
+    store = await seed(tmp_path / "collection.sqlite", lead=lead, article=article)
+    previous_day = original.astimezone(timezone(timedelta(hours=-10)))
+    await index(store, "after", (replace(lead, **{field: previous_day}),))
+    assert await store.claim("retrieve", "publisher", now=NOW) is not None
 
 
 @pytest.mark.parametrize(
@@ -307,3 +318,26 @@ async def test_mismatched_capture_is_not_reused_or_presented_as_valid_reporting(
         restored = await store.snapshot(scan_id, now=NOW)
         assert restored.articles == (ARTICLE,)
         assert not any("unreadable" in message for message in restored.progress.notices)
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+async def test_missing_retrieval_link_discloses_gap_even_with_retained_body(
+    tmp_path, reuse
+):
+    path = tmp_path / "collection.sqlite"
+    store = await seed(path)
+    if reuse:
+        await index(store, "after", (LEAD,))
+        assert await store.claim("retrieve", "publisher", now=NOW) is None
+        await store.finish_pass(now=NOW)
+    scan = "after" if reuse else "before"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "DELETE FROM work_evidence WHERE work IN "
+            "(SELECT work FROM scan_work WHERE scan=?)",
+            (scan,),
+        )
+    view = await store.snapshot(scan, now=NOW)
+    assert view.articles == (ARTICLE,)
+    assert view.progress.state == "partial"
+    assert any("missing" in notice for notice in view.progress.notices)

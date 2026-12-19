@@ -83,10 +83,21 @@ class SQLiteCollectionViews:
         ).fetchall()
         # Index pages repeat lead metadata available from the retrieval
         # payloads below. Retain only their projection context, one page at a time.
-        damaged = False
+        # A successful attempt and its page are committed together. Missing
+        # rows cannot be detected by decoding the surviving pages below.
+        saturated_work = {
+            row[0]
+            for row in db.execute(
+                "SELECT DISTINCT a.work FROM attempts a JOIN scan_work sw "
+                "ON sw.work=a.work WHERE sw.scan=? AND a.outcome='page_acquired' "
+                "AND NOT EXISTS (SELECT 1 FROM pages p "
+                "WHERE p.token=a.token AND p.work=a.work)",
+                (scan_id,),
+            )
+        }
+        damaged = bool(saturated_work)
         pages_acquired = 0
         page_notices: dict[str, None] = {}
-        saturated_work: set[str] = set()
         supplemental: list[DiscoveryArticle] = []
         # Drive the join in page order so SQLite need not sort entire page bodies.
         for saved_page in db.execute(
@@ -116,14 +127,20 @@ class SQLiteCollectionViews:
                 damaged = True
                 continue
             leads[lead.canonical_url] = lead
-        linked_evidence = {
-            r[0]
-            for r in db.execute(
-                "SELECT we.evidence FROM work_evidence we JOIN scan_work sw "
-                "ON sw.work=we.work WHERE sw.scan=?",
-                (scan_id,),
-            )
+        missing_links = {
+            w["id"]
+            for w in retrievals
+            if w["outcome"] in ("article_retrieved", "retained_article_reused")
         }
+        linked_evidence = set()
+        for owner, capture in db.execute(
+            "SELECT we.work,we.evidence FROM work_evidence we JOIN scan_work sw "
+            "ON sw.work=we.work WHERE sw.scan=?",
+            (scan_id,),
+        ):
+            missing_links.discard(owner)
+            linked_evidence.add(capture)
+        damaged |= bool(missing_links)
         had_links = bool(linked_evidence)
         evidence = []
         # A feed can stop listing an article that still qualifies for this

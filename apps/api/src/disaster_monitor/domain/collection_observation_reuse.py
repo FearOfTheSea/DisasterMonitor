@@ -20,16 +20,16 @@ def can_reuse_observation(
     """Routing identities and query hints do not constitute a new observation."""
     if not any((lead.published_at, lead.updated_at, lead.indexed_at)):
         return False
-    fields = (
-        "canonical_url",
-        "publisher",
-        "title",
-        "search_title",
-        "published_at",
-        "updated_at",
-        "indexed_at",
-    )
-    if any(getattr(lead, name) != getattr(retained_lead, name) for name in fields):
+    if (
+        lead.canonical_url != retained_lead.canonical_url
+        or lead.publisher != retained_lead.publisher
+        or lead.title != retained_lead.title
+        or lead.search_title != retained_lead.search_title
+        or lead.indexed_at != retained_lead.indexed_at
+        # Publisher-local dates anchor relative references in the report.
+        or str(lead.published_at) != str(retained_lead.published_at)
+        or str(lead.updated_at) != str(retained_lead.updated_at)
+    ):
         return False
     source = article.source
     return (

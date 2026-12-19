@@ -446,7 +446,7 @@ async def test_work_deferral_does_not_cool_down_other_queries(tmp_path):
     assert resumed.partition == first.partition and resumed.policy_deferrals == 1
 
 
-@pytest.mark.parametrize("damage", ["capture", "link", "page"])
+@pytest.mark.parametrize("damage", ["capture", "link", "page", "missing_page"])
 async def test_damaged_journal_evidence_preserves_usable_reports_and_discloses_gap(
     tmp_path, damage
 ):
@@ -462,6 +462,8 @@ async def test_damaged_journal_evidence_preserves_usable_reports_and_discloses_g
     with sqlite3.connect(path) as db:
         if damage == "page":
             db.execute("UPDATE pages SET page=?", (b'{"articles":[null]}',))
+        elif damage == "missing_page":
+            db.execute("DELETE FROM pages")
         elif damage == "capture":
             db.execute(
                 "UPDATE evidence SET article=? WHERE json_extract(article, '$.text')=?",
@@ -474,8 +476,8 @@ async def test_damaged_journal_evidence_preserves_usable_reports_and_discloses_g
             )
     saved = await journal.snapshot(scan.scan_id, now=NOW)
     assert first in saved.articles
-    assert len(saved.articles) == (2 if damage == "page" else 1)
-    assert saved.progress.searches_completed == int(damage != "page")
+    assert len(saved.articles) == (2 if damage.endswith("page") else 1)
+    assert saved.progress.searches_completed == int(not damage.endswith("page"))
     assert saved.progress.state == "partial"
     assert any("unreadable" in notice for notice in saved.progress.notices)
 
