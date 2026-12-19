@@ -505,12 +505,14 @@ async def test_unknown_publication_is_article_uncertainty_not_collection_failure
     await service.aclose()
 
 
-async def test_provider_refusal_keeps_healthy_reports_visible(tmp_path):
+@pytest.mark.parametrize("delay", [None, 1800, float("inf"), 1e100])
+async def test_provider_refusal_keeps_healthy_reports_visible(tmp_path, delay):
     class Refused(Provider):
         source_id = "refused"
+        queries = ("flood", "storm")
 
         async def fetch_page(self, partition):
-            raise CollectionProviderError("access_refused", "HTTP 403")
+            raise CollectionProviderError("access_refused", "HTTP 403", delay)
 
     service = ResumableDiscovery(
         (Refused(), Provider()),
@@ -522,7 +524,12 @@ async def test_provider_refusal_keeps_healthy_reports_visible(tmp_path):
     await service.wait(run.scan_id)
     result = await service.get(run.scan_id)
     assert result.reports and result.events
-    assert result.collection.searches_refused == 1
+    cooldown = delay == 1800
+    assert result.collection.searches_refused == (1 if cooldown else 2)
+    assert result.collection.searches_pending == int(cooldown)
+    assert result.collection.retry_at == (
+        NOW + timedelta(seconds=1800) if cooldown else None
+    )
     assert result.status == "incomplete"
     await service.aclose()
 

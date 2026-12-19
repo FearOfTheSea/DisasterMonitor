@@ -47,6 +47,13 @@ _COLLECTION_INTERRUPTED = (
 )
 
 
+def _retry_delay(error: CollectionProviderError, now: datetime) -> float:
+    delay = error.retry_after_seconds or 0
+    # Reserve the final second for rounding on timestamp conversion.
+    latest = datetime.max.replace(tzinfo=UTC, microsecond=0)
+    return delay if 0 < delay < (latest - now).total_seconds() else 0
+
+
 @asynccontextmanager
 async def _pass_timeout(deadline: float) -> AsyncIterator[None]:
     # Release the lease for continuation without treating the end of this
@@ -303,23 +310,22 @@ class ResumableDiscovery:
         self, work: ClaimedCollectionWork, error: CollectionProviderError
     ) -> None:
         now = self._clock()
-        retry_at = None
+        delay = _retry_delay(error, now)
         if error.outcome in ("policy_deferred", "work_deferred"):
-            retry_at = now + timedelta(seconds=max(0.1, error.retry_after_seconds or 0))
+            delay = max(0.1, delay)
         elif error.outcome in ("rate_limited", "transport_failed"):
             minimum = (
                 COLLECTION_RATE_LIMIT_MINIMUM_SECONDS
                 if error.outcome == "rate_limited"
                 else min(300, 30 * 2 ** (work.attempts - work.policy_deferrals - 1))
             )
-            delay = max(error.retry_after_seconds or 0, minimum + random() * 5)
-            retry_at = now + timedelta(seconds=delay)
+            delay = max(delay, minimum + random() * 5)
         await self._journal.fail(
             work,
             outcome=error.outcome,
             detail=f"{work.provider}: {error.detail}",
             now=now,
-            retry_at=retry_at,
+            retry_at=now + timedelta(seconds=delay) if delay else None,
             alternates=plan_alternate_reports(work, self._providers, observed_at=now)
             if work.kind == "retrieve"
             and work.attempts - work.policy_deferrals == 1
@@ -369,16 +375,14 @@ class ResumableDiscovery:
                 # Do not retain exception messages that may contain sensitive URLs.
                 now = self._clock()
                 delay = (
-                    error.retry_after_seconds
+                    _retry_delay(error, now)
                     if isinstance(error, CollectionProviderError)
-                    else None
+                    else 0
                 )
                 await self._journal.fail(
                     work,
                     outcome="article_unavailable",
-                    retry_at=now + timedelta(seconds=delay)
-                    if delay and delay > 0
-                    else None,
+                    retry_at=now + timedelta(seconds=delay) if delay else None,
                     detail=error.detail
                     if isinstance(error, CollectionProviderError)
                     else f"Publisher article unavailable ({type(error).__name__}).",

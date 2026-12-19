@@ -553,11 +553,11 @@ class SQLiteCollectionJournal:
         now: datetime,
         retry_at: datetime | None,
     ) -> None:
-        # A terminal article refusal can still delay other work on its host.
+        # Terminal failures can still delay other work on the same provider or host.
         deferred = outcome in ("policy_deferred", "work_deferred")
         retry = (
             retry_at is not None
-            and outcome != "article_unavailable"
+            and (deferred or outcome in ("rate_limited", "transport_failed"))
             and (deferred or work.attempts - work.policy_deferrals < 4)
         )
         state = (
