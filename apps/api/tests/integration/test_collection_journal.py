@@ -191,6 +191,10 @@ async def test_expired_lease_fences_stale_writer_and_claims_are_exclusive(tmp_pa
     assert await store.commit_page(
         current, CollectionPage(), now=NOW + timedelta(seconds=11)
     )
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        assert db.execute(
+            "SELECT outcome,finished FROM attempts WHERE token=?", (old.token,)
+        ).fetchone() == ("lease_expired", NOW.timestamp() + 10)
 
 
 async def test_provider_cooldown_survives_continue_and_restart_without_blocking_others(
@@ -582,3 +586,43 @@ async def test_full_lead_budget_defers_attached_report_without_refetching_parent
     assert saved.progress.state == "finished" and not saved.progress.notices
     assert set(saved.articles) == {article, report}
     assert sum(count for _, count in saved.progress.provider_requests) == 3
+
+
+async def test_misfiled_search_payload_is_not_charged_or_fetched(tmp_path):
+    path = tmp_path / "jobs.sqlite"
+    journal = SQLiteCollectionJournal(path)
+    scan = run()
+    first, second = partition(), partition(query="storm")
+    await journal.attach(scan, (first, second), now=NOW, budget=1)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE work SET payload=(SELECT payload FROM work WHERE id=?) WHERE id=?",
+            (second.key, first.key),
+        )
+    # A second subscriber cannot adopt a damaged cursor or rewrite its sibling.
+    await journal.attach(run(), (first,), now=NOW, budget=1)
+    work = await journal.claim("search", "worker", now=NOW)
+    assert work.partition.key == second.key
+    assert work.work_id == second.key
+    saved = await journal.snapshot(scan.scan_id, now=NOW)
+    assert saved.progress.searches_refused == 1
+    assert saved.progress.provider_requests == (("news", 1),)
+
+
+async def test_final_expired_lease_releases_ownership_without_another_attempt(tmp_path):
+    path = tmp_path / "jobs.sqlite"
+    store = SQLiteCollectionJournal(path, lease_seconds=1)
+    await store.attach(run(), (partition(),), now=NOW, budget=10)
+    for second in range(4):
+        claim = await store.claim(
+            "search", "worker", now=NOW + timedelta(seconds=second)
+        )
+        assert claim.attempts == second + 1
+    assert await store.claim("search", "worker", now=NOW + timedelta(seconds=4)) is None
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT outcome,token,lease_until FROM work").fetchone() == (
+            "attempts_exhausted",
+            None,
+            None,
+        )
+        assert db.execute("SELECT count(finished) FROM attempts").fetchone() == (4,)

@@ -71,7 +71,7 @@ def enqueue_search_partition(
     ).fetchone()
     if existing is not None and existing["state"] in ("pending", "leased", "capacity"):
         retained = decode_retained(SEARCH_PARTITION, existing["payload"])
-        if retained is None:
+        if retained is None or retained.key != partition.key:
             # A new subscriber cannot reconstruct a lost pagination cursor.
             return
         rank = retained.window_query_rank

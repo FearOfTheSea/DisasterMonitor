@@ -233,12 +233,24 @@ def claim_collection_work(
         )
     ) as rows:
         for row in rows:
+            if row["state"] == "leased":
+                # Only expired leases reach this query. Close the old attempt
+                # before the next claim or a terminal outcome replaces its token.
+                db.execute(
+                    "UPDATE attempts SET finished=?,outcome='lease_expired' "
+                    "WHERE token=? AND finished IS NULL",
+                    (row["lease_until"], row["token"]),
+                )
             try:
                 partition = (
                     SEARCH_PARTITION.validate_json(row["payload"])
                     if kind == "search"
                     else None
                 )
+                if partition is not None and (
+                    partition.key != row["id"] or partition.provider != row["provider"]
+                ):
+                    raise ValueError("Stored search does not match its work identity.")
                 lead = (
                     NEWS_FEED_ITEM.validate_json(row["payload"])
                     if kind == "retrieve"
@@ -263,6 +275,7 @@ def claim_collection_work(
             if row["attempts"] - row["policy_deferrals"] >= 4:
                 db.execute(
                     "UPDATE work SET state='failed',outcome='attempts_exhausted',"
+                    "token=NULL,lease_until=NULL,"
                     "detail='Worker lease expired after maximum attempts.' WHERE id=?",
                     (row["id"],),
                 )
