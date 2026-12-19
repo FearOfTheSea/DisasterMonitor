@@ -92,7 +92,7 @@ async def collected_reports(
                 disaster=item.report.disaster,
                 eligibility=item.report.eligibility,
                 event_linked=item.event_linked,
-                access_issue=item.report.article.access_issue,
+                access_issue=item.report.article.text_access_issue,
                 text_preview=item.report.article.text[:180],
             )
             for item in page.items

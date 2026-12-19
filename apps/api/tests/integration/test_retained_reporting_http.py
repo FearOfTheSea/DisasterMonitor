@@ -142,14 +142,16 @@ async def test_capture_version_changes_with_text_even_at_the_same_url_and_clocks
     assert response.status_code == 404
 
 
-async def test_unreadable_capture_retains_an_explicit_unavailable_state(client):
+@pytest.mark.parametrize("text", ["", " \n\n"])
+async def test_unreadable_capture_retains_an_explicit_unavailable_state(client, text):
     http, lookup = client
-    lookup.value = incident("")
-    capture_id, _ = await capture(http, lookup)
+    lookup.value = incident(text)
+    capture_id, body = await capture(http, lookup)
+    assert body["discovery_reports"][0]["access_issue"]
     page = (
         await http.get(
             f"/api/v1/incidents/{lookup.value.event_id}/reporting/{capture_id}"
         )
     ).json()
-    assert page["text"] == "" and page["next_offset"] is None
+    assert page["text"] == text and page["next_offset"] is None
     assert page["unavailable_reason"]

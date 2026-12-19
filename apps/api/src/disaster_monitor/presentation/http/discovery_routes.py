@@ -127,7 +127,7 @@ def scan_response(
                 )
             },
             "empty_extracted_text": sum(
-                not report.article.text for report in run.reports
+                not report.article.text.strip() for report in run.reports
             ),
             "reports_with_fatality_evidence": sum(
                 bool(report.fatality_evidence) for report in run.reports

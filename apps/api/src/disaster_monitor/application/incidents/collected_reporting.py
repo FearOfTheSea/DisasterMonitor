@@ -74,7 +74,7 @@ def collected_reporting_page(
                     item.report.eligibility,
                     item.report.disaster,
                     item.event_linked,
-                    item.report.article.access_issue,
+                    item.report.article.text_access_issue,
                 )
             ).encode()
         )

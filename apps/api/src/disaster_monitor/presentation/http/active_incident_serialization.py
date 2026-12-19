@@ -163,12 +163,7 @@ def active_incident_response(
                     if report.mention
                     else report.article.geometry
                 ),
-                access_issue=report.article.access_issue
-                or (
-                    "Article content was not available for extraction."
-                    if not report.article.text
-                    else None
-                ),
+                access_issue=report.article.text_access_issue,
             )
             for report in incident.discovery_event.reports
         ]

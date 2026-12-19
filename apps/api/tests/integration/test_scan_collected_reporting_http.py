@@ -229,3 +229,15 @@ async def test_empty_catalog_and_out_of_range_offset_are_explicit(client):
     assert response.json()["items"] == [] and response.json()["total"] == 0
     assert response.json()["next_offset"] is None
     assert (await http.get(url, params={"offset": 100})).status_code == 422
+
+
+async def test_blank_retained_body_is_disclosed_in_catalog_and_scan_counts(client):
+    http, scans = client
+    scans.run = replace(scans.run, reports=(report(1, text=" \n"), report(2)))
+    url = f"/api/v1/discovery-scans/{scans.run.scan_id}"
+    scan = (await http.get(url)).json()
+    catalog = (await http.get(url + "/reporting")).json()
+    assert scan["assessment_counts"]["empty_extracted_text"] == 1
+    assert len(catalog["items"]) == 2
+    for item in catalog["items"]:
+        assert bool(item["access_issue"]) == (not item["text_preview"].strip())

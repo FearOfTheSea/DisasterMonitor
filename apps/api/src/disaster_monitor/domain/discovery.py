@@ -113,6 +113,12 @@ class DiscoveryArticle:
                 raise ValueError("Discovery timestamps must be timezone-aware.")
 
     @property
+    def text_access_issue(self) -> str | None:
+        if self.access_issue or self.text.strip():
+            return self.access_issue
+        return "Article content was not available for extraction."
+
+    @property
     def physical_event_key(self) -> str | None:
         if (
             self.event_key
