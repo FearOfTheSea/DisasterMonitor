@@ -198,6 +198,14 @@ def test_unknown_dates_attach_only_to_an_already_eligible_explicit_event():
     assert len(groups[0].reports) == 2
     assert any(r.article.source.published_at is None for r in groups[0].reports)
 
+    uncertain = replace(
+        first, source=replace(first.source, publication_precision="day")
+    )
+    (candidate,) = group_reports(
+        tuple(assess_article(a, interval) for a in (unknown, uncertain))
+    )
+    assert [r.article for r in candidate.reports] == [uncertain]
+
 
 class Feed:
     source_id = "fixture"
@@ -564,3 +572,37 @@ async def test_same_capture_clock_prefers_later_publisher_correction_at_limit():
         limit=1,
     )
     assert reports[0].article == revised
+
+
+@pytest.mark.parametrize("precision", ["day", "unknown"])
+def test_less_precise_duplicate_cannot_hide_an_eligible_mention(precision):
+    interval = ReportingInterval.at_start(1, NOW)
+    exact = article(event_key="event-a")
+    coarser = replace(
+        exact, source=replace(exact.source, publication_precision=precision)
+    )
+    assessed = tuple(assess_article(a, interval) for a in (coarser, exact))
+    for ordered in (assessed, assessed[::-1]):
+        (event,) = group_reports(ordered)
+        assert [r.article for r in event.reports] == [exact]
+        assert event.identity_status == "associated"
+
+
+def test_reordered_split_preserves_unique_discovery_references():
+    interval = ReportingInterval.at_start(1, NOW)
+    first = article(event_key="one")
+    second = replace(
+        first, source=replace(first.source, canonical_url="https://other.example/b")
+    )
+    original = tuple(assess_article(a, interval) for a in (first, second))
+    merged = group_reports(original)
+    assert len(merged) == 1
+    corrected = assess_article(replace(second, event_key="two"), interval)
+    for ordered in ((corrected, original[0]), (original[0], corrected)):
+        split = group_reports(ordered, merged)
+        assert len({event.event_id for event in split}) == 2
+        archived = next(
+            event for event in split if event.event_id == merged[0].event_id
+        )
+        assert [report.article for report in archived.reports] == [first]
+        assert group_reports(original, split)[0].event_id == merged[0].event_id

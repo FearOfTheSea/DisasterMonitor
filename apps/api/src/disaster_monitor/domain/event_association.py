@@ -132,13 +132,54 @@ def _reason(first: AssessedReport, other: AssessedReport) -> str | None:
     return None
 
 
+def _event_ids(
+    groups: list[list[AssessedReport]], previous: tuple[DiscoveryEvent, ...]
+) -> list[str]:
+    # Reserve the natural IDs before reusing prior assignments. A split must
+    # not give the first group visited the identity of a different group.
+    identities = []
+    owners: dict[str, int] = {}
+    for index, group in enumerate(groups):
+        first = group[0].mention
+        assert first is not None
+        identities.append(
+            "discovery:" + hashlib.sha256(first.mention_id.encode()).hexdigest()[:24]
+        )
+        owners.update((r.mention.mention_id, index) for r in group if r.mention)
+    reserved = set(identities)
+    previous_ids = {event.event_id for event in previous}
+    assigned = {i for i, identity in enumerate(identities) if identity in previous_ids}
+    for event in previous:
+        targets = {
+            owners[r.mention.mention_id]
+            for r in event.reports
+            if r.mention and r.mention.mention_id in owners
+        }
+        if len(targets) != 1 or event.event_id in reserved:
+            continue
+        target = targets.pop()
+        if target not in assigned:
+            identities[target] = event.event_id
+            reserved.add(event.event_id)
+            assigned.add(target)
+    return identities
+
+
+def _publication_rank(report: AssessedReport) -> tuple[bool, bool, bool]:
+    return (
+        report.eligibility == "eligible",
+        report.eligibility != "unknown_publication",
+        report.article.source.publication_precision == "exact",
+    )
+
+
 def associate_mentions(
     reports: tuple[AssessedReport, ...], previous: tuple[DiscoveryEvent, ...]
 ) -> tuple[DiscoveryEvent, ...]:
     groups: list[list[AssessedReport]] = []
     reasons: list[list[str]] = []
     deferred: list[AssessedReport] = []
-    seen = set()
+    selected: dict[str, AssessedReport] = {}
     for report in reports:
         if report.eligibility in ("outside_interval", "unclassified"):
             continue
@@ -149,32 +190,35 @@ def associate_mentions(
             event_time=report.article.event_time,
             geometry=report.article.geometry,
         )
-        for mention in mentions:
-            if mention.mention_id in seen:
-                continue
-            seen.add(mention.mention_id)
-            projected = replace(
-                report,
-                disaster=mention.disaster,
-                mention=mention,
-                mentions=(),
-                mention_count=len(
-                    {
-                        m.occurrence_anchor_id or m.mention_id
-                        for m in mentions
-                        if m.role in ("reported", "ongoing")
-                    }
-                ),
-            )
-            if report.eligibility == "unknown_publication":
-                deferred.append(projected)
-                continue
+        count = len(
+            {
+                m.occurrence_anchor_id or m.mention_id
+                for m in mentions
+                if m.role in ("reported", "ongoing")
+            }
+        )
+        for item in mentions:
+            # Publication precision is not part of a text revision's ID.
+            prior = selected.get(item.mention_id)
+            if prior is None or _publication_rank(report) > _publication_rank(prior):
+                selected[item.mention_id] = replace(
+                    report,
+                    disaster=item.disaster,
+                    mention=item,
+                    mentions=(),
+                    mention_count=count,
+                )
+    for projected in selected.values():
+        if projected.eligibility == "unknown_publication":
+            deferred.append(projected)
+        else:
             _place_report(projected, groups, reasons)
     for report in deferred:
         matches = [
             i
             for i, group in enumerate(groups)
-            if all(_compatible(r, report) for r in group)
+            if any(r.eligibility == "eligible" for r in group)
+            and all(_compatible(r, report) for r in group)
             and any(_reason(r, report) for r in group)
         ]
         if len(matches) == 1:
@@ -184,12 +228,12 @@ def associate_mentions(
                 "does not establish window eligibility."
             )
     result = []
-    used_ids: set[str] = set()
-    for group, why in zip(groups, reasons, strict=True):
+    for group, why, event_id in zip(
+        groups, reasons, _event_ids(groups, previous), strict=True
+    ):
         first = group[0]
-        first_mention = first.mention
-        assert first_mention is not None
-        mention = first_mention
+        mention = first.mention
+        assert mention is not None
         anchors = {
             r.mention.occurrence_anchor_id
             for r in group
@@ -212,22 +256,6 @@ def associate_mentions(
             ),
             mention,
         )
-        ids = {r.mention.mention_id for r in group if r.mention}
-        retained_id = next(
-            (
-                e.event_id
-                for e in previous
-                if e.event_id not in used_ids
-                and any(r.mention and r.mention.mention_id in ids for r in e.reports)
-            ),
-            None,
-        )
-        event_id = (
-            retained_id
-            or "discovery:"
-            + hashlib.sha256(mention.mention_id.encode()).hexdigest()[:24]
-        )
-        used_ids.add(event_id)
         known = (
             len(group) > 1
             or (
@@ -290,7 +318,7 @@ def _place_report(
 ) -> None:
     matches = []
     for index, group in enumerate(groups):
-        why = next((_reason(r, report) for r in group if _reason(r, report)), None)
+        why = next((reason for r in group if (reason := _reason(r, report))), None)
         if why and all(_compatible(r, report) for r in group):
             matches.append((index, why))
     if len(matches) == 1:
