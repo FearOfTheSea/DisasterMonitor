@@ -6,6 +6,9 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+from disaster_monitor.application.incidents.meaningful_change import (
+    mark_meaningful_changes,
+)
 from disaster_monitor.application.incidents.models import (
     ActiveIncident,
     ActiveIncidentsSnapshot,
@@ -74,7 +77,10 @@ class IncidentIdentityAssignments:
                 raise ValueError("Incident identity store exceeds its record bound.")
 
     async def stabilize(
-        self, snapshot: ActiveIncidentsSnapshot
+        self,
+        snapshot: ActiveIncidentsSnapshot,
+        *,
+        previous_incidents: tuple[ActiveIncident, ...] | None = None,
     ) -> ActiveIncidentsSnapshot:
         async with self._lock:
             now = snapshot.retrieved_at
@@ -105,19 +111,24 @@ class IncidentIdentityAssignments:
                 if (live := values & live_ids)
             }
             current_aliases: dict[str, set[str]] = {}
-            rows = []
-            for incident, identity in zip(snapshot.incidents, proposed, strict=True):
+            rows = tuple(
+                replace(incident, physical_event_id=identity)
+                if identity and counts[identity] == 1
+                else incident
+                for incident, identity in zip(snapshot.incidents, proposed, strict=True)
+            )
+            if previous_incidents is not None:
+                rows = mark_meaningful_changes(
+                    rows, previous_incidents, observed_at=now
+                )
+            for incident in rows:
                 if incident.is_news_candidate:
-                    rows.append(incident)
                     continue
-                if identity and counts[identity] == 1:
-                    incident = replace(incident, physical_event_id=identity)
                 stable = incident.physical_event_id or incident.event_id
                 incidents[stable] = incident
                 seen[stable] = now
                 for alias in _aliases(incident):
                     current_aliases.setdefault(alias, set()).add(stable)
-                rows.append(incident)
             for alias, keys in current_aliases.items():
                 aliases[alias] = aliases.get(alias, set()) | keys
             # A formerly merged cluster can split. Its old link must disclose ambiguity.
@@ -198,7 +209,7 @@ class IncidentIdentityAssignments:
             self._incidents, self._seen, self._aliases = incidents, seen, aliases
             if cancelled is not None:
                 raise cancelled
-            return replace(snapshot, incidents=tuple(rows))
+            return replace(snapshot, incidents=rows)
 
     def lookup(self, identifier: str, *, now: datetime) -> ActiveIncident | None:
         matches = [

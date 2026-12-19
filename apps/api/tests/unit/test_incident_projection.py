@@ -11,6 +11,9 @@ from disaster_monitor.application.incidents.active_incidents import (
     IncidentCoverageState,
     IncidentView,
 )
+from disaster_monitor.application.incidents.identity_assignments import (
+    IncidentIdentityAssignments,
+)
 from disaster_monitor.application.ingestion.projection_jobs import (
     WorldwideIncidentProjectionScheduler,
 )
@@ -347,7 +350,7 @@ async def test_ambiguous_provider_matches_leave_the_news_report_provisional():
     assert all(item.detection.verified_at is None for item in snapshot.incidents)
 
 
-def projected_service(repository, now, *, result=None):
+def projected_service(repository, now, *, result=None, identity_store=None):
     registry = ProviderRegistry(())
     if result is not None:
         provider = FakeWorldwideProvider("quakes", result)
@@ -360,6 +363,7 @@ def projected_service(repository, now, *, result=None):
         clock=lambda: now,
         projection_store=repository,
         read_from_projection=result is None,
+        identity_store=identity_store,
     )
 
 
@@ -554,3 +558,42 @@ async def test_legacy_unavailable_provider_does_not_report_complete_scan(saved_q
     assert not next(
         c for c in page.coverage if c.disaster is Disaster.FLOOD
     ).scan_complete
+
+
+async def test_failed_refreshes_do_not_renew_provider_evidence(saved_quakes):
+    for hour in (12, 23, 24):
+        writer = projected_service(
+            saved_quakes, NOW + timedelta(hours=hour), result=RuntimeError("offline")
+        )
+        snapshot = await writer.refresh()
+        assert len(snapshot.incidents) == (2 if hour < 24 else 0)
+        quakes = next(c for c in snapshot.coverage if c.disaster == Disaster.EARTHQUAKE)
+        assert quakes.state == IncidentCoverageState.DEGRADED
+        assert quakes.incident_count == len(snapshot.incidents)
+
+
+async def test_stable_alias_does_not_reset_recency_on_identical_polls(tmp_path):
+    repository = InMemoryOperationalRepository()
+    store = FileIncidentIdentityStore(tmp_path / "identities.json")
+    result = ProviderBatch((_event("quakes", Disaster.EARTHQUAKE, "one", NOW),))
+    initial = await projected_service(repository, NOW, result=result).refresh()
+    (row,) = initial.incidents
+    old = replace(row, physical_event_id="physical:earlier", provider_ids=("earlier",))
+    await IncidentIdentityAssignments(store).stabilize(
+        replace(initial, incidents=(old,))
+    )
+
+    for minutes in (5, 10):
+        writer = projected_service(
+            repository,
+            NOW + timedelta(minutes=minutes),
+            result=result,
+            identity_store=store,
+        )
+        (current,) = (await writer.refresh()).incidents
+        assert current.physical_event_id == old.physical_event_id
+        assert current.last_meaningful_change_at == NOW + timedelta(minutes=5)
+        archived = IncidentIdentityAssignments(store).lookup(
+            "earlier", now=NOW + timedelta(minutes=minutes)
+        )
+        assert archived.last_meaningful_change_at == current.last_meaningful_change_at

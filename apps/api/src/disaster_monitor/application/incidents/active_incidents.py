@@ -87,6 +87,8 @@ from disaster_monitor.domain.event_identifiers import (
 from disaster_monitor.domain.hazards.taxonomy import DEFAULT_HAZARD_TAXONOMY
 from disaster_monitor.domain.news import IncidentCandidateStatus
 
+_RETENTION = timedelta(days=1)
+
 
 def _now_utc() -> datetime:
     return datetime.now(UTC)
@@ -136,7 +138,7 @@ class ActiveIncidentsService:
         self._candidate_store = candidate_store
         self._snapshot_cache = IncidentSnapshotCache()
         self._acquisition_cache = IncidentSnapshotCache(
-            maximum_bytes=32 * 1024**2, lifetime=timedelta(days=1)
+            maximum_bytes=32 * 1024**2, lifetime=_RETENTION
         )
         self._acquisitions: OrderedDict[str, str] = OrderedDict()
         self._inflight: dict[str, asyncio.Task[ActiveIncidentsSnapshot]] = {}
@@ -303,7 +305,7 @@ class ActiveIncidentsService:
             and self._projection_store is not None
             and previous is not None
             and not previous.historical_limitations
-            and timedelta(0) <= now - previous.retrieved_at < timedelta(days=1)
+            and timedelta(0) <= now - previous.retrieved_at < _RETENTION
         ):
             prior = previous
         failed_hazards = {
@@ -317,7 +319,10 @@ class ActiveIncidentsService:
             tuple(
                 item
                 for item in prior.incidents
-                if item.disaster in failed_hazards and not item.is_news_candidate
+                if item.disaster in failed_hazards
+                and not item.is_news_candidate
+                # Failed polls create new projections but never refresh evidence.
+                and now - item.source.retrieved_at < _RETENTION
             )
             if prior
             else ()
@@ -352,16 +357,16 @@ class ActiveIncidentsService:
             if self._candidate_store is not None
             else ()
         )
-        incidents = mark_meaningful_changes(
-            merge_news_candidates(
-                provider_incidents,
-                candidates,
-                visible_at=now,
-                previous_incidents=previous_incidents,
-            ),
-            previous_incidents,
-            observed_at=now,
+        incidents = merge_news_candidates(
+            provider_incidents,
+            candidates,
+            visible_at=now,
+            previous_incidents=previous_incidents,
         )
+        if self._identities is None:
+            incidents = mark_meaningful_changes(
+                incidents, previous_incidents, observed_at=now
+            )
         observations = tuple(
             sorted(
                 (
@@ -399,7 +404,6 @@ class ActiveIncidentsService:
             ),
             warnings=tuple(warnings),
             observations=observations,
-            correlations=self._correlation_service.correlate(incidents),
             snapshot_version=snapshot_version(now, incidents, observations),
             total_incident_count=len(incidents),
             historical_limitations=(
@@ -413,7 +417,13 @@ class ActiveIncidentsService:
             ),
         )
         if self._identities is not None:
-            full_snapshot = await self._identities.stabilize(full_snapshot)
+            full_snapshot = await self._identities.stabilize(
+                full_snapshot, previous_incidents=previous_incidents
+            )
+        full_snapshot = replace(
+            full_snapshot,
+            correlations=self._correlation_service.correlate(full_snapshot.incidents),
+        )
         full_snapshot = version_snapshot(full_snapshot, previous)
         projection = snapshot_to_projection(full_snapshot, created_at=now)
         # Only a full live acquisition can replace the scheduler's projection.
