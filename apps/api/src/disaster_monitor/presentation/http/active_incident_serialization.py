@@ -1,5 +1,7 @@
 """Shared serialization for list, lookup, and standalone incident evidence."""
 
+from datetime import datetime
+
 from disaster_monitor.application.incidents.models import ActiveIncident
 from disaster_monitor.application.ports.reporting_captures import (
     reporting_capture_id,
@@ -62,6 +64,11 @@ def active_incident_response(
     incident: ActiveIncident, *, reporting_detail: ReportingDetail = "full"
 ) -> ActiveIncidentResponse:
     country = incident.country
+    event_time: datetime | None = incident.event_time
+    if incident.discovery_event:
+        event_time = incident.discovery_event.event_time
+    elif incident.is_news_candidate and incident.source.published_at is None:
+        event_time = None
     return project_response(
         ActiveIncidentResponse,
         incident,
@@ -76,12 +83,8 @@ def active_incident_response(
                 distance_km=country.distance_km,
             )
         ),
-        event_time=incident.discovery_event.event_time
-        if incident.discovery_event
-        else incident.event_time,
-        event_time_basis="unknown"
-        if incident.discovery_event and incident.discovery_event.event_time is None
-        else "reported",
+        event_time=event_time,
+        event_time_basis="unknown" if event_time is None else "reported",
         independent_origins=incident.discovery_event.independent_origins
         if incident.discovery_event
         else None,

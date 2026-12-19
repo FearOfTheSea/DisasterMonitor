@@ -15,6 +15,7 @@ from disaster_monitor.domain.disaster import Disaster, SourceAuthority, SourceRe
 from disaster_monitor.domain.hazards.news_classification import (
     classify_major_disaster_headline,
 )
+from disaster_monitor.domain.mention_occurrence import occurrence_role
 from disaster_monitor.domain.news import (
     IncidentCandidate,
     IncidentCandidateStatus,
@@ -28,6 +29,34 @@ class NewsIngestionResult:
     observations_seen: int
     observations_inserted: int
     candidates_inserted: int
+
+
+_CAUTION = re.compile(
+    r"\b(?:warnings?|alerts?|watches|watch|advisories|advisory|risks?|threats?|"
+    r"forecasts?|drills?|exercises?|possible|potential|may(?!\s+\d)|might|would|will|"
+    r"anniversary|years? ago)\b",
+    re.I,
+)
+_INDEX_IMPACT = re.compile(
+    r"\b(?:kills?|dead|deaths?|evacuated|displaced|missing|"
+    r"(?:forces?|forced|prompts?|prompted|triggers?|triggered) "
+    r"(?:mass )?evacuations?)\b",
+    re.I,
+)
+
+
+def _candidate_clock(item: NewsFeedItem) -> datetime | None:
+    if _CAUTION.search(item.title):
+        return None
+    role = occurrence_role(item.title)
+    if role == "forecast":
+        return None
+    if item.published_at is not None:
+        return item.published_at
+    # Only an observed impact or occurrence can qualify an index-only lead.
+    if role in ("reported", "ongoing") or _INDEX_IMPACT.search(item.title):
+        return item.indexed_at
+    return None
 
 
 _LOCATION_PATTERNS = (
@@ -73,17 +102,19 @@ class NewsCandidateIngestion:
                 continue
             observation, inserted = await self._retain(item, now)
             observations_inserted += int(inserted)
-            if item.published_at is None:
-                continue
             disaster = classify_major_disaster_headline(item.title)
-            if disaster is not None:
-                earliest = min(earliest, item.published_at)
-                pending.append((observation, disaster))
+            if disaster is None:
+                continue
+            # A repeat index sighting must not move the original detection day.
+            clock = _candidate_clock(observation.item)
+            if clock is not None and clock <= observation.observed_at:
+                earliest = min(earliest, clock)
+                pending.append((observation, disaster, clock))
 
         if not pending:
             return NewsIngestionResult(len(items), observations_inserted, 0)
 
-        # Candidate identity includes the UTC publication day.
+        # Candidate identity includes the UTC evidence day.
         since = earliest.astimezone(UTC).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
@@ -92,8 +123,8 @@ class NewsCandidateIngestion:
             for c in await self._store.latest_incident_candidates(since=since)
         }
         candidates_inserted = 0
-        for observation, disaster in pending:
-            candidate = _candidate(observation, disaster, now, latest)
+        for observation, disaster, clock in pending:
+            candidate = _candidate(observation, disaster, clock, now, latest)
             if candidate and await self._store.append_incident_candidate(candidate):
                 latest[candidate.candidate_id] = candidate
                 candidates_inserted += 1
@@ -124,13 +155,13 @@ class NewsCandidateIngestion:
 def _candidate(
     observation: NewsObservation,
     disaster: Disaster,
+    clock: datetime,
     now: datetime,
     latest: dict[str, IncidentCandidate],
 ) -> IncidentCandidate | None:
     item = observation.item
-    assert item.published_at is not None
     location = _location(item.title)
-    candidate_id = _candidate_id(disaster, location, published_at=item.published_at)
+    candidate_id = _candidate_id(disaster, location, clock)
     existing = latest.get(candidate_id)
     source = SourceReference(
         source_id=observation.source_id,
@@ -138,6 +169,7 @@ def _candidate(
         title=item.title,
         canonical_url=item.canonical_url,
         published_at=item.published_at,
+        publication_precision="exact" if item.published_at else "unknown",
         updated_at=item.updated_at,
         retrieved_at=observation.observed_at,
         authority=SourceAuthority.SECONDARY,
@@ -165,9 +197,12 @@ def _candidate(
             ),
         )
     )
-    news_break_at = min(
-        source_item.published_at or source_item.retrieved_at for source_item in sources
-    )
+    # Retain the earliest index signal across revisions, even if a publisher
+    # report arrives later. Only dated reports can supply a reporting time.
+    published = min((s.published_at for s in sources if s.published_at), default=None)
+    news_break_at = min(clock, published or clock)
+    if existing and any(s.published_at is None for s in existing.sources):
+        news_break_at = min(news_break_at, existing.news_break_at)
     first_observed_at = min(source_item.retrieved_at for source_item in sources)
     if existing and existing.first_observed_at >= news_break_at:
         first_observed_at = min(first_observed_at, existing.first_observed_at)
@@ -179,7 +214,7 @@ def _candidate(
         revision_id=f"{candidate_id}:{hashlib.sha256(revision_material.encode()).hexdigest()[:16]}",
         disaster=disaster,
         location=location,
-        event_time=news_break_at,
+        event_time=published or news_break_at,
         status=existing.status
         if existing
         else IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED,
@@ -229,11 +264,11 @@ def _location(title: str) -> str:
     return title.strip()
 
 
-def _candidate_id(disaster: Disaster, location: str, *, published_at: datetime) -> str:
+def _candidate_id(disaster: Disaster, location: str, clock: datetime) -> str:
     identity_text = unicodedata.normalize("NFC", location.casefold())
     tokens = re.findall(r"[^\W_]+", identity_text)
     signature = " ".join(sorted(set(tokens) - _EVENT_NOISE)) or identity_text
-    day = published_at.astimezone(UTC).date().isoformat()
+    day = clock.astimezone(UTC).date().isoformat()
     digest = hashlib.sha256(f"{disaster.value}|{signature}|{day}".encode()).hexdigest()[
         :24
     ]

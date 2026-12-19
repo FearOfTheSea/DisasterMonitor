@@ -349,9 +349,15 @@ async def test_distinct_news_candidates_cannot_verify_each_other_or_mask_outage(
         assert "partial" in coverage.detail
 
 
-async def test_ambiguous_provider_matches_leave_the_news_report_provisional():
+@pytest.mark.parametrize("index_only", [True, False])
+async def test_news_needs_a_publisher_date_and_unique_provider_match(index_only):
     repository = InMemoryOperationalRepository()
     candidate = wildfire_candidate()
+    if index_only:
+        source = replace(
+            candidate.sources[0], published_at=None, publication_precision="unknown"
+        )
+        candidate = replace(candidate, sources=(source,))
     await repository.append_incident_candidate(candidate)
     events = tuple(
         _event(
@@ -363,7 +369,7 @@ async def test_ambiguous_provider_matches_leave_the_news_report_provisional():
             latitude=36.0 + index,
             longitude=30.0,
         )
-        for index in range(2)
+        for index in range(1 if index_only else 2)
     )
     provider = FakeWorldwideProvider("wildfires", ProviderBatch(events))
     service = ActiveIncidentsService(
@@ -373,8 +379,13 @@ async def test_ambiguous_provider_matches_leave_the_news_report_provisional():
         candidate_store=repository,
     )
     snapshot = await service.refresh()
-    assert len(snapshot.incidents) == 3
+    assert len(snapshot.incidents) == len(events) + 1
     assert all(item.detection.verified_at is None for item in snapshot.incidents)
+    if index_only:
+        historical = await service.execute(
+            ActiveIncidentsQuery(view=IncidentView.HISTORICAL)
+        )
+        assert all(not item.is_news_candidate for item in historical.incidents)
 
 
 def projected_service(repository, now, *, result=None, identity_store=None):

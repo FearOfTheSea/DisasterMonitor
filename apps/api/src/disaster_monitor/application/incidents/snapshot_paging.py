@@ -240,6 +240,9 @@ def _matches_query(
         effective = incident.last_meaningful_change_at or incident.event_time
         return start <= effective <= reference
     if query.view is IncidentView.HISTORICAL:
+        # An index sighting is useful for recency, never an occurrence date.
+        if incident.is_news_candidate and incident.source.published_at is None:
+            return False
         historical_start = query.occurrence_start or start
         historical_end = query.occurrence_end or reference
         return event_temporality_overlaps(

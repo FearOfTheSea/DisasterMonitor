@@ -261,3 +261,21 @@ async def test_corrected_headline_preserves_first_detection_and_resists_replay(s
     (latest,) = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
     assert latest.first_observed_at == NOW
     assert latest.sources[0].title == corrected.title
+
+
+async def test_earlier_index_only_detection_survives_later_publisher_report(story):
+    repo = InMemoryOperationalRepository()
+    indexed = NOW - timedelta(minutes=10)
+    item = replace(story, published_at=None, indexed_at=indexed)
+    await NewsCandidateIngestion(BatchFeed(item), repo, clock=lambda: NOW).refresh()
+    later = NOW + timedelta(minutes=15)
+    dated = replace(
+        story, canonical_url="https://daily.example/fire", published_at=later
+    )
+    service = NewsCandidateIngestion(BatchFeed(dated), repo, clock=lambda: later)
+    assert (await service.refresh()).candidates_inserted == 1
+    (candidate,) = await repo.latest_incident_candidates(since=indexed)
+    assert len(candidate.sources) == 2
+    assert candidate.first_observed_at == NOW
+    assert candidate.news_break_at == indexed
+    assert candidate.event_time == later

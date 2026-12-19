@@ -2,8 +2,15 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import httpx
 import pytest
 
+from disaster_monitor.application.incidents.news_projection import merge_news_candidates
+from disaster_monitor.application.ingestion.news_candidates import (
+    NewsCandidateIngestion,
+)
+from disaster_monitor.application.ingestion.news_jobs import NewsFeedScheduler
+from disaster_monitor.application.ingestion.watch_jobs import IncidentWatchWorker
 from disaster_monitor.domain.disaster import Disaster, SourceReference
 from disaster_monitor.domain.news import (
     IncidentCandidate,
@@ -11,11 +18,15 @@ from disaster_monitor.domain.news import (
     NewsFeedItem,
     NewsObservation,
 )
+from disaster_monitor.infrastructure.news.feeds import GdeltDocNewsFeed
 from disaster_monitor.infrastructure.operations.memory_repository import (
     InMemoryOperationalRepository,
 )
 from disaster_monitor.infrastructure.operations.postgres_repository import (
     PostgresOperationalRepository,
+)
+from disaster_monitor.presentation.http.active_incident_serialization import (
+    active_incident_response,
 )
 
 
@@ -138,3 +149,56 @@ async def test_concurrent_candidate_updates_keep_richer_evidence_then_review(sto
     )
     await store.append_incident_candidate(rejected)
     assert rejected in await store.latest_incident_candidates(since=since)
+
+
+async def test_gdelt_index_only_impact_is_provisional_and_replay_safe(store):
+    now = datetime(2026, 9, 10, 0, 5, tzinfo=UTC)
+    indexed = now - timedelta(minutes=10)
+    place = "Test Region " + uuid4().hex
+    rows = [
+        {
+            "url": f"https://news.example/{uuid4().hex}",
+            "title": f"{title} near {place}",
+            "seendate": indexed.strftime("%Y%m%dT%H%M%SZ"),
+        }
+        for title in (
+            "Major wildfire forces evacuations",
+            "Major flood warning issued",
+            "Major earthquake drill",
+            "Powerful cyclone could trigger evacuations",
+        )
+    ]
+
+    def respond(request):
+        assert request.url.params["startdatetime"] == "20260909233500"
+        return httpx.Response(200, json={"articles": rows})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        service = NewsCandidateIngestion(
+            GdeltDocNewsFeed(client=client), store, clock=lambda: now
+        )
+        queue = InMemoryOperationalRepository()
+        worker = IncidentWatchWorker(
+            queue, None, news_refreshers={"gdelt-news": service}, clock=lambda: now
+        )
+        assert await NewsFeedScheduler(queue, ("gdelt-news",)).enqueue_due(now=now) == 1
+        assert await worker.run_once("news")
+        rows[0]["seendate"] = now.strftime("%Y%m%dT%H%M%SZ")
+        replay = await service.refresh()
+        assert replay.observations_inserted == replay.candidates_inserted == 0
+
+    candidates = await store.latest_incident_candidates(since=indexed)
+    (candidate,) = [c for c in candidates if c.location == place]
+    assert candidate.disaster is Disaster.WILDFIRE
+    assert candidate.news_break_at == indexed
+    assert candidate.first_observed_at == now
+    assert candidate.sources[0].published_at is None
+    assert candidate.sources[0].publication_precision == "unknown"
+    (incident,) = merge_news_candidates((), (candidate,), visible_at=now)
+    assert (
+        incident.verification_status
+        is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
+    )
+    response = active_incident_response(incident)
+    assert response.event_time is None and response.event_time_basis == "unknown"
+    assert response.detection.news_break_at is None

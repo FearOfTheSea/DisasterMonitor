@@ -10,6 +10,7 @@ from disaster_monitor.application.incidents.models import (
     IncidentCoverageState,
 )
 from disaster_monitor.domain.disaster import ProviderTier
+from disaster_monitor.domain.disaster_types import ObservationKind
 from disaster_monitor.domain.news import (
     IncidentCandidate,
     IncidentCandidateStatus,
@@ -19,7 +20,7 @@ from disaster_monitor.domain.news import (
 
 def retained_provider_incident(incident: ActiveIncident) -> ActiveIncident:
     """Remove previous news attachments before applying current revisions."""
-    if incident.detection.news_break_at is None:
+    if incident.detection.news_break_at is None and not incident.news_candidate_id:
         return incident
     count = incident.provider_evidence_count
     if count is None:
@@ -58,17 +59,21 @@ def merge_news_candidates(
             continue
         # A location and time shared by multiple provider events cannot
         # identify which one the report corroborates.
+        published = min(
+            (s.published_at for s in candidate.sources if s.published_at), default=None
+        )
         matches = [
             index
             for index, incident in enumerate(incidents)
-            if _candidate_matches_incident(candidate, incident)
+            if published is not None
+            and _candidate_matches_incident(candidate, incident)
         ]
         match_index = matches[0] if len(matches) == 1 else None
         previous = previous_by_id.get(
             (candidate.disaster, candidate.candidate_id), IncidentDetectionTimeline()
         )
         timeline = IncidentDetectionTimeline(
-            news_break_at=candidate.news_break_at,
+            news_break_at=published if published == candidate.news_break_at else None,
             first_observed_at=candidate.first_observed_at,
             candidate_created_at=candidate.candidate_created_at,
             verified_at=(
@@ -101,7 +106,9 @@ def merge_news_candidates(
                 news_candidate_id=candidate.candidate_id,
             )
             continue
-        source = candidate.sources[0]
+        source = next(
+            (s for s in candidate.sources if s.published_at), candidate.sources[0]
+        )
         merged.append(
             ActiveIncident(
                 event_id=candidate.candidate_id,
@@ -109,6 +116,9 @@ def merge_news_candidates(
                 country=None,
                 location=candidate.location,
                 event_time=candidate.event_time,
+                observation_kind=ObservationKind.PHYSICAL_EVENT
+                if published is not None
+                else ObservationKind.ACQUISITION,
                 geometry=None,
                 measurements=(),
                 provider_ids=(),
