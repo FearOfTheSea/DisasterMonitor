@@ -20,7 +20,12 @@ def retained_article(identity: str, payload: bytes | str) -> DiscoveryArticle | 
         payload = payload.encode("utf-8")
     if not isinstance(payload, bytes) or sha256(payload).hexdigest() != identity:
         return None
+    return decode_retained(DISCOVERY_ARTICLE, payload)
+
+
+def decode_retained[T](codec: TypeAdapter[T], payload: bytes | str) -> T | None:
+    """Skip damaged rows during reads and upgrades. Claims record failed work."""
     try:
-        return DISCOVERY_ARTICLE.validate_json(payload)
+        return codec.validate_json(payload)
     except ValueError:
         return None

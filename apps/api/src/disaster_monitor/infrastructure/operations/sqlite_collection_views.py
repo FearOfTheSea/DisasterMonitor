@@ -18,6 +18,7 @@ from disaster_monitor.infrastructure.operations.collection_run_payloads import (
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
     COLLECTION_PAGE,
     NEWS_FEED_ITEM,
+    decode_retained,
     retained_article,
 )
 from disaster_monitor.infrastructure.operations.sqlite_request_schedule import (
@@ -92,9 +93,8 @@ class SQLiteCollectionViews:
             "sw.work=p.work WHERE sw.scan=? ORDER BY p.rowid",
             (scan_id,),
         ):
-            try:
-                page = COLLECTION_PAGE.validate_json(saved_page[0])
-            except ValueError:
+            page = decode_retained(COLLECTION_PAGE, saved_page[0])
+            if page is None:
                 damaged = True
                 saturated_work.add(saved_page[1])
                 continue
@@ -110,9 +110,8 @@ class SQLiteCollectionViews:
         retrievals = [w for w in work if w["kind"] == "retrieve"]
         leads = {}
         for item in sorted(retrievals, key=lambda w: (w["priority"], w["sequence"])):
-            try:
-                lead = NEWS_FEED_ITEM.validate_json(item["payload"])
-            except ValueError:
+            lead = decode_retained(NEWS_FEED_ITEM, item["payload"])
+            if lead is None:
                 damaged = True
                 continue
             leads[lead.canonical_url] = lead

@@ -57,14 +57,20 @@ _CANDIDATES = (
     + _CANDIDATE_SCOPE
 )
 
-_WINDOW_QUERY_RANK = "json_extract(w.payload,'$.window_query_rank')"
+# Sorting runs before claim validation. Let damaged records reach the
+# ordinary failed-work path without aborting the entire queue.
+_WINDOW_QUERY_RANK = (
+    "CASE WHEN json_valid(CAST(w.payload AS TEXT)) "
+    "THEN json_extract(w.payload,'$.window_query_rank') END"
+)
 _PROVIDER_SEARCH_COUNT = "(s.budget-COALESCE(b.remaining,s.budget))"
 _ROOT_SEARCH_TURN = f"({_PROVIDER_SEARCH_COUNT} % {SEARCH_INDEX_REQUEST_CYCLE})=0"
 _DOCUMENT_RECOVERY_TURN = (
     f"({_PROVIDER_SEARCH_COUNT} % {4 * SEARCH_INDEX_REQUEST_CYCLE})=1"
 )
 _DOCUMENT_RECOVERY_ROOT = (
-    "(json_extract(w.payload,'$.publisher_document_alternate')=1 "
+    "(json_valid(CAST(w.payload AS TEXT)) AND "
+    "json_extract(w.payload,'$.publisher_document_alternate')=1 "
     "AND json_extract(w.payload,'$.depth')=0)"
 )
 

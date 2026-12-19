@@ -9,6 +9,7 @@ from disaster_monitor.domain.collection import (
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
     SEARCH_PARTITION,
+    decode_retained,
 )
 
 _SEARCH_PRIORITY_VERSION = 3
@@ -43,7 +44,10 @@ def initialize_search_priorities(db: sqlite3.Connection) -> None:
             "SELECT id,payload FROM work WHERE kind='search' "
             "AND state IN ('pending','leased','capacity')"
         ).fetchall():
-            partition = _scheduled(SEARCH_PARTITION.validate_json(row["payload"]))
+            saved = decode_retained(SEARCH_PARTITION, row["payload"])
+            if saved is None:
+                continue
+            partition = _scheduled(saved)
             db.execute(
                 "UPDATE work SET priority=?,payload=? WHERE id=?",
                 (partition.priority, SEARCH_PARTITION.dump_json(partition), row["id"]),
@@ -66,7 +70,10 @@ def enqueue_search_partition(
         "SELECT payload,state FROM work WHERE id=?", (partition.key,)
     ).fetchone()
     if existing is not None and existing["state"] in ("pending", "leased", "capacity"):
-        retained = SEARCH_PARTITION.validate_json(existing["payload"])
+        retained = decode_retained(SEARCH_PARTITION, existing["payload"])
+        if retained is None:
+            # A new subscriber cannot reconstruct a lost pagination cursor.
+            return
         rank = retained.window_query_rank
         if (
             existing["state"] == "pending"

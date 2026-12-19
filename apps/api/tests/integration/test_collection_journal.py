@@ -502,8 +502,10 @@ async def test_one_bad_projection_does_not_hide_other_scans_or_return_wrong_run(
 
 
 @pytest.mark.parametrize("kind", ["search", "retrieve"])
+@pytest.mark.parametrize("payload", [b"{}", b"{"])
+@pytest.mark.parametrize("upgrade", [False, True])
 async def test_unreadable_pending_work_does_not_block_siblings_or_spend_budget(
-    tmp_path, kind
+    tmp_path, kind, payload, upgrade
 ):
     path = tmp_path / "jobs.sqlite"
     journal = SQLiteCollectionJournal(path)
@@ -524,11 +526,16 @@ async def test_unreadable_pending_work_does_not_block_siblings_or_spend_budget(
         db.execute(
             "UPDATE work SET payload=? WHERE id=("
             "SELECT id FROM work WHERE kind=? ORDER BY sequence LIMIT 1)",
-            (b"{}", kind),
+            (payload, kind),
         )
+        if upgrade:
+            db.execute("PRAGMA user_version=0")
+    if upgrade:
+        journal = SQLiteCollectionJournal(path)
+        await journal.continue_scan(scan.scan_id, now=NOW, budget=1, partitions=roots)
     await journal.snapshot(scan.scan_id, now=NOW)
     assert await journal.claim(kind, "worker", now=NOW)
     with sqlite3.connect(path) as db:
         assert db.execute(
-            "SELECT state, attempts FROM work WHERE payload=?", (b"{}",)
+            "SELECT state, attempts FROM work WHERE payload=?", (payload,)
         ).fetchone() == ("failed", 0)

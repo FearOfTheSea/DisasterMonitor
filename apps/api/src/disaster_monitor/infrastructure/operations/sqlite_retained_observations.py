@@ -13,6 +13,7 @@ from disaster_monitor.infrastructure.operations.sqlite_collection_links import (
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
     NEWS_FEED_ITEM,
+    decode_retained,
     retained_article,
 )
 
@@ -57,9 +58,8 @@ def reuse_retained_observation(
         article = retained_article(saved[0], saved[1])
         if article is None:
             continue
-        try:
-            retained_lead = NEWS_FEED_ITEM.validate_json(saved[2])
-        except ValueError:
+        retained_lead = decode_retained(NEWS_FEED_ITEM, saved[2])
+        if retained_lead is None:
             continue
         if can_reuse_observation(lead, retained_lead, article, now=now):
             candidate = (article.source.retrieved_at, saved[0], saved[3])

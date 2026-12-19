@@ -20,6 +20,7 @@ from disaster_monitor.infrastructure.operations.sqlite_collection_links import (
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
     NEWS_FEED_ITEM,
+    decode_retained,
 )
 from disaster_monitor.infrastructure.operations.sqlite_retrieval_sources import (
     register_retrieval_source,
@@ -40,16 +41,12 @@ def initialize_retrieval_priorities(
         db.executemany(
             "UPDATE work SET priority=? WHERE id=?",
             (
-                (
-                    lead_retrieval_priority(
-                        NEWS_FEED_ITEM.validate_json(row["payload"])
-                    ),
-                    row["id"],
-                )
+                (lead_retrieval_priority(lead), row["id"])
                 for row in db.execute(
                     "SELECT id,payload FROM work WHERE kind='retrieve' "
                     "AND state IN ('pending','leased','capacity')"
                 ).fetchall()
+                if (lead := decode_retained(NEWS_FEED_ITEM, row["payload"])) is not None
             ),
         )
         db.execute(f"PRAGMA user_version={max(version, _PRIORITY_VERSION)}")
@@ -74,7 +71,8 @@ def referring_retrieval_generation(
     for (generation,) in db.execute(
         "SELECT COALESCE(json_extract(w.payload,'$.retrieval_generation'),"
         "json_extract(w.payload,'$.generation')) FROM work_links l "
-        "JOIN work w ON w.id=l.parent WHERE l.child=? AND w.kind='search'",
+        "JOIN work w ON w.id=l.parent WHERE l.child=? AND w.kind='search' "
+        "AND json_valid(CAST(w.payload AS TEXT))",
         (work.work_id,),
     ):
         if (
@@ -158,8 +156,10 @@ def link_publisher_documents(
             "SELECT payload FROM work WHERE id=?",
             (retrieval_work_key(lead.canonical_url, generation),),
         ).fetchone()
-        if saved:
-            existing = NEWS_FEED_ITEM.validate_json(saved[0])
+        if (
+            saved
+            and (existing := decode_retained(NEWS_FEED_ITEM, saved[0])) is not None
+        ):
             lead = replace(existing, referring_document_url=lead.referring_document_url)
         key = index_retrieval_lead(db, work.work_id, lead, generation, producer)
         if work.alternate_depth and saved is None:

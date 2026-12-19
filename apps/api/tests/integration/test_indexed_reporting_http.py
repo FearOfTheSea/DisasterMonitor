@@ -270,3 +270,39 @@ async def test_first_page_work_is_bounded_with_a_large_unretrieved_queue(
     # SQLite VM work bounds avoid machine-speed timing assertions. Metadata reads
     # must not multiply the pending article queue by the retained page count.
     assert steps <= 1_000_000
+
+
+@pytest.mark.parametrize("query", ["", "Éboulement"])
+async def test_corrupt_pages_and_entries_do_not_hide_or_renumber_valid_observations(
+    retained, query, caplog
+):
+    client, store, run, _, path, item = retained
+    await seed(store, run, "damaged", [item])
+    with sqlite3.connect(path) as db:
+        token, payload = db.execute(
+            "SELECT token,page FROM pages ORDER BY rowid LIMIT 1"
+        ).fetchone()
+        document = json.loads(payload)
+        for index, invalid in ((0, None), (24, "bad"), (26, {"title": item.title})):
+            document["leads"][index] = invalid
+        db.execute(
+            "UPDATE pages SET page=? WHERE token=?", (json.dumps(document), token)
+        )
+        db.execute(
+            "UPDATE pages SET page=? WHERE rowid=(SELECT MAX(rowid) FROM pages)",
+            (b"{",),
+        )
+        before = list(db.iterdump())
+    url = f"/api/v1/discovery-scans/{run.scan_id}/indexed-reporting"
+    first = (await client.get(url, params={"query": query})).json()
+    second = (
+        await client.get(url, params={"query": query, "cursor": first["next_cursor"]})
+    ).json()
+    assert len(first["items"]) == len(second["items"]) == 25
+    assert second["next_cursor"] is None
+    assert [row["observation_id"] for row in first["items"] + second["items"]] == [
+        f"{token}:{index}" for index in range(53) if index not in (0, 24, 26)
+    ]
+    assert "unreadable" in caplog.text and item.title not in caplog.text
+    with sqlite3.connect(path) as db:
+        assert list(db.iterdump()) == before

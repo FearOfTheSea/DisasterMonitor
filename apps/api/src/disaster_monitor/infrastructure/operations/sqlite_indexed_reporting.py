@@ -1,6 +1,8 @@
 """Bounded read-only pages over immutable JSON index entries and scan membership."""
 
 import asyncio
+import json
+import logging
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
@@ -14,6 +16,15 @@ from disaster_monitor.application.ports.indexed_reporting import (
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
     NEWS_FEED_ITEM,
+)
+
+_LOG = logging.getLogger(__name__)
+_SEARCH_FIELDS = (
+    "title",
+    "publisher",
+    "canonical_url",
+    "discovery_hint",
+    "search_title",
 )
 
 
@@ -62,58 +73,56 @@ class SQLiteIndexedReportingReader:
                     (scan_id,),
                 ).fetchone()[0]
                 snapshot = IndexReportingSnapshot(page_watermark, membership_watermark)
-            db.create_function(
-                "casefold",
-                1,
-                lambda value: (value or "").casefold(),
-                deterministic=True,
-            )
-            position = after or IndexReportingPosition(snapshot.page + 1, -1)
+            # Stream retained pages in row order. Keep the original array
+            # positions even when an entry cannot be decoded or does not match.
+            position = after or IndexReportingPosition(snapshot.page, -1)
             rows = db.execute(
-                "SELECT p.rowid,p.token,p.acquired,w.provider,"
-                "CAST(j.key AS INTEGER),j.value "
-                # Drive from retained pages, not the much larger unfinished work
-                # queue. CROSS JOIN keeps that order without adding a write index
-                # or migrating the journal just to inspect its existing evidence.
+                "SELECT p.rowid,p.token,p.acquired,w.provider,p.page "
                 "FROM pages p CROSS JOIN work w ON w.id=p.work "
                 "CROSS JOIN scan_work sw ON sw.work=p.work "
-                "CROSS JOIN json_each(p.page,'$.leads') j "
                 "WHERE sw.scan=? AND sw.rowid<=? AND p.rowid<=? "
-                "AND p.rowid<=? "
-                "AND (p.rowid<? OR (p.rowid=? AND CAST(j.key AS INTEGER)>?)) "
-                "AND (?='' OR instr(casefold("
-                "COALESCE(json_extract(j.value,'$.title'),'')||' '||"
-                "COALESCE(json_extract(j.value,'$.publisher'),'')||' '||"
-                "COALESCE(json_extract(j.value,'$.canonical_url'),'')||' '||"
-                "COALESCE(json_extract(j.value,'$.discovery_hint'),'')||' '||"
-                "COALESCE(json_extract(j.value,'$.search_title'),'')),?)>0) "
-                "ORDER BY p.rowid DESC,CAST(j.key AS INTEGER) ASC LIMIT ?",
-                (
-                    scan_id,
-                    snapshot.membership,
-                    snapshot.page,
-                    position.page,
-                    position.page,
-                    position.page,
-                    position.item,
-                    query,
-                    query,
-                    limit + 1,
-                ),
-            ).fetchall()
-            selected = rows[:limit]
-            return IndexedReportingPage(
-                tuple(
-                    IndexedReportingObservation(
-                        f"{row[1]}:{row[4]}",
-                        row[3],
-                        datetime.fromtimestamp(row[2], UTC),
-                        NEWS_FEED_ITEM.validate_json(row[5]),
-                    )
-                    for row in selected
-                ),
-                snapshot,
-                IndexReportingPosition(selected[-1][0], selected[-1][4])
-                if len(rows) > limit
-                else None,
+                "ORDER BY p.rowid DESC",
+                (scan_id, snapshot.membership, min(snapshot.page, position.page)),
             )
+            observations: list[IndexedReportingObservation] = []
+            last = None
+            for page, token, acquired, provider, payload in rows:
+                try:
+                    document = json.loads(payload)
+                    if not isinstance(document, dict):
+                        raise ValueError
+                    leads = document.get("leads", [])
+                    observed = datetime.fromtimestamp(acquired, UTC)
+                    if not isinstance(leads, list):
+                        raise ValueError
+                except (ValueError, TypeError, OverflowError, OSError, RecursionError):
+                    _LOG.warning("Skipped unreadable index page %s", page)
+                    continue
+                warned = False
+                for index, value in enumerate(leads):
+                    if page == position.page and index <= position.item:
+                        continue
+                    if query and isinstance(value, dict):
+                        text = " ".join(
+                            str(value.get(key) or "") for key in _SEARCH_FIELDS
+                        )
+                        if query not in text.casefold():
+                            continue
+                    try:
+                        item = NEWS_FEED_ITEM.validate_python(value)
+                    except ValueError:
+                        if not warned:
+                            _LOG.warning(
+                                "Skipped unreadable entries on index page %s", page
+                            )
+                            warned = True
+                        continue
+                    if len(observations) == limit:
+                        return IndexedReportingPage(tuple(observations), snapshot, last)
+                    observations.append(
+                        IndexedReportingObservation(
+                            f"{token}:{index}", provider, observed, item
+                        )
+                    )
+                    last = IndexReportingPosition(page, index)
+            return IndexedReportingPage(tuple(observations), snapshot, None)
