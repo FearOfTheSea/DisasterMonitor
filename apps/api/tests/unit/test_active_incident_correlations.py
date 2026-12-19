@@ -16,36 +16,14 @@ from .active_incidents_support import (
 )
 
 
-@pytest.mark.asyncio
-async def test_active_incidents_correlate_only_retained_cross_hazard_records() -> None:
-    earthquake = FakeWorldwideProvider(
-        "earthquakes",
-        ProviderBatch(
-            (
-                _event(
-                    "earthquakes",
-                    Disaster.EARTHQUAKE,
-                    "quake",
-                    NOW - timedelta(hours=2),
-                ),
-            )
-        ),
+def correlated_service(slide_id="slide"):
+    quake = _event(
+        "earthquakes", Disaster.EARTHQUAKE, "quake", NOW - timedelta(hours=2)
     )
-    landslide = FakeWorldwideProvider(
-        "landslides",
-        ProviderBatch(
-            (
-                _event(
-                    "landslides",
-                    Disaster.LANDSLIDE,
-                    "slide",
-                    NOW,
-                    longitude=133.7,
-                ),
-            )
-        ),
-    )
-    service = _active_incidents_service(
+    slide = _event("landslides", Disaster.LANDSLIDE, slide_id, NOW, longitude=133.7)
+    earthquake = FakeWorldwideProvider("earthquakes", ProviderBatch((quake,)))
+    landslide = FakeWorldwideProvider("landslides", ProviderBatch((slide,)))
+    return _active_incidents_service(
         ProviderRegistry(
             (
                 _registration("Earthquakes", earthquake, Disaster.EARTHQUAKE),
@@ -55,7 +33,10 @@ async def test_active_incidents_correlate_only_retained_cross_hazard_records() -
         clock=lambda: NOW,
     )
 
-    snapshot = await service.execute()
+
+@pytest.mark.asyncio
+async def test_active_incidents_correlate_only_retained_cross_hazard_records() -> None:
+    snapshot = await correlated_service().execute()
 
     assert len(snapshot.correlations) == 1
     assert snapshot.correlations[0].first_event_id == "quake"
@@ -64,43 +45,9 @@ async def test_active_incidents_correlate_only_retained_cross_hazard_records() -
 
 
 @pytest.mark.asyncio
-async def test_cross_page_correlation_appears_when_second_incident_is_loaded() -> None:
-    earthquake = FakeWorldwideProvider(
-        "earthquakes",
-        ProviderBatch(
-            (
-                _event(
-                    "earthquakes",
-                    Disaster.EARTHQUAKE,
-                    "quake",
-                    NOW - timedelta(hours=2),
-                ),
-            )
-        ),
-    )
-    landslide = FakeWorldwideProvider(
-        "landslides",
-        ProviderBatch(
-            (
-                _event(
-                    "landslides",
-                    Disaster.LANDSLIDE,
-                    "slide",
-                    NOW,
-                    longitude=133.7,
-                ),
-            )
-        ),
-    )
-    service = _active_incidents_service(
-        ProviderRegistry(
-            (
-                _registration("Earthquakes", earthquake, Disaster.EARTHQUAKE),
-                _registration("Landslides", landslide, Disaster.LANDSLIDE),
-            )
-        ),
-        clock=lambda: NOW,
-    )
+@pytest.mark.parametrize("slide_id", ["slide", "quake"])
+async def test_cross_page_correlation_appears_when_second_incident_is_loaded(slide_id):
+    service = correlated_service(slide_id)
     first = await service.execute(ActiveIncidentsQuery(page_size=1))
     assert first.correlations == ()
     assert first.next_cursor is not None
@@ -109,3 +56,5 @@ async def test_cross_page_correlation_appears_when_second_incident_is_loaded() -
         ActiveIncidentsQuery(page_size=1, cursor=first.next_cursor)
     )
     assert len(second.correlations) == 1
+    filtered = await service.execute(ActiveIncidentsQuery(hazard=Disaster.LANDSLIDE))
+    assert len(filtered.incidents) == 1 and not filtered.correlations

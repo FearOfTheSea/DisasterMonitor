@@ -1,9 +1,11 @@
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
 import pytest
 
-from disaster_monitor.application.media import MediaEventContext
+from disaster_monitor.application.media import MediaDiscoveryBatch, MediaEventContext
 from disaster_monitor.domain.disaster import Disaster
 from disaster_monitor.infrastructure.media.news_scraper import NewsEventMediaProvider
 
@@ -17,10 +19,48 @@ PNG = (
 )
 
 
+CONTEXT = MediaEventContext(
+    event_id="us6000tjl2",
+    physical_event_id="physical-event:fixture",
+    disaster=Disaster.EARTHQUAKE,
+    location="San Jose del Palmar, Colombia",
+    event_time=datetime(2026, 8, 10, 5, 54, tzinfo=UTC),
+    provider_ids=("us6000tjl2",),
+    country_code="COL",
+    country_terms=("Colombia",),
+    latitude=4.95,
+    longitude=-76.25,
+)
+
+
+@asynccontextmanager
+async def news_provider(handler, **options):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        yield NewsEventMediaProvider(
+            timeout_seconds=2,
+            maximum_page_bytes=100_000,
+            maximum_image_bytes=100_000,
+            client=client,
+            rss_search_enabled=True,
+            **options,
+        )
+
+
+@pytest.mark.asyncio
+async def test_empty_media_budget_cannot_return_a_nonadvancing_cursor():
+    with pytest.raises(ValueError, match="candidate limit"):
+        async with news_provider(
+            lambda _: pytest.fail("unexpected request"), candidate_limit=0
+        ):
+            pytest.fail("invalid limit accepted")
+
+
 @pytest.mark.asyncio
 async def test_news_provider_extracts_registered_source_metadata_and_image() -> None:
     rss = b"""<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:News="urn:news"><channel><item>
+<rss version="2.0" xmlns:News="urn:news"><channel>
+<item><link>https://www.bing.com/news?url=https%3A%2F%2F%5B</link></item>
+<item>
 <title>Rescuers search Colombia earthquake rubble</title>
 <link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fwww.nbcnews.com%2Ffixture</link>
 <description>Response to the Colombia earthquake.</description>
@@ -51,30 +91,11 @@ async def test_news_provider_extracts_registered_source_metadata_and_image() -> 
             )
         return httpx.Response(404)
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    provider = NewsEventMediaProvider(
-        timeout_seconds=2,
-        maximum_page_bytes=100_000,
-        maximum_image_bytes=100_000,
-        client=client,
-        rss_search_enabled=True,
-    )
-    context = MediaEventContext(
-        event_id="us6000tjl2",
-        physical_event_id="physical-event:fixture",
-        disaster=Disaster.EARTHQUAKE,
-        location="San José del Palmar, Colombia",
-        event_time=datetime(2026, 8, 10, 5, 54, tzinfo=UTC),
-        provider_ids=("us6000tjl2",),
-        country_code="COL",
-        country_terms=("Colombia",),
-        latitude=4.95,
-        longitude=-76.25,
-    )
-
-    candidates = await provider.discover(context, now=NOW)
-    retrieved = await provider.retrieve(candidates[0])
-    await client.aclose()
+    async with news_provider(handler) as provider:
+        candidates = await provider.discover(
+            replace(CONTEXT, location="San José del Palmar, Colombia"), now=NOW
+        )
+        retrieved = await provider.retrieve(candidates[0])
 
     assert len(candidates) == 1
     assert candidates[0].source_id == "event-media-nbc-news"
@@ -111,36 +132,16 @@ async def test_news_provider_refuses_an_image_outside_registered_hosts() -> None
             )
         raise AssertionError("The provider requested an unregistered media host.")
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    provider = NewsEventMediaProvider(
-        timeout_seconds=2,
-        maximum_page_bytes=100_000,
-        maximum_image_bytes=100_000,
-        client=client,
-        rss_search_enabled=True,
-    )
-    context = MediaEventContext(
-        event_id="us6000tjl2",
-        physical_event_id="physical-event:fixture",
-        disaster=Disaster.EARTHQUAKE,
-        location="San Jose del Palmar, Colombia",
-        event_time=datetime(2026, 8, 10, 5, 54, tzinfo=UTC),
-        provider_ids=("us6000tjl2",),
-        country_code="COL",
-        country_terms=("Colombia",),
-        latitude=4.95,
-        longitude=-76.25,
-    )
-
-    candidates = await provider.discover(context, now=NOW)
-    await client.aclose()
+    async with news_provider(handler) as provider:
+        candidates = await provider.discover(CONTEXT, now=NOW)
 
     assert candidates == ()
     assert "unregistered.example" not in requested_hosts
 
 
 @pytest.mark.asyncio
-async def test_news_provider_backfills_pages_that_cannot_yield_candidates() -> None:
+@pytest.mark.parametrize("partial", [False, True])
+async def test_news_provider_backfills_pages_that_cannot_yield_candidates(partial):
     def feed_item(index: int) -> str:
         return f"""<item>
 <title>Colombia earthquake response {index}</title>
@@ -166,46 +167,38 @@ async def test_news_provider_backfills_pages_that_cannot_yield_candidates() -> N
 </head></html>""".encode()
 
     requested_pages: list[str] = []
+    searches = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal searches
         if request.url.host == "www.bing.com":
+            searches += 1
+            if partial and searches == 1:
+                return httpx.Response(200, text="<html>Unavailable</html>")
             return httpx.Response(
                 200, content=rss, headers={"content-type": "text/xml"}
             )
         if request.url.host == "www.nbcnews.com":
             requested_pages.append(request.url.path)
             index = int(request.url.path.rsplit("-", 1)[-1])
+            if partial and index == 4:
+                return httpx.Response(404)
             article = unusable_article if index >= 3 else usable_article(index)
             return httpx.Response(
                 200, content=article, headers={"content-type": "text/html"}
             )
         return httpx.Response(404)
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    provider = NewsEventMediaProvider(
-        timeout_seconds=2,
-        maximum_page_bytes=100_000,
-        maximum_image_bytes=100_000,
-        candidate_limit=3,
-        client=client,
-        rss_search_enabled=True,
-    )
-    context = MediaEventContext(
-        event_id="us6000tjl2",
-        physical_event_id="physical-event:fixture",
-        disaster=Disaster.EARTHQUAKE,
-        location="San Jose del Palmar, Colombia",
-        event_time=datetime(2026, 8, 10, 5, 54, tzinfo=UTC),
-        provider_ids=("us6000tjl2",),
-        country_code="COL",
-        country_terms=("Colombia",),
-        latitude=4.95,
-        longitude=-76.25,
-    )
+    async with news_provider(handler, candidate_limit=3) as provider:
+        candidates = await provider.discover(CONTEXT, now=NOW)
 
-    candidates = await provider.discover(context, now=NOW)
-    await client.aclose()
-
+    if partial:
+        assert isinstance(candidates, MediaDiscoveryBatch)
+        assert candidates.warnings
+        (missing,) = candidates.unavailable_sources
+        assert missing.source_page_url.endswith("/fixture-4")
+        assert "404" in missing.detail
+        candidates = candidates.candidates
     assert [candidate.image_url for candidate in candidates] == [
         "https://media-cldnry.s-nbcnews.com/quake-2.jpg",
         "https://media-cldnry.s-nbcnews.com/quake-1.jpg",
@@ -249,29 +242,8 @@ async def test_news_provider_retries_transient_discovery_failures_once() -> None
             )
         return httpx.Response(404)
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    provider = NewsEventMediaProvider(
-        timeout_seconds=2,
-        maximum_page_bytes=100_000,
-        maximum_image_bytes=100_000,
-        client=client,
-        rss_search_enabled=True,
-    )
-    context = MediaEventContext(
-        event_id="us6000tjl2",
-        physical_event_id="physical-event:fixture",
-        disaster=Disaster.EARTHQUAKE,
-        location="San Jose del Palmar, Colombia",
-        event_time=datetime(2026, 8, 10, 5, 54, tzinfo=UTC),
-        provider_ids=("us6000tjl2",),
-        country_code="COL",
-        country_terms=("Colombia",),
-        latitude=4.95,
-        longitude=-76.25,
-    )
-
-    candidates = await provider.discover(context, now=NOW)
-    await client.aclose()
+    async with news_provider(handler) as provider:
+        candidates = await provider.discover(CONTEXT, now=NOW)
 
     assert len(candidates) == 1
     assert all(attempts == 2 for attempts in search_attempts.values())

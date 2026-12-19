@@ -160,16 +160,21 @@ class ResumableDiscovery:
     async def _pump(self) -> None:
         finishing_ids: tuple[str, ...] = ()
         try:
-            await self._collect_with_projection()
-            async with self._lifecycle_lock:
-                ids = await self._journal.active_scans()
-                finishing_ids = ids
-                await self._journal.finish_pass(now=self._clock())
-                for scan_id in ids:
-                    await self._project(scan_id)
-                # Requests accepted before this lock have been handled. A later
-                # request must start another pump after this one's cleanup.
+            deadline = monotonic() + self._pass_seconds
+            while True:
                 self._restart_requested = False
+                await self._collect_with_projection(deadline)
+                async with self._lifecycle_lock:
+                    # An attachment can land after the final queue check. Drain it
+                    # under the same time and page budgets before closing the pass.
+                    if self._restart_requested and monotonic() < deadline:
+                        continue
+                    self._restart_requested = False
+                    finishing_ids = await self._journal.active_scans()
+                    await self._journal.finish_pass(now=self._clock())
+                    for scan_id in finishing_ids:
+                        await self._project(scan_id)
+                    return
         except DiscoveryCapacityError:
             async with self._lifecycle_lock:
                 self._restart_requested = False
@@ -195,8 +200,8 @@ class ResumableDiscovery:
                 logger.exception("Failed to persist paused discovery state")
             raise
 
-    async def _collect_with_projection(self) -> None:
-        collecting = asyncio.create_task(self._collect_pass())
+    async def _collect_with_projection(self, deadline: float) -> None:
+        collecting = asyncio.create_task(self._collect_pass(deadline))
         projector = asyncio.create_task(self._project_periodically())
         try:
             done, _ = await asyncio.wait(
@@ -210,8 +215,7 @@ class ResumableDiscovery:
             projector.cancel()
             await asyncio.gather(collecting, projector, return_exceptions=True)
 
-    async def _collect_pass(self) -> None:
-        deadline = monotonic() + self._pass_seconds
+    async def _collect_pass(self, deadline: float) -> None:
         # A restart can remove a provider. Preserve its queue for continuation
         # without waiting for work that no worker in this pass can claim.
         available = frozenset(self._by_provider)

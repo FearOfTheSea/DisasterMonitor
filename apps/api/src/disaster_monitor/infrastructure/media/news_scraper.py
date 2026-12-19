@@ -95,6 +95,8 @@ class NewsEventMediaProvider:
         self._timeout_seconds = timeout_seconds
         self._maximum_page_bytes = maximum_page_bytes
         self._maximum_image_bytes = maximum_image_bytes
+        if type(candidate_limit) is not int or candidate_limit < 1:
+            raise ValueError("Media candidate limit must be a positive integer.")
         self._candidate_limit = candidate_limit
         self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
         self._owns_client = client is None
@@ -167,18 +169,40 @@ class NewsEventMediaProvider:
             ),
         )[: self._candidate_limit * 3]
         candidates: list[DisasterMediaCandidate] = []
+        unavailable: list[MediaUnavailableSource] = []
+        limit = min(self._candidate_limit, maximum_candidates)
         for start in range(0, len(ranked), self._candidate_limit):
-            if len(candidates) >= self._candidate_limit:
+            if len(candidates) >= limit:
                 break
             page_batch = ranked[start : start + self._candidate_limit]
             scraped = await asyncio.gather(
                 *(self._scrape_item(item) for item in page_batch),
                 return_exceptions=True,
             )
-            candidates.extend(
-                item for item in scraped if isinstance(item, DisasterMediaCandidate)
+            for page, outcome in zip(page_batch, scraped, strict=True):
+                if isinstance(outcome, DisasterMediaCandidate):
+                    candidates.append(outcome)
+                elif isinstance(outcome, Exception):
+                    unavailable.append(
+                        MediaUnavailableSource(
+                            page.source_page_url,
+                            page.publisher,
+                            _media_access_notice(outcome),
+                        )
+                    )
+        found = tuple(candidates[:limit])
+        failed = len(searches) - successful_searches
+        if failed or unavailable:
+            return MediaDiscoveryBatch(
+                found,
+                warnings=(
+                    f"{failed} of {len(searches)} photo searches were unavailable.",
+                )
+                if failed
+                else (),
+                unavailable_sources=tuple(unavailable),
             )
-        return tuple(candidates[: min(self._candidate_limit, maximum_candidates)])
+        return found
 
     async def _collected(
         self, context: MediaEventContext, cursor: str | None, maximum_candidates: int
@@ -370,6 +394,10 @@ class NewsEventMediaProvider:
 
     def _parse_feed(self, body: bytes) -> tuple[_NewsItem, ...]:
         root = ElementTree.fromstring(body)
+        if _local_name(root.tag) != "rss" or not any(
+            _local_name(child.tag) == "channel" for child in root
+        ):
+            raise ValueError("Expected an RSS channel for photograph discovery.")
         items: list[_NewsItem] = []
         for element in root.iter():
             if _local_name(element.tag) != "item":
@@ -388,7 +416,7 @@ class NewsEventMediaProvider:
                 continue
             try:
                 published_at = parsedate_to_datetime(values.get("pubDate", ""))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if published_at.tzinfo is None:
                 published_at = published_at.replace(tzinfo=UTC)
@@ -663,14 +691,12 @@ def _search_queries(
 def _underlying_page_url(value: str) -> str | None:
     try:
         target = parse_qs(urlsplit(value).query).get("url", [None])[0]
+        if not target:
+            return None
+        parsed = urlsplit(target)
     except ValueError:
         return None
-    if not target:
-        return None
-    parsed = urlsplit(target)
-    if parsed.scheme != "https" or not parsed.hostname:
-        return None
-    return target
+    return target if parsed.scheme == "https" and parsed.hostname else None
 
 
 def _media_cursor(scope: str, article: int, photo: int, revision: str | None) -> str:

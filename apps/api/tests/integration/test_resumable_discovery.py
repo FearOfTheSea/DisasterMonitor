@@ -845,3 +845,40 @@ async def test_restart_without_previous_search_provider_preserves_work_without_p
         assert len(provider.calls) == len(roots)
     finally:
         await restored.aclose()
+
+
+@pytest.mark.parametrize("budget", [2, 3])
+async def test_scan_attached_during_final_queue_check_gets_collected(tmp_path, budget):
+    checked, release = asyncio.Event(), asyncio.Event()
+
+    class Journal(SQLiteCollectionJournal):
+        async def next_retry(self, **kwargs):
+            retry = await super().next_retry(**kwargs)
+            if (
+                retry is None
+                and "available_search_providers" in kwargs
+                and not checked.is_set()
+            ):
+                checked.set()
+                await release.wait()
+            return retry
+
+    provider = Provider()
+    journal = Journal(tmp_path / "jobs.sqlite")
+    service = ResumableDiscovery(
+        (provider,), Reader(), journal, clock=lambda: NOW, page_budget=budget
+    )
+    try:
+        first = await service.start(1)
+        await asyncio.wait_for(checked.wait(), 3)
+        later = await service.start(14)
+        release.set()
+        await service.wait(later.scan_id)
+        assert (await service.get(first.scan_id)).status == "completed"
+        saved = await service.get(later.scan_id)
+        assert saved.status == ("completed" if budget == 3 else "incomplete")
+        assert saved.collection.searches_pending == 3 - budget
+        assert len(provider.calls) == budget
+    finally:
+        release.set()
+        await service.aclose()

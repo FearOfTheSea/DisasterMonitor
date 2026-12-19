@@ -160,8 +160,25 @@ def page_snapshot(
             if has_more
             else None
         )
-    previously_visible_ids = {item.event_id for item in filtered[:offset]}
-    visible_ids = previously_visible_ids | {item.event_id for item in page}
+    # Different providers can use the same local event ID across hazards.
+    visible = (
+        {
+            (item.disaster, item.event_id, item.physical_event_id): index
+            for index, item in enumerate(filtered[: offset + len(page)])
+        }
+        if snapshot.correlations
+        else {}
+    )
+    correlations = []
+    for link in snapshot.correlations:
+        first = visible.get(
+            (link.first_disaster, link.first_event_id, link.first_physical_event_id)
+        )
+        second = visible.get(
+            (link.second_disaster, link.second_event_id, link.second_physical_event_id)
+        )
+        if first is not None and second is not None and max(first, second) >= offset:
+            correlations.append(link)
     observations = tuple(
         observation
         for observation in snapshot.observations
@@ -179,13 +196,7 @@ def page_snapshot(
         incidents=page,
         warnings=warnings,
         observations=observations,
-        correlations=tuple(
-            correlation
-            for correlation in snapshot.correlations
-            if (endpoints := {correlation.first_event_id, correlation.second_event_id})
-            <= visible_ids
-            and not endpoints <= previously_visible_ids
-        ),
+        correlations=tuple(correlations),
         next_cursor=next_cursor,
         has_more=has_more,
         total_incident_count=len(filtered),
