@@ -33,11 +33,7 @@ class SQLiteCollectionViews:
         self._retained_refusals = retained_refusals
 
     def _decode(self, row: sqlite3.Row) -> DiscoveryRun:
-        if not isinstance(row["run"], (bytes, str)):
-            raise ValueError("Retained discovery projection is unreadable.")
-        run = self._payloads.decode(row["run"])
-        if run.scan_id != row["id"]:
-            raise ValueError("Retained discovery projection has the wrong scan ID.")
+        run = self._payloads.decode_scan(row["id"], row["run"])
         return _capacity_view(run, row["stopped"])
 
     def read(self, db: sqlite3.Connection, scan_id: str) -> DiscoveryRun | None:

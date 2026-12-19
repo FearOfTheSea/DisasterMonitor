@@ -101,6 +101,7 @@ async def test_restart_projects_closed_shared_pass_without_new_acquisition(
             assert result.interval == run.interval
             assert result.collection.can_continue
             assert result.collection.articles_pending == 1
+            assert result.truncated
             assert result.collection.provider_requests == (("controlled", 1),)
             assert any(
                 c.fact.category == "fatalities"
@@ -148,3 +149,33 @@ async def test_legacy_terminal_or_capacity_stopped_scan_is_not_resurrected(
             1,
             0,
         )
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_damaged_projection_does_not_strand_healthy_scan_on_restart(
+    tmp_path, legacy, caplog
+):
+    path = tmp_path / "journal.sqlite"
+    store = SQLiteCollectionJournal(path)
+    interval = ReportingInterval.at_start(1, NOW)
+    for scan in ("broken", "healthy"):
+        await store.attach(DiscoveryRun(scan, interval), (), now=NOW, budget=1)
+    await store.finish_pass(now=NOW)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE scans SET run=? WHERE id='broken'", (b"{}",))
+        if legacy:
+            db.execute("ALTER TABLE scans DROP COLUMN projection_pending")
+    restarted = SQLiteCollectionJournal(path)
+    service = ResumableDiscovery(
+        (NoNetwork(),), NoNetwork(), restarted, clock=lambda: NOW
+    )
+    try:
+        await service.recover()
+        await service.wait("healthy")
+        assert (await service.get("healthy")).status == "incomplete"
+        assert "healthy" not in await restarted.active_scans()
+        with pytest.raises(ValueError):
+            await service.get("broken")
+        assert "broken" in caplog.text
+    finally:
+        await service.aclose()

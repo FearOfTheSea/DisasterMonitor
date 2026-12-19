@@ -1,7 +1,9 @@
 """Create and upgrade the SQLite collection journal on open."""
 
+import logging
 import sqlite3
 
+from disaster_monitor.application.ports.discovery import UnreadableDiscoveryRun
 from disaster_monitor.infrastructure.operations.collection_run_payloads import (
     DiscoveryRunPayloads,
 )
@@ -166,7 +168,14 @@ def _restore_unfinished_projections(
                 "SELECT id,run FROM scans WHERE id NOT IN "
                 "(SELECT scan FROM scan_capacity)"
             ).fetchall():
-                if payloads.decode(row["run"]).status == "running":
+                try:
+                    run = payloads.decode_scan(row["id"], row["run"])
+                except UnreadableDiscoveryRun:
+                    logging.getLogger(__name__).warning(
+                        "Cannot migrate unreadable discovery scan %s", row["id"]
+                    )
+                    continue
+                if run.status == "running":
                     db.execute(
                         "UPDATE scans SET projection_pending=1 WHERE id=?",
                         (row["id"],),

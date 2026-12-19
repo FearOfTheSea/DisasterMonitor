@@ -497,6 +497,8 @@ async def test_one_bad_projection_does_not_hide_other_scans_or_return_wrong_run(
     assert await journal.recent() == (first,)
     with pytest.raises(ValueError):
         await journal.read(second.scan_id)
+    with pytest.raises(ValueError):
+        await journal.continue_scan(second.scan_id, now=NOW, budget=1)
 
 
 @pytest.mark.parametrize("kind", ["search", "retrieve"])

@@ -26,6 +26,10 @@ class DiscoveryStore(Protocol):
     async def recent(self) -> tuple[DiscoveryRun, ...]: ...
 
 
+class UnreadableDiscoveryRun(ValueError):
+    """A stored projection cannot be safely associated with its scan."""
+
+
 class DiscoveryCapacityError(ValueError):
     """Retained discovery storage cannot admit more work without losing evidence."""
 

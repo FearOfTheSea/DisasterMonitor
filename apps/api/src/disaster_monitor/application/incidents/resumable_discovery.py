@@ -24,7 +24,10 @@ from disaster_monitor.application.ports.collection import (
     CollectionJournal,
     CollectionProvider,
 )
-from disaster_monitor.application.ports.discovery import DiscoveryCapacityError
+from disaster_monitor.application.ports.discovery import (
+    DiscoveryCapacityError,
+    UnreadableDiscoveryRun,
+)
 from disaster_monitor.domain.collection import (
     ClaimedCollectionWork,
     CollectionProviderError,
@@ -393,7 +396,12 @@ class ResumableDiscovery:
 
     async def _project(self, scan_id: str, *, interrupted: bool = False) -> None:
         async with self._projection_lock:
-            snapshot = await self._journal.snapshot(scan_id, now=self._clock())
+            try:
+                snapshot = await self._journal.snapshot(scan_id, now=self._clock())
+            except UnreadableDiscoveryRun:
+                # Preserve the damaged projection for repair and finish siblings.
+                logger.warning("Cannot project unreadable discovery scan %s", scan_id)
+                return
             run = snapshot.run
             progress = snapshot.progress
             reports = await assess_article_versions(
@@ -435,7 +443,9 @@ class ResumableDiscovery:
                 failed_operations=progress.searches_refused
                 + progress.articles_unavailable,
                 truncated=bool(
-                    progress.searches_pending or progress.searches_saturated
+                    progress.searches_pending
+                    or progress.articles_pending
+                    or progress.searches_saturated
                 ),
             )
             # Once persistence has begun, cancellation cannot roll back a journal

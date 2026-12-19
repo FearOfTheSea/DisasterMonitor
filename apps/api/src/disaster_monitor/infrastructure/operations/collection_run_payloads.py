@@ -5,7 +5,10 @@ from dataclasses import dataclass
 
 from pydantic import TypeAdapter
 
-from disaster_monitor.application.ports.discovery import DiscoveryCapacityError
+from disaster_monitor.application.ports.discovery import (
+    DiscoveryCapacityError,
+    UnreadableDiscoveryRun,
+)
 from disaster_monitor.domain.discovery import DiscoveryRun
 
 _RUN = TypeAdapter(DiscoveryRun)
@@ -30,8 +33,19 @@ class DiscoveryRunPayloads:
         compressed = _HEADER + zlib.compress(raw, level=1)
         return compressed if len(compressed) < len(raw) else raw
 
+    def decode_scan(self, scan_id: str, payload: str | bytes) -> DiscoveryRun:
+        try:
+            run = self.decode(payload)
+        except ValueError as error:
+            raise UnreadableDiscoveryRun("Unreadable discovery projection.") from error
+        if run.scan_id != scan_id:
+            raise UnreadableDiscoveryRun("Discovery projection has the wrong scan ID.")
+        return run
+
     def decode(self, payload: str | bytes) -> DiscoveryRun:
         raw = payload.encode("utf-8") if isinstance(payload, str) else payload
+        if not isinstance(raw, bytes):
+            raise ValueError("Invalid discovery projection encoding.")
         if raw.startswith(_HEADER):
             inflater = zlib.decompressobj()
             try:

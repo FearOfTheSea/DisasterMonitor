@@ -247,7 +247,7 @@ class SQLiteCollectionJournal:
                 raise LookupError(
                     "Historical scan has no resumable page journal. Start a new scan."
                 )
-            run = self._run_payloads.decode(row[0])
+            run = self._run_payloads.decode_scan(scan_id, row[0])
             if run.reprocessed_from:
                 raise ValueError(
                     "Continue the original collection, not a reprocessed result."
