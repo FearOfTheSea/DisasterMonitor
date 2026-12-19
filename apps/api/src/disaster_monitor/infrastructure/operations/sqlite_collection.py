@@ -47,6 +47,7 @@ from disaster_monitor.infrastructure.operations.sqlite_collection_claims import 
 from disaster_monitor.infrastructure.operations.sqlite_collection_leads import (
     index_retrieval_lead,
     link_publisher_documents,
+    resume_document_links,
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_links import (
     attach_collection_descendants,
@@ -274,6 +275,8 @@ class SQLiteCollectionJournal:
                 self._add_work(db, partition)
                 self._attach_descendants(db, scan_id, partition.key)
 
+            resume_document_links(db, scan_id, self._lead_budget)
+
     async def claim(
         self, kind: WorkKind, worker: str, *, now: datetime, provider: str | None = None
     ) -> ClaimedCollectionWork | None:
@@ -483,7 +486,15 @@ class SQLiteCollectionJournal:
                 )
                 return False
             self._store_captures(db, work.work_id, captures)
-            link_issue = link_publisher_documents(db, work, article, self._lead_budget)
+            assert work.lead is not None
+            link_issue = link_publisher_documents(
+                db,
+                work.work_id,
+                work.lead,
+                work.alternate_depth,
+                article,
+                self._lead_budget,
+            )
             for partition in alternates:
                 self._add_work(db, partition)
                 self._link_child(db, work.work_id, partition.key)

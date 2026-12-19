@@ -8,6 +8,10 @@ from disaster_monitor.domain.collection import CollectionPage, CollectionPartiti
 from disaster_monitor.domain.discovery import DiscoveryArticle
 from disaster_monitor.domain.news import NewsFeedItem
 
+# Existing journals record this notice on a successful parent retrieval
+# whose child links could not be admitted. Keep the stored wording stable.
+DOCUMENT_LINK_LIMIT = "Publisher report links exceed available collection capacity."
+
 COLLECTION_PAGE = TypeAdapter(CollectionPage)
 DISCOVERY_ARTICLE = TypeAdapter(DiscoveryArticle)
 NEWS_FEED_ITEM = TypeAdapter(NewsFeedItem)

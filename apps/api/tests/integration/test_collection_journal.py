@@ -539,3 +539,46 @@ async def test_unreadable_pending_work_does_not_block_siblings_or_spend_budget(
         assert db.execute(
             "SELECT state, attempts FROM work WHERE payload=?", (payload,)
         ).fetchone() == ("failed", 0)
+
+
+async def test_full_lead_budget_defers_attached_report_without_refetching_parent(
+    tmp_path,
+):
+    path = tmp_path / "journal.sqlite"
+    store = SQLiteCollectionJournal(path, maximum_leads=1)
+    scan = run()
+    await store.attach(scan, (partition(),), now=NOW, budget=5)
+    search = await store.claim("search", "index", now=NOW)
+    await store.commit_page(search, CollectionPage(leads=(lead(),)), now=NOW)
+    parent = await store.claim("retrieve", "publisher", now=NOW)
+    pdf = replace(
+        lead(),
+        canonical_url="https://publisher.example/full.pdf",
+        referring_document_url=lead().canonical_url,
+    )
+    article = replace(capture(), document_leads=(pdf,))
+    assert await store.commit_article(parent, article, now=NOW)
+    await store.finish_pass(now=NOW)
+    for _ in range(2):
+        paused = await store.snapshot(scan.scan_id, now=NOW)
+        assert paused.articles == (article,)
+        assert paused.progress.state == "partial" and paused.progress.can_continue
+        assert paused.progress.articles_pending == 1
+        assert any("capacity" in message for message in paused.progress.notices)
+        await store.continue_scan(scan.scan_id, now=NOW, budget=5)
+        assert await store.claim("retrieve", "no-room", now=NOW) is None
+        await store.finish_pass(now=NOW)
+
+    reopened = SQLiteCollectionJournal(path, maximum_leads=2)
+    await reopened.continue_scan(scan.scan_id, now=NOW, budget=5)
+    child = await reopened.claim("retrieve", "reader", now=NOW)
+    assert child and child.lead == pdf
+    report = replace(
+        capture(), source=replace(capture().source, canonical_url=pdf.canonical_url)
+    )
+    assert await reopened.commit_article(child, report, now=NOW)
+    await reopened.finish_pass(now=NOW)
+    saved = await reopened.snapshot(scan.scan_id, now=NOW)
+    assert saved.progress.state == "finished" and not saved.progress.notices
+    assert set(saved.articles) == {article, report}
+    assert sum(count for _, count in saved.progress.provider_requests) == 3

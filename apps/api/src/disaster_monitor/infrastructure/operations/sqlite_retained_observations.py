@@ -52,7 +52,9 @@ def reuse_retained_observation(
         "CROSS JOIN work w ON w.id=we.work "
         "WHERE json_valid(CAST(e.article AS TEXT)) AND "
         "json_extract(e.article,'$.source.canonical_url')=? "
-        "AND w.kind='retrieve' AND w.state='done' AND w.outcome='article_retrieved'",
+        # An incomplete parent has no child links to share yet.
+        "AND w.kind='retrieve' AND w.state='done' AND w.detail IS NULL "
+        "AND w.outcome='article_retrieved'",
         (lead.canonical_url,),
     ):
         article = retained_article(saved[0], saved[1])

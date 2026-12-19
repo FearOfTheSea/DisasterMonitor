@@ -17,6 +17,7 @@ from disaster_monitor.infrastructure.operations.collection_run_payloads import (
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
     COLLECTION_PAGE,
+    DOCUMENT_LINK_LIMIT,
     NEWS_FEED_ITEM,
     decode_retained,
     retained_article,
@@ -150,7 +151,10 @@ class SQLiteCollectionViews:
         searches = [w for w in work if w["kind"] == "search"]
 
         def pending(w: sqlite3.Row) -> bool:
-            return w["state"] in ("pending", "leased", "capacity")
+            return w["state"] in ("pending", "leased", "capacity") or (
+                w["outcome"] == "article_retrieved"
+                and w["detail"] == DOCUMENT_LINK_LIMIT
+            )
 
         remaining = sum(pending(w) for w in work)
         schedule = CollectionRequestSchedule(db, self._retained_refusals)

@@ -6,7 +6,6 @@ from hashlib import sha256
 
 from disaster_monitor.application.ports.collection import ARTICLE_RETRIEVAL_PROVIDER
 from disaster_monitor.domain.collection import (
-    ClaimedCollectionWork,
     lead_retrieval_priority,
 )
 from disaster_monitor.domain.discovery import DiscoveryArticle
@@ -19,8 +18,10 @@ from disaster_monitor.infrastructure.operations.sqlite_collection_links import (
     link_collection_work,
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
+    DOCUMENT_LINK_LIMIT,
     NEWS_FEED_ITEM,
     decode_retained,
+    retained_article,
 )
 from disaster_monitor.infrastructure.operations.sqlite_retrieval_sources import (
     register_retrieval_source,
@@ -65,24 +66,23 @@ def retrieval_work_key(url: str, generation: str) -> str:
 
 
 def referring_retrieval_generation(
-    db: sqlite3.Connection, work: ClaimedCollectionWork
+    db: sqlite3.Connection, work_id: str, parent: NewsFeedItem
 ) -> str:
-    assert work.lead is not None
     for (generation,) in db.execute(
         "SELECT COALESCE(json_extract(w.payload,'$.retrieval_generation'),"
         "json_extract(w.payload,'$.generation')) FROM work_links l "
         "JOIN work w ON w.id=l.parent WHERE l.child=? AND w.kind='search' "
         "AND json_valid(CAST(w.payload AS TEXT))",
-        (work.work_id,),
+        (work_id,),
     ):
         if (
             isinstance(generation, str)
-            and retrieval_work_key(work.lead.canonical_url, generation) == work.work_id
+            and retrieval_work_key(parent.canonical_url, generation) == work_id
         ):
             return generation
     # A legacy or restamped root may no longer expose this lease's generation.
     # Keep its descendants stable for subsequent viewers of this same capture.
-    return f"publisher-reference:{work.work_id}"
+    return f"publisher-reference:{work_id}"
 
 
 def enqueue_retrieval_lead(
@@ -130,17 +130,19 @@ def index_retrieval_lead(
 
 def link_publisher_documents(
     db: sqlite3.Connection,
-    work: ClaimedCollectionWork,
+    work_id: str,
+    parent: NewsFeedItem,
+    alternate_depth: int,
     article: DiscoveryArticle,
     lead_budget: CollectionLeadBudget,
 ) -> str | None:
-    if work.lead is None or work.lead.referring_document_url is not None:
+    if parent.referring_document_url is not None:
         return None
     links = tuple(
         lead
         for lead in article.document_leads[:2]
         if lead.referring_document_url is not None
-        and lead.canonical_url != work.lead.canonical_url
+        and lead.canonical_url != parent.canonical_url
     )
     if not links:
         return None
@@ -149,8 +151,8 @@ def link_publisher_documents(
         db, producer, {lead.canonical_url for lead in links}
     )
     if refusal:
-        return "Publisher report links exceed available collection capacity."
-    generation = referring_retrieval_generation(db, work)
+        return DOCUMENT_LINK_LIMIT
+    generation = referring_retrieval_generation(db, work_id, parent)
     for lead in links:
         saved = db.execute(
             "SELECT payload FROM work WHERE id=?",
@@ -161,7 +163,29 @@ def link_publisher_documents(
             and (existing := decode_retained(NEWS_FEED_ITEM, saved[0])) is not None
         ):
             lead = replace(existing, referring_document_url=lead.referring_document_url)
-        key = index_retrieval_lead(db, work.work_id, lead, generation, producer)
-        if work.alternate_depth and saved is None:
+        key = index_retrieval_lead(db, work_id, lead, generation, producer)
+        if alternate_depth and saved is None:
             db.execute("UPDATE work SET alternate_depth=1 WHERE id=?", (key,))
     return None
+
+
+def resume_document_links(
+    db: sqlite3.Connection, scan_id: str, lead_budget: CollectionLeadBudget
+) -> None:
+    """Retry local admission without spending a second publisher request."""
+    for row in db.execute(
+        "SELECT w.id,w.payload,w.alternate_depth,e.id,e.article "
+        "FROM scan_work sw JOIN work w ON w.id=sw.work "
+        "JOIN work_evidence we ON we.work=w.id JOIN evidence e ON e.id=we.evidence "
+        "WHERE sw.scan=? AND w.outcome='article_retrieved' AND w.detail=?",
+        (scan_id, DOCUMENT_LINK_LIMIT),
+    ):
+        parent = decode_retained(NEWS_FEED_ITEM, row[1])
+        article = retained_article(row[3], row[4])
+        if parent is None or article is None:
+            continue
+        if (
+            link_publisher_documents(db, row[0], parent, row[2], article, lead_budget)
+            is None
+        ):
+            db.execute("UPDATE work SET detail=NULL WHERE id=?", (row[0],))
