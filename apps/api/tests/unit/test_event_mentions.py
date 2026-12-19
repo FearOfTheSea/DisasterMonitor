@@ -234,6 +234,9 @@ def test_calendar_month_is_not_an_affected_place(month):
         "sequence:storm-family",
         "earthquake-sequence:regional",
         "parent:broad",
+        "#event",
+        "_:event",
+        "  ",
     ],
 )
 def test_shared_context_identifier_does_not_establish_a_physical_occurrence(identifier):
@@ -246,5 +249,14 @@ def test_shared_context_identifier_does_not_establish_a_physical_occurrence(iden
         one, source=replace(one.source, canonical_url="https://news.example/two")
     )
     grouped = events(one, two)
+    assert len(grouped) == 2
+    assert all(event.identity_status == "candidate" for event in grouped)
+
+
+def test_article_level_identifier_cannot_identify_two_occurrences():
+    multi = replace(
+        report("Floods hit Riverton. Floods hit Lakeview."), event_key="one"
+    )
+    grouped = events(multi)
     assert len(grouped) == 2
     assert all(event.identity_status == "candidate" for event in grouped)

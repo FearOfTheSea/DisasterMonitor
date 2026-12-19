@@ -10,7 +10,11 @@ class EventIdentifierRole(StrEnum):
 
 def event_identifier_role(identifier: str) -> EventIdentifierRole:
     """GLIDE and sequence references can cover several physical occurrences."""
-    namespace = identifier.strip().casefold().split(":", 1)[0]
+    # Fragments and JSON-LD blank nodes are local to a publisher document.
+    value = identifier.strip().casefold()
+    if not value or value.startswith(("#", "_:")):
+        return EventIdentifierRole.CONTEXT
+    namespace = value.split(":", 1)[0]
     if namespace in {"glide", "sequence", "earthquake-sequence", "parent"}:
         return EventIdentifierRole.CONTEXT
     return EventIdentifierRole.PHYSICAL_EVENT

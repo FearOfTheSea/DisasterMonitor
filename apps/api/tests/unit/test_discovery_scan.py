@@ -17,6 +17,7 @@ from disaster_monitor.domain.discovery import (
     ReportingInterval,
     assess_article,
     group_reports,
+    supplement_events,
 )
 from disaster_monitor.domain.events import point_event_geometry
 from disaster_monitor.domain.evidence_types import SourceReference
@@ -606,3 +607,43 @@ def test_reordered_split_preserves_unique_discovery_references():
         )
         assert [report.article for report in archived.reports] == [first]
         assert group_reports(original, split)[0].event_id == merged[0].event_id
+
+
+@pytest.mark.parametrize(
+    "key, catalog_key, timed, match",
+    [
+        ("#event", "#event", False, False),
+        ("sequence:one", "sequence:one", False, False),
+        ("one", "two", True, False),
+        ("one", "one", False, True),
+        (None, None, True, True),
+    ],
+)
+def test_catalog_geography_requires_a_physical_match(key, catalog_key, timed, match):
+    report = article(
+        event_key=key, location="Riverton", event_time=NOW if timed else None
+    )
+    catalog = replace(
+        report,
+        event_key=catalog_key,
+        source=replace(report.source, canonical_url="https://catalog.example/one"),
+    )
+    events = group_reports(
+        (assess_article(report, ReportingInterval.at_start(1, NOW)),)
+    )
+    (result,) = supplement_events(events, (catalog,))
+    assert result.supplemental_sources == ((catalog.source,) if match else ())
+
+
+def test_one_catalog_record_cannot_locate_two_incompatible_events():
+    interval = ReportingInterval.at_start(1, NOW)
+    first = article(event_key="one", location="Riverton", event_time=NOW)
+    second = replace(
+        first,
+        event_key="two",
+        source=replace(first.source, canonical_url="https://other.example/b"),
+    )
+    events = group_reports(tuple(assess_article(a, interval) for a in (first, second)))
+    assert len(events) == 2
+    catalog = replace(first, event_key=None)
+    assert supplement_events(events, (catalog,)) == events

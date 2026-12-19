@@ -7,6 +7,10 @@ from typing import Literal
 
 from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.discovery_claim_scope import scoped_disaster_text
+from disaster_monitor.domain.event_identifiers import (
+    EventIdentifierRole,
+    event_identifier_role,
+)
 from disaster_monitor.domain.event_mentions import EventMention
 from disaster_monitor.domain.events import EventGeometry
 from disaster_monitor.domain.evidence_types import SourceReference
@@ -107,6 +111,16 @@ class DiscoveryArticle:
                 value.tzinfo is None or value.utcoffset() is None
             ):
                 raise ValueError("Discovery timestamps must be timezone-aware.")
+
+    @property
+    def physical_event_key(self) -> str | None:
+        if (
+            self.event_key
+            and event_identifier_role(self.event_key)
+            is EventIdentifierRole.PHYSICAL_EVENT
+        ):
+            return self.event_key.strip()
+        return None
 
 
 _OBSERVATION_CLOCK = datetime(1970, 1, 1, tzinfo=UTC)
@@ -321,48 +335,56 @@ def group_reports(
     return associate_mentions(reports, previous)
 
 
+def _catalog_match(event: DiscoveryEvent, item: DiscoveryArticle) -> bool:
+    key = item.physical_event_key
+    nearby = False
+    for report in event.reports:
+        if (
+            report.mention_count != 1
+            or not report.mention
+            or report.mention.role not in ("reported", "ongoing")
+        ):
+            continue
+        article = report.article
+        if key and (reported := article.physical_event_key):
+            return key == reported
+        if (
+            article.location
+            and item.location
+            and article.location.casefold() == item.location.casefold()
+            and article.event_time
+            and item.event_time
+            and abs((article.event_time - item.event_time).total_seconds()) <= 3600
+        ):
+            nearby = True
+    return nearby
+
+
 def supplement_events(
     events: tuple[DiscoveryEvent, ...], catalog: tuple[DiscoveryArticle, ...]
 ) -> tuple[DiscoveryEvent, ...]:
     """Attach catalog geometry only with explicit identity or precise place/time."""
-    from dataclasses import replace
-
-    catalogs: dict[Disaster, list[DiscoveryArticle]] = {}
+    if not catalog or not events:
+        return events
+    # Both the event and the catalog entry need a unique counterpart.
+    matches: dict[int, DiscoveryArticle | None] = {}
     for item in catalog:
         hazard = classify_disaster_text(item.source.title)
-        if hazard is not None:
-            catalogs.setdefault(hazard, []).append(item)
-    result = []
-    for event in events:
-        matches = [
-            item
-            for item in catalogs.get(event.disaster, ())
-            if any(
-                (
-                    report.article.event_key
-                    and report.article.event_key == item.event_key
-                )
-                or (
-                    report.article.location
-                    and item.location
-                    and report.article.location.casefold() == item.location.casefold()
-                    and report.article.event_time
-                    and item.event_time
-                    and abs(
-                        (report.article.event_time - item.event_time).total_seconds()
-                    )
-                    <= 3600
-                )
-                for report in event.reports
-            )
+        targets = [
+            i
+            for i, event in enumerate(events)
+            if hazard == event.disaster and _catalog_match(event, item)
         ]
-        if len(matches) == 1:
-            item = matches[0]
-            event = replace(
+        for i in targets:
+            matches[i] = item if len(targets) == 1 and i not in matches else None
+    result = list(events)
+    for i, match in matches.items():
+        if match is not None:
+            event = events[i]
+            result[i] = replace(
                 event,
-                geometry=event.geometry or item.geometry,
-                event_time=event.event_time or item.event_time,
-                supplemental_sources=(item.source,),
+                geometry=event.geometry or match.geometry,
+                event_time=event.event_time or match.event_time,
+                supplemental_sources=(*event.supplemental_sources, match.source),
             )
-        result.append(event)
     return tuple(result)

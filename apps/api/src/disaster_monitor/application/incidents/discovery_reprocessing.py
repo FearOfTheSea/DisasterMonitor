@@ -10,6 +10,23 @@ from disaster_monitor.domain.discovery import (
     group_reports,
     supplement_events,
 )
+from disaster_monitor.domain.event_mentions import (
+    EventMention,
+    MentionPlace,
+    MentionTime,
+)
+
+
+def _place_key(
+    mention: EventMention,
+) -> tuple[str, MentionPlace | None, str | None, str, MentionTime | None]:
+    return (
+        mention.mention_id,
+        mention.place,
+        mention.country_context,
+        mention.role,
+        mention.time,
+    )
 
 
 def reprocess_retained_run(
@@ -27,11 +44,11 @@ def reprocess_retained_run(
     # Only reuse geography for unchanged source/place associations. New wording
     # cannot silently inherit a previous administrative boundary.
     geography = {
-        (r.article.source.canonical_url, r.mention.place.wording): e.geometry
+        _place_key(r.mention): e.geometry
         for e in original.events
-        if e.geometry is not None
+        if e.geometry is not None and e.geometry.source in e.supplemental_sources
         for r in e.reports
-        if r.mention and r.mention.place
+        if r.mention and r.mention.place and r.mention.geometry == e.geometry
     }
     derived = []
     notice = (
@@ -39,18 +56,25 @@ def reprocess_retained_run(
         "Original acquisition limits remain."
     )
     for event in events:
-        geometry = next(
-            (
-                geography.get((r.article.source.canonical_url, r.mention.place.wording))
+        if event.geometry is None and geography:
+            matches = {
+                mapped
                 for r in event.reports
-                if r.mention
-                and r.mention.place
-                and geography.get(
-                    (r.article.source.canonical_url, r.mention.place.wording)
+                if r.mention and (mapped := geography.get(_place_key(r.mention)))
+            }
+            if len(matches) == 1:
+                (geometry,) = matches
+                event = replace(
+                    event,
+                    geometry=geometry,
+                    supplemental_sources=(*event.supplemental_sources, geometry.source),
+                    reports=tuple(
+                        replace(r, mention=replace(r.mention, geometry=geometry))
+                        if r.mention and _place_key(r.mention) in geography
+                        else r
+                        for r in event.reports
+                    ),
                 )
-            ),
-            None,
-        )
         derived.append(
             replace(
                 event,
@@ -58,7 +82,6 @@ def reprocess_retained_run(
                 # derived event IDs to this result so old selections remain immutable.
                 event_id="discovery:"
                 + sha256(f"{scan_id}|{event.event_id}".encode()).hexdigest()[:24],
-                geometry=event.geometry or geometry,
                 collection_notices=(*original.issues, notice),
             )
         )

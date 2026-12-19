@@ -5,10 +5,6 @@ from dataclasses import replace
 from typing import Literal
 
 from disaster_monitor.domain.discovery import AssessedReport, DiscoveryEvent
-from disaster_monitor.domain.event_identifiers import (
-    EventIdentifierRole,
-    event_identifier_role,
-)
 from disaster_monitor.domain.events import EventGeometryKind, geographic_distance_km
 from disaster_monitor.domain.mention_extraction import extract_mentions
 from disaster_monitor.domain.mention_occurrence import same_occurrence_detail
@@ -81,10 +77,8 @@ def _reason(first: AssessedReport, other: AssessedReport) -> str | None:
     )
     if (
         single
-        and first.article.event_key
-        and event_identifier_role(first.article.event_key)
-        is EventIdentifierRole.PHYSICAL_EVENT
-        and first.article.event_key == other.article.event_key
+        and first.article.physical_event_key
+        and first.article.physical_event_key == other.article.physical_event_key
     ):
         return "Same explicit source event identifier; compatible hazard/time."
     if single and first.article.origin and first.article.origin == other.article.origin:
@@ -258,11 +252,7 @@ def associate_mentions(
         )
         known = (
             len(group) > 1
-            or (
-                first.article.event_key
-                and event_identifier_role(first.article.event_key)
-                is EventIdentifierRole.PHYSICAL_EVENT
-            )
+            or (first.mention_count == 1 and first.article.physical_event_key)
             or (
                 located.place
                 and located.place.precision == "named_place"

@@ -5,13 +5,18 @@ from datetime import UTC, datetime
 
 import pytest
 
+from disaster_monitor.application.incidents.discovery_reprocessing import (
+    reprocess_retained_run,
+)
 from disaster_monitor.application.incidents.discovery_scan import DiscoveryScanService
 from disaster_monitor.domain.discovery import (
     DiscoveryArticle,
     DiscoveryRun,
     ReportingInterval,
     assess_article,
+    group_reports,
 )
+from disaster_monitor.domain.events import point_event_geometry
 from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.infrastructure.operations.file_discovery_store import (
     FileDiscoveryStore,
@@ -114,3 +119,37 @@ async def test_running_or_missing_scans_cannot_be_reprocessed(tmp_path):
         await service.reprocess(original.scan_id)
     with pytest.raises(LookupError):
         await service.reprocess("22222222-2222-4222-8222-222222222222")
+
+
+def test_reprocessing_keeps_resolved_geometry_with_its_source_mention():
+    source = SourceReference(
+        "news", "Daily", "Flood response", "https://news.example/report", NOW, None, NOW
+    )
+    interval = ReportingInterval.at_start(7, NOW)
+    reports = tuple(
+        assess_article(
+            DiscoveryArticle(source, f"Floods struck Riverton on {day} October 2026."),
+            interval,
+        )
+        for day in (16, 17)
+    )
+    first, second = group_reports(reports)
+    resolver = replace(
+        source, source_id="places", canonical_url="https://places.example/r"
+    )
+    geometry = point_event_geometry(1, 2, resolver, estimated=True)
+    (report,) = first.reports
+    mapped = replace(
+        first,
+        geometry=geometry,
+        reports=(replace(report, mention=replace(report.mention, geometry=geometry)),),
+        supplemental_sources=(resolver,),
+    )
+    run = DiscoveryRun("original", interval, reports=reports, events=(mapped, second))
+    result = reprocess_retained_run(
+        run, scan_id="new", at=NOW, country_names=frozenset()
+    )
+    resolved, unresolved = result.events
+    assert unresolved.geometry is None
+    assert resolved.geometry == resolved.reports[0].mention.geometry == geometry
+    assert resolved.supplemental_sources == (resolver,)
