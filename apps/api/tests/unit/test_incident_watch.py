@@ -397,3 +397,67 @@ def test_equivalent_measurements_from_sibling_snapshots_have_a_stable_order():
         incident(measurements=measurements).state_hash
         == incident(measurements=measurements[::-1]).state_hash
     )
+
+
+def watch_changes(old, new, *, previous=None):
+    baseline = observation(*old)
+    return IncidentChangeDetector().detect(
+        watch=watch(),
+        previous=previous or baseline,
+        previous_successful=baseline,
+        current=observation(*new, observed_at=NOW + timedelta(minutes=30)),
+    )
+
+
+@pytest.mark.parametrize(
+    "alias", ["glide:EQ-1", "parent:1", "earthquake-sequence:1", "sequence:1"]
+)
+def test_shared_context_does_not_hide_a_new_watch_event(alias):
+    before = incident(event_id="one", provider_ids=(alias,))
+    after = incident(event_id="two", provider_ids=(alias,))
+    assert {change.kind for change in watch_changes([before], [after])} == {
+        IncidentChangeKind.NEW_EVENT,
+        IncidentChangeKind.OBSERVATION_GAP,
+    }
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_ambiguous_aliases_do_not_pair_one_of_several_events_by_order(split):
+    pair = [
+        incident(event_id=value, provider_ids=(value,))
+        for value in ("usgs:one", "usgs:two")
+    ]
+    merged = [incident(event_id="merged", provider_ids=("usgs:one", "usgs:two"))]
+    changes = watch_changes(merged, pair) if split else watch_changes(pair, merged)
+    assert [item.kind for item in changes].count(IncidentChangeKind.NEW_EVENT) == (
+        2 if split else 1
+    )
+    assert [item.kind for item in changes].count(
+        IncidentChangeKind.OBSERVATION_GAP
+    ) == (1 if split else 2)
+
+
+def test_watch_recovery_links_the_before_hash_to_the_successful_observation():
+    before = incident()
+    updated = incident(event_id="replacement", magnitude=5.8)
+    outage = observation(
+        coverage=WatchCoverageState.UNAVAILABLE,
+        observed_at=NOW + timedelta(minutes=15),
+        successful=False,
+    )
+    coverage, measurement = watch_changes([before], [updated], previous=outage)
+    assert coverage.previous_observation_id == outage.observation_id
+    assert measurement.kind is IncidentChangeKind.MEASUREMENTS_CHANGED
+    assert measurement.previous_observation_id == observation(before).observation_id
+
+
+def test_watch_evidence_change_tracks_reassigned_snapshot_without_value_change():
+    first = source()
+    other = replace(first, snapshot_id="snapshot:revised")
+    before = incident(source_records=(first, other))
+    after = replace(
+        before, measurements=(replace(before.measurements[0], source=other),)
+    )
+    assert [change.kind for change in watch_changes([before], [after])] == [
+        IncidentChangeKind.EVIDENCE_SET_CHANGED
+    ]

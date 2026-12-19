@@ -98,39 +98,47 @@ class WatchMemoryPort(MemoryState):
         watch = self.incident_watches.get(observation.watch_id)
         if watch is None:
             raise ValueError("Incident watch does not exist.")
+        if not watch.enabled or observation.observed_at < watch.updated_at:
+            return 0
         existing_observation = self.watch_observations.get(observation.observation_id)
         if (
             existing_observation is not None
             and existing_observation.state_hash != observation.state_hash
         ):
             raise RuntimeError("Watch observation identity changed after persistence.")
-        if existing_observation is None:
-            self.watch_observations[observation.observation_id] = observation
-        self.watch_latest_observation[watch.watch_id] = observation.observation_id
-        if observation.successful:
-            self.watch_latest_successful_observation[watch.watch_id] = (
-                observation.observation_id
-            )
-        inserted = 0
+        # Validate the whole refresh before publishing any part of it.
+        pending: dict[str, IncidentWatchChange] = {}
         for change in changes:
             if change.watch_id != watch.watch_id:
                 raise ValueError("Watch change belongs to a different watch.")
-            existing_change = self.watch_change_records.get(change.change_id)
-            if existing_change is None:
-                self.watch_change_records[change.change_id] = change
-                inserted += 1
-            elif existing_change != change:
+            if change.observation_id != observation.observation_id:
+                raise ValueError("Watch change belongs to a different observation.")
+            prior = self.watch_change_records.get(change.change_id) or pending.get(
+                change.change_id
+            )
+            if prior is None:
+                pending[change.change_id] = change
+            elif replace(prior, read_at=change.read_at) != change:
                 raise RuntimeError("Watch change identity changed after persistence.")
-        self.incident_watches[watch.watch_id] = replace(
+        updated = replace(
             watch,
             updated_at=observation.observed_at,
             last_checked_at=observation.observed_at,
             next_refresh_at=observation.observed_at
             + timedelta(seconds=watch.refresh_interval_seconds),
             coverage_state=observation.coverage_state,
-            unread_change_count=watch.unread_change_count + inserted,
+            unread_change_count=watch.unread_change_count
+            + sum(change.read_at is None for change in pending.values()),
         )
-        return inserted
+        self.watch_observations.setdefault(observation.observation_id, observation)
+        self.watch_latest_observation[watch.watch_id] = observation.observation_id
+        if observation.successful:
+            self.watch_latest_successful_observation[watch.watch_id] = (
+                observation.observation_id
+            )
+        self.watch_change_records.update(pending)
+        self.incident_watches[watch.watch_id] = updated
+        return len(pending)
 
     async def watch_changes(
         self, watch_id: str, *, limit: int = 100

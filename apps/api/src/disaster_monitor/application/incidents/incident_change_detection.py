@@ -1,11 +1,17 @@
 """Deterministic typed-state comparison for incident watch refreshes."""
 
+from collections import Counter
+
 from disaster_monitor.domain.disaster import (
     IncidentChangeKind,
     IncidentWatch,
     IncidentWatchChange,
     IncidentWatchObservation,
     WatchIncident,
+)
+from disaster_monitor.domain.event_identifiers import (
+    EventIdentifierRole,
+    event_identifier_role,
 )
 
 
@@ -48,7 +54,7 @@ class IncidentChangeDetector:
                     watch,
                     IncidentChangeKind.NEW_EVENT,
                     current,
-                    previous,
+                    previous_successful,
                     current_incident,
                     "New physical event discovered",
                     (
@@ -66,7 +72,7 @@ class IncidentChangeDetector:
                     watch,
                     IncidentChangeKind.OBSERVATION_GAP,
                     current,
-                    previous,
+                    previous_successful,
                     prior_incident,
                     "Previously observed event absent from bounded result",
                     (
@@ -112,7 +118,7 @@ class IncidentChangeDetector:
                         watch,
                         kind,
                         current,
-                        previous,
+                        previous_successful,
                         current_incident,
                         summary,
                         detail,
@@ -128,23 +134,32 @@ def _matched_incidents(
     old_by_id: dict[str, WatchIncident],
     new_by_id: dict[str, WatchIncident],
 ) -> tuple[tuple[str, str], ...]:
-    matches = [
-        (event_id, event_id) for event_id in sorted(old_by_id.keys() & new_by_id)
-    ]
-    remaining_old = sorted(set(old_by_id) - {item[0] for item in matches})
-    remaining_new = sorted(set(new_by_id) - {item[1] for item in matches})
-    for old_id in remaining_old:
-        old_identifiers = set(old_by_id[old_id].provider_ids)
-        candidates = [
-            new_id
-            for new_id in remaining_new
-            if old_identifiers & set(new_by_id[new_id].provider_ids)
-        ]
-        if len(candidates) != 1:
-            continue
-        new_id = candidates[0]
-        matches.append((old_id, new_id))
-        remaining_new.remove(new_id)
+    exact = old_by_id.keys() & new_by_id.keys()
+    matches = [(key, key) for key in exact]
+    # A fallback match must be unique in both directions. A split or merge
+    # cannot be resolved by the order in which events happened to arrive.
+    by_alias: dict[str, set[str]] = {}
+    for key in new_by_id.keys() - exact:
+        for alias in new_by_id[key].provider_ids:
+            if (
+                alias.strip()
+                and event_identifier_role(alias) is EventIdentifierRole.PHYSICAL_EVENT
+            ):
+                by_alias.setdefault(alias, set()).add(key)
+    candidates = {
+        key: {
+            target
+            for alias in old_by_id[key].provider_ids
+            for target in by_alias.get(alias, ())
+        }
+        for key in old_by_id.keys() - exact
+    }
+    incoming = Counter(target for targets in candidates.values() for target in targets)
+    for key, targets in candidates.items():
+        if len(targets) == 1:
+            (target,) = targets
+            if incoming[target] == 1:
+                matches.append((key, target))
     return tuple(sorted(matches))
 
 

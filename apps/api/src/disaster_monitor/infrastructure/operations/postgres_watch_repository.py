@@ -150,13 +150,16 @@ class PostgresIncidentWatchRepository(PostgresRepositoryBase):
         inserted = 0
         async with self._transaction() as cursor:
             await cursor.execute(
-                "SELECT refresh_interval_seconds FROM incident_watch "
+                "SELECT refresh_interval_seconds, enabled, updated_at "
+                "FROM incident_watch "
                 "WHERE watch_id=%s FOR UPDATE",
                 (observation.watch_id,),
             )
             row = await cursor.fetchone()
             if row is None:
                 raise ValueError("Incident watch does not exist.")
+            if not row[1] or observation.observed_at < row[2]:
+                return 0
             refresh_interval_seconds = int(row[0])
             await cursor.execute(
                 """
@@ -192,6 +195,8 @@ class PostgresIncidentWatchRepository(PostgresRepositoryBase):
             for change in changes:
                 if change.watch_id != observation.watch_id:
                     raise ValueError("Watch change belongs to a different watch.")
+                if change.observation_id != observation.observation_id:
+                    raise ValueError("Watch change belongs to a different observation.")
                 await cursor.execute(
                     """
                     INSERT INTO incident_watch_change(

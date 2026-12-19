@@ -81,7 +81,10 @@ async def test_incident_watch_crud_timeline_and_read_contract(tmp_path: Path) ->
     app.state.dependencies = replace(
         app.state.dependencies,
         incident_watches=ManageIncidentWatches(
-            repository, StaticCountryCatalog(), monitoring_available=True
+            repository,
+            StaticCountryCatalog(),
+            monitoring_available=True,
+            clock=lambda: NOW,
         ),
     )
     async with httpx.AsyncClient(

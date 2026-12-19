@@ -207,14 +207,19 @@ class WatchIncident:
 
     @property
     def evidence_hash(self) -> str:
-        return canonical_hash(
-            {
-                "provider_ids": self.provider_ids,
-                "sources": [
-                    source_evidence_document(item) for item in self.evidence_sources
-                ],
-            }
-        )
+        document: dict[str, object] = {
+            "provider_ids": self.provider_ids,
+            "sources": [
+                source_evidence_document(item) for item in self.evidence_sources
+            ],
+        }
+        if len(self.source_ids) < len(self.evidence_sources):
+            # One provider can supply separate snapshots for the map and readings.
+            document["attribution"] = [
+                source_evidence_document(item.source) if item else None
+                for item in (self.geometry, *self.measurements)
+            ]
+        return canonical_hash(document)
 
     @property
     def state_hash(self) -> str:
