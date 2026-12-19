@@ -1,6 +1,5 @@
 """Inspect exact retained publisher captures without interpreting missing passages."""
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 from disaster_monitor.application.ports.reporting_captures import (
@@ -34,36 +33,23 @@ async def read_retained_reporting(
     offset: int = 0,
 ) -> RetainedReportingPage:
     """Resolve an archived observation only for an account owned by this view."""
-    try:
-        return retained_article_page(articles, capture_id, offset=offset)
-    except LookupError:
-        if reader is None:
-            raise
-    archived = await reader.read_capture(
-        capture_id,
-        canonical_urls=tuple(dict.fromkeys(a.source.canonical_url for a in articles)),
-    )
-    if archived is None or not any(
-        publisher_article_version(archived) == publisher_article_version(article)
-        for article in articles
-    ):
-        raise LookupError("This source capture is not retained in this collection.")
-    # Validate the address again at the consumer boundary; never alias a newer body.
-    return retained_article_page((archived,), capture_id, offset=offset)
-
-
-def retained_article_page(
-    articles: Iterable[DiscoveryArticle], capture_id: str, *, offset: int = 0
-) -> RetainedReportingPage:
-    """Read an exact capture from its owning retained collection, without I/O."""
-    article = next(
-        (
-            article
-            for article in articles
-            if reporting_capture_id(article) == capture_id
-        ),
-        None,
-    )
+    article = next((a for a in articles if reporting_capture_id(a) == capture_id), None)
+    if article is None and reader is not None:
+        archived = await reader.read_capture(
+            capture_id,
+            canonical_urls=tuple(
+                dict.fromkeys(a.source.canonical_url for a in articles)
+            ),
+        )
+        # Verify both the exact address and ownership of the publisher edition.
+        if archived is not None and reporting_capture_id(archived) == capture_id:
+            edition = publisher_article_version(archived)
+            if any(
+                a.source.canonical_url == archived.source.canonical_url
+                and publisher_article_version(a) == edition
+                for a in articles
+            ):
+                article = archived
     if article is None:
         raise LookupError("This source capture is not retained in this collection.")
     if (

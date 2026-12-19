@@ -4,10 +4,6 @@ import json
 from dataclasses import dataclass
 from hashlib import sha256
 
-from disaster_monitor.application.incidents.retained_reporting import (
-    RetainedReportingPage,
-    retained_article_page,
-)
 from disaster_monitor.application.ports.reporting_captures import reporting_capture_id
 from disaster_monitor.domain.discovery import (
     ArticleKey,
@@ -97,12 +93,4 @@ def collected_reporting_page(
         len(items),
         end if end < len(items) else None,
         unlinked_only,
-    )
-
-
-def collected_reporting_text(
-    run: DiscoveryRun, capture_id: str, *, offset: int = 0
-) -> RetainedReportingPage:
-    return retained_article_page(
-        (report.article for report in run.reports), capture_id, offset=offset
     )

@@ -8,8 +8,8 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from disaster_monitor.application.incidents.collected_reporting import (
-    collected_reporting_text,
+from disaster_monitor.application.incidents.retained_reporting import (
+    read_retained_reporting,
 )
 from disaster_monitor.application.ports.reporting_captures import (
     reporting_capture_id,
@@ -66,8 +66,12 @@ class RetainedScans:
         return self.run
 
     async def reporting_text(self, identifier, capture_id, *, offset=0):
-        return collected_reporting_text(
-            await self.get(identifier), capture_id, offset=offset
+        run = await self.get(identifier)
+        return await read_retained_reporting(
+            tuple(r.article for r in run.reports),
+            capture_id,
+            reader=None,
+            offset=offset,
         )
 
 

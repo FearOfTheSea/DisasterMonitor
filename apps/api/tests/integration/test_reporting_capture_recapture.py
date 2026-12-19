@@ -2,7 +2,7 @@
 
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -182,7 +182,9 @@ async def test_old_capture_offset_validation_and_missing_owner_remain_explicit(
         ).status_code == 404
 
 
-@pytest.mark.parametrize("change", ["text", "byline", "origin", "publication", "title"])
+@pytest.mark.parametrize(
+    "change", ["text", "byline", "origin", "publication", "offset", "title"]
+)
 async def test_same_url_different_account_cannot_own_an_archived_capture(
     retained, change
 ):
@@ -193,6 +195,15 @@ async def test_same_url_different_account_cannot_own_an_archived_capture(
         "origin": replace(observed, origin="Different origin"),
         "publication": replace(
             observed, source=replace(observed.source, published_at=NOW)
+        ),
+        "offset": replace(
+            observed,
+            source=replace(
+                observed.source,
+                published_at=observed.source.published_at.astimezone(
+                    timezone(timedelta(hours=13))
+                ),
+            ),
         ),
         "title": replace(
             observed, source=replace(observed.source, title="Different headline")
