@@ -114,8 +114,9 @@ async def test_projection_scheduler_is_idempotent_and_worker_dispatches_it() -> 
     assert repository.jobs[job.job_id].status.value == "succeeded"
 
 
-def wildfire_candidate():
-    published = NOW - timedelta(hours=2)
+def wildfire_candidate(
+    *, observed=NOW - timedelta(minutes=10), published=NOW - timedelta(hours=2)
+):
     source = SourceReference(
         source_id="gdelt-news",
         publisher="Associated Press",
@@ -123,7 +124,7 @@ def wildfire_candidate():
         canonical_url="https://apnews.com/article/antalya-fire",
         published_at=published,
         updated_at=None,
-        retrieved_at=NOW - timedelta(minutes=10),
+        retrieved_at=observed,
         authority=SourceAuthority.SECONDARY,
     )
     return IncidentCandidate(
@@ -135,8 +136,8 @@ def wildfire_candidate():
         status=IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED,
         sources=(source,),
         news_break_at=published,
-        first_observed_at=NOW - timedelta(minutes=10),
-        candidate_created_at=NOW - timedelta(minutes=9),
+        first_observed_at=observed,
+        candidate_created_at=observed + timedelta(minutes=1),
     )
 
 
@@ -203,21 +204,24 @@ async def test_reconciliation_preserves_counts_and_detection_clocks() -> None:
     )
     candidate = replace(candidate, sources=(*candidate.sources, extra))
     await repository.append_incident_candidate(candidate)
-    published = candidate.news_break_at
-    provider = FakeWorldwideProvider(
+    event = _event(
         "authoritative-source",
-        ProviderBatch(
-            (
-                _event(
-                    "authoritative-source",
-                    Disaster.WILDFIRE,
-                    "wildfire-1",
-                    published,
-                    location="Antalya, Turkey",
-                ),
-            )
-        ),
+        Disaster.WILDFIRE,
+        "wildfire-1",
+        candidate.news_break_at,
+        location=candidate.location,
     )
+    provider = FakeWorldwideProvider("authoritative-source", ProviderBatch((event,)))
+
+    async def reject(item, at):
+        await repository.append_incident_candidate(
+            replace(
+                item,
+                revision_id=item.revision_id + ":rejected",
+                status=IncidentCandidateStatus.REJECTED,
+                rejected_at=at,
+            )
+        )
 
     async def refresh(at):
         return await ActiveIncidentsService(
@@ -246,6 +250,29 @@ async def test_reconciliation_preserves_counts_and_detection_clocks() -> None:
     assert second.incidents[0].detection.verified_at == NOW
     assert second.incidents[0].detection.monitor_visible_at == NOW
     assert second.incidents[0].detection.assistant_ready_at == NOW
+
+    provider.result = RuntimeError("offline")
+    outage = await refresh(NOW + timedelta(minutes=10))
+    assert outage.is_stale
+    assert outage.incidents[0].evidence_sources == second.incidents[0].evidence_sources
+    await reject(candidate, NOW + timedelta(minutes=11))
+    later = NOW + timedelta(minutes=12)
+    replacement = replace(
+        wildfire_candidate(observed=later, published=later),
+        candidate_id="news-candidate:replacement",
+        revision_id="new",
+    )
+    await repository.append_incident_candidate(replacement)
+    poll = NOW + timedelta(minutes=15)
+    (updated,) = (await refresh(poll)).incidents
+    assert updated.detection.verified_at == poll
+    assert updated.detection.monitor_visible_at == poll
+    assert updated.evidence_sources == (updated.source, *replacement.sources)
+    await reject(replacement, poll)
+    (retained,) = (await refresh(NOW + timedelta(minutes=20))).incidents
+    assert retained.evidence_sources == (retained.source,)
+    assert retained.detection.news_break_at is None
+    assert retained.detection.verified_at is None
 
 
 async def test_refresh_never_uses_provisional_news_as_its_own_confirmation(tmp_path):
@@ -439,6 +466,7 @@ async def test_unchanged_projection_can_be_paged_again_after_cursor_expiry(
         (("incidents",), None),
         (("incidents", 0, "event_time"), "2026-08-20"),
         (("incidents", 0, "event_id"), False),
+        (("incidents", 0, "provider_evidence_count"), 99),
         (("incidents", 0, "source", "retrieved_at"), "2026-08-20"),
         (("incidents", 0, "source", "published_at"), "2026-08-20"),
         (("incidents", 0, "geometry", "estimated"), "false"),

@@ -17,6 +17,29 @@ from disaster_monitor.domain.news import (
 )
 
 
+def retained_provider_incident(incident: ActiveIncident) -> ActiveIncident:
+    """Remove previous news attachments before applying current revisions."""
+    if incident.detection.news_break_at is None:
+        return incident
+    count = incident.provider_evidence_count
+    if count is None:
+        # Older projections mixed the sources. Keep directly attributed evidence.
+        attributed = [incident.source]
+        if incident.geometry:
+            attributed.append(incident.geometry.source)
+        attributed.extend(item.source for item in incident.measurements)
+        sources = tuple(dict.fromkeys(attributed))
+    else:
+        sources = incident.evidence_sources[:count]
+    return replace(
+        incident,
+        evidence_sources=sources,
+        provider_evidence_count=None,
+        news_candidate_id=None,
+        detection=IncidentDetectionTimeline(),
+    )
+
+
 def merge_news_candidates(
     incidents: tuple[ActiveIncident, ...],
     candidates: tuple[IncidentCandidate, ...],
@@ -26,7 +49,9 @@ def merge_news_candidates(
 ) -> tuple[ActiveIncident, ...]:
     merged = list(incidents)
     previous_by_id = {
-        (item.disaster, item.event_id): item for item in previous_incidents
+        (item.disaster, item.news_candidate_id or item.event_id): item.detection
+        for item in previous_incidents
+        if item.news_candidate_id or item.is_news_candidate
     }
     for candidate in candidates:
         if candidate.status is IncidentCandidateStatus.REJECTED:
@@ -39,42 +64,41 @@ def merge_news_candidates(
             if _candidate_matches_incident(candidate, incident)
         ]
         match_index = matches[0] if len(matches) == 1 else None
-        previous = previous_by_id.get((candidate.disaster, candidate.candidate_id))
-        if previous is None and match_index is not None:
-            previous = previous_by_id.get(
-                (candidate.disaster, incidents[match_index].event_id)
-            )
+        previous = previous_by_id.get(
+            (candidate.disaster, candidate.candidate_id), IncidentDetectionTimeline()
+        )
         timeline = IncidentDetectionTimeline(
             news_break_at=candidate.news_break_at,
             first_observed_at=candidate.first_observed_at,
             candidate_created_at=candidate.candidate_created_at,
             verified_at=(
-                (previous.detection.verified_at if previous is not None else None)
-                or candidate.verified_at
-                or visible_at
+                previous.verified_at or candidate.verified_at or visible_at
                 if match_index is not None
                 else candidate.verified_at
             ),
-            monitor_visible_at=(
-                previous.detection.monitor_visible_at if previous is not None else None
-            )
-            or visible_at,
-            assistant_ready_at=(
-                previous.detection.assistant_ready_at if previous is not None else None
-            )
-            or visible_at,
+            monitor_visible_at=previous.monitor_visible_at or visible_at,
+            assistant_ready_at=previous.assistant_ready_at or visible_at,
         )
         if match_index is not None:
             incident = merged[match_index]
+            provider_sources = incidents[match_index].evidence_sources
             evidence = {
                 (item.source_id, item.canonical_url): item
-                for item in (*incident.evidence_sources, *candidate.sources)
+                for item in (
+                    *incident.evidence_sources[len(provider_sources) :],
+                    *candidate.sources,
+                )
             }
+            for source in provider_sources:
+                evidence.pop((source.source_id, source.canonical_url), None)
             merged[match_index] = replace(
                 incident,
-                evidence_sources=tuple(evidence[key] for key in sorted(evidence)),
+                evidence_sources=provider_sources
+                + tuple(evidence[key] for key in sorted(evidence)),
+                provider_evidence_count=len(provider_sources),
                 verification_status=IncidentCandidateStatus.SOURCE_BACKED,
                 detection=timeline,
+                news_candidate_id=candidate.candidate_id,
             )
             continue
         source = candidate.sources[0]
@@ -94,6 +118,7 @@ def merge_news_candidates(
                 evidence_sources=candidate.sources,
                 verification_status=candidate.status,
                 detection=timeline,
+                news_candidate_id=candidate.candidate_id,
             )
         )
     return tuple(

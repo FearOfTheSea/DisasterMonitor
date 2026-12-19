@@ -33,6 +33,7 @@ from disaster_monitor.application.incidents.models import (
 from disaster_monitor.application.incidents.news_projection import (
     coverage_with_news_candidates,
     merge_news_candidates,
+    retained_provider_incident,
 )
 from disaster_monitor.application.incidents.projection_codec import (
     projection_to_snapshot,
@@ -317,7 +318,7 @@ class ActiveIncidentsService:
             # Current news revisions are projected below. A provisional row is
             # never provider evidence, even after an acquisition failure.
             tuple(
-                item
+                retained_provider_incident(item)
                 for item in prior.incidents
                 if item.disaster in failed_hazards
                 and not item.is_news_candidate

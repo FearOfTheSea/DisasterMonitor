@@ -142,6 +142,9 @@ class ActiveIncident:
     detection: IncidentDetectionTimeline = IncidentDetectionTimeline()
     last_meaningful_change_at: datetime | None = None
     discovery_event: DiscoveryEvent | None = None
+    # When news is attached, provider sources precede the news sources.
+    provider_evidence_count: int | None = None
+    news_candidate_id: str | None = None
 
     def __post_init__(self) -> None:
         validate_event_temporality(
@@ -157,6 +160,10 @@ class ActiveIncident:
         return (
             self.verification_status is not IncidentCandidateStatus.SOURCE_BACKED
             or self.event_id.startswith("news-candidate:")
+            or (
+                self.news_candidate_id is not None
+                and self.provider_evidence_count is None
+            )
         )
 
 

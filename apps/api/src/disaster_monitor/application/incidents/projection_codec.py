@@ -168,6 +168,8 @@ def _incident_document(value: ActiveIncident) -> dict[str, object]:
         **incident_evidence_document(
             value.source, value.evidence_sources, value.geometry, value.measurements
         ),
+        "provider_evidence_count": value.provider_evidence_count,
+        "news_candidate_id": value.news_candidate_id,
         "provider_ids": list(value.provider_ids),
         "lineage_ids": list(value.lineage_ids),
         "provider_tier": value.provider_tier.value,
@@ -194,6 +196,9 @@ def _incident_from_document(value: object) -> ActiveIncident:
     source, evidence_sources, geometry, measurements = incident_evidence_from_document(
         item
     )
+    provider_count = item.get("provider_evidence_count")
+    if provider_count is not None and _count(provider_count) > len(evidence_sources):
+        raise ValueError("Provider evidence exceeds retained sources.")
     country_value = item.get("country")
     country = None
     if country_value is not None:
@@ -232,6 +237,12 @@ def _incident_from_document(value: object) -> ActiveIncident:
         source_authority=SourceAuthority(str(item["source_authority"])),
         source=source,
         evidence_sources=evidence_sources,
+        provider_evidence_count=provider_count,
+        news_candidate_id=(
+            document_identifier(item["news_candidate_id"])
+            if item.get("news_candidate_id") is not None
+            else None
+        ),
         observation_kind=ObservationKind(str(item["observation_kind"])),
         activity_status=IncidentActivityStatus(str(item["activity_status"])),
         last_meaningful_change_at=_optional_datetime(
