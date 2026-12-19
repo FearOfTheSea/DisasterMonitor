@@ -218,6 +218,7 @@ async def test_bad_gdelt_rows_do_not_discard_valid_leads():
     ]
     page = await gdelt_page(httpx.Response(200, json={"articles": rows}))
     assert [lead.external_id for lead in page.leads] == [ARTICLE["url"]]
+    assert page.saturated
     assert page.notices == ("GDELT excluded 3 invalid leads.",)
 
 
@@ -262,6 +263,7 @@ async def test_invalid_reliefweb_total_does_not_hide_the_next_page(total):
     page = await reliefweb_page(lambda _: response, limit=2)
     assert page.next_cursor == "2"
     assert len(page.articles) == 1
+    assert page.saturated
     assert page.notices == ("ReliefWeb excluded 1 malformed reports.",)
 
 
@@ -284,6 +286,15 @@ async def test_reliefweb_does_not_commit_a_different_page_as_the_requested_one(o
     )
     with pytest.raises(CollectionProviderError, match="offset"):
         await reliefweb_page(lambda _: response, cursor="20")
+
+
+@pytest.mark.parametrize("total", [False, "45", -1, 40, None])
+async def test_short_reliefweb_page_cannot_confirm_coverage_with_invalid_total(total):
+    row = {"fields": {"title": "Flood report", "url": "https://reliefweb.int/node/1"}}
+    response = httpx.Response(200, json={"totalCount": total, "data": [row]})
+    page = await reliefweb_page(lambda _: response, cursor="40")
+    assert len(page.articles) == 1 and page.next_cursor is None
+    assert page.saturated and any("total" in note for note in page.notices)
 
 
 async def test_reliefweb_empty_page_with_outstanding_rows_is_visible():
@@ -381,6 +392,7 @@ async def test_non_storable_report_does_not_drop_valid_reliefweb_siblings(bad):
     assert len(page.articles) == 1
     assert page.articles[0].source.title == "Flood"
     assert page.next_cursor == "2"
+    assert page.saturated
     assert page.notices == ("ReliefWeb excluded 1 malformed reports.",)
 
 

@@ -113,7 +113,7 @@ class GdeltCollectionProvider:
             requested_end=requested_end,
             leads=leads,
             children=children,
-            saturated=capped and not can_split,
+            saturated=bool(invalid) or (capped and not can_split),
             notices=tuple(notices),
         )
 

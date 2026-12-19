@@ -99,7 +99,7 @@ class ReportPage:
     articles: tuple[DiscoveryArticle, ...]
     received: int
     next_offset: int | None
-    gap: bool
+    pagination_issue: str | None
     overflow: int
 
     @property
@@ -107,10 +107,12 @@ class ReportPage:
         return self.received - self.overflow - len(self.articles)
 
     @property
+    def gap(self) -> bool:
+        return bool(self.pagination_issue or self.invalid)
+
+    @property
     def notices(self) -> tuple[str, ...]:
-        if self.gap:
-            return ("ReliefWeb returned an empty page before the reported total.",)
-        notices = []
+        notices = [self.pagination_issue] if self.pagination_issue else []
         if self.invalid:
             notices.append(f"ReliefWeb excluded {self.invalid} malformed reports.")
         if self.overflow:
@@ -139,17 +141,20 @@ def report_page(
     # Malformed rows still consume slots. For an empty gap, skip one requested
     # window and report the gap instead of repeatedly issuing the same request.
     next_offset = offset + (len(rows) or limit)
+    issue = None
     if type(total) is int and total >= offset + len(rows):
         has_more = total > next_offset
-        gap = not rows and total > offset
+        if not rows and total > offset:
+            issue = "ReliefWeb returned an empty page before the reported total."
     else:
         has_more = len(rows) >= limit
-        gap = False
+        if not has_more and "totalCount" in payload:
+            issue = "ReliefWeb returned an invalid total on a short page."
     return ReportPage(
         articles,
         received,
         next_offset if has_more or received > limit else None,
-        gap=gap,
+        pagination_issue=issue,
         overflow=received - len(rows),
     )
 

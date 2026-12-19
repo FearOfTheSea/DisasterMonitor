@@ -206,7 +206,7 @@ class GdeltDiscoveryFeed:
                     articles=tuple(articles),
                     issues=tuple(dict.fromkeys(issues)),
                     successful_operations=1,
-                    truncated=bool(excluded)
+                    truncated=bool(excluded or invalid_leads)
                     or budget_truncated
                     or (capped and not can_split),
                 )
