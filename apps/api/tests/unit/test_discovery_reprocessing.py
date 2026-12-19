@@ -121,7 +121,8 @@ async def test_running_or_missing_scans_cannot_be_reprocessed(tmp_path):
         await service.reprocess("22222222-2222-4222-8222-222222222222")
 
 
-def test_reprocessing_keeps_resolved_geometry_with_its_source_mention():
+@pytest.mark.parametrize("change", ["none", "identifier", "wording", "conflict"])
+def test_reprocessing_keeps_resolved_geometry_with_its_source_mention(change):
     source = SourceReference(
         "news", "Daily", "Flood response", "https://news.example/report", NOW, None, NOW
     )
@@ -139,17 +140,31 @@ def test_reprocessing_keeps_resolved_geometry_with_its_source_mention():
     )
     geometry = point_event_geometry(1, 2, resolver, estimated=True)
     (report,) = first.reports
-    mapped = replace(
-        first,
-        geometry=geometry,
-        reports=(replace(report, mention=replace(report.mention, geometry=geometry)),),
-        supplemental_sources=(resolver,),
-    )
-    run = DiscoveryRun("original", interval, reports=reports, events=(mapped, second))
+
+    def mapped(point):
+        mention = replace(report.mention, geometry=point)
+        if change == "identifier":
+            mention = replace(mention, mention_id="legacy")
+        elif change == "wording":
+            mention = replace(mention, text="Earlier wording")
+        return replace(
+            first,
+            geometry=point,
+            reports=(replace(report, mention=mention),),
+            supplemental_sources=(resolver,),
+        )
+
+    events = (mapped(geometry), second)
+    if change == "conflict":
+        events += (mapped(point_event_geometry(3, 4, resolver, estimated=True)),)
+    run = DiscoveryRun("original", interval, reports=reports, events=events)
     result = reprocess_retained_run(
         run, scan_id="new", at=NOW, country_names=frozenset()
     )
     resolved, unresolved = result.events
     assert unresolved.geometry is None
+    if change in ("wording", "conflict"):
+        assert resolved.geometry is None
+        return
     assert resolved.geometry == resolved.reports[0].mention.geometry == geometry
     assert resolved.supplemental_sources == (resolver,)

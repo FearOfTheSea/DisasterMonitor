@@ -202,7 +202,13 @@ class ResumableDiscovery:
                     ids = await self._journal.active_scans()
                     await self._journal.finish_pass(now=self._clock())
                     for scan_id in ids:
-                        await self._project(scan_id, interrupted=True)
+                        try:
+                            await self._project(scan_id, interrupted=True)
+                        except DiscoveryCapacityError:
+                            raise
+                        except Exception:
+                            # Keep this scan pending for recovery, but close siblings.
+                            logger.exception("Failed to finalize scan %s", scan_id)
             except Exception:
                 logger.exception("Failed to persist paused discovery state")
             raise

@@ -179,3 +179,26 @@ async def test_damaged_projection_does_not_strand_healthy_scan_on_restart(
         assert "broken" in caplog.text
     finally:
         await service.aclose()
+
+
+async def test_persistent_projection_failure_does_not_strand_other_scans(tmp_path):
+    class BrokenProjection(SQLiteCollectionJournal):
+        async def save(self, run):
+            if run.scan_id == "broken":
+                raise OSError("Fixture save failed")
+            await super().save(run)
+
+    store = BrokenProjection(tmp_path / "journal.sqlite")
+    interval = ReportingInterval.at_start(1, NOW)
+    for scan in ("broken", "healthy"):
+        await store.attach(DiscoveryRun(scan, interval), (), now=NOW, budget=1)
+    await store.finish_pass(now=NOW)
+    service = ResumableDiscovery((NoNetwork(),), NoNetwork(), store, clock=lambda: NOW)
+    try:
+        await service.recover()
+        with pytest.raises(OSError, match="Fixture save failed"):
+            await service.wait("broken")
+        assert (await service.get("healthy")).status == "incomplete"
+        assert await store.active_scans() == ("broken",)
+    finally:
+        await service.aclose()

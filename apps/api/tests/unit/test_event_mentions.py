@@ -260,3 +260,23 @@ def test_article_level_identifier_cannot_identify_two_occurrences():
     grouped = events(multi)
     assert len(grouped) == 2
     assert all(event.identity_status == "candidate" for event in grouped)
+
+
+@pytest.mark.parametrize("text", ["", "Flooding was reported across the region."])
+def test_changed_headline_place_at_one_url_keeps_both_accounts(text):
+    first = report(text, title="Floods struck Riverton")
+    other = report(text, title="Floods struck Lakeview")
+    baseline = events(first, other)
+    assert len(baseline) == 2
+    assert len({e.event_id for e in baseline}) == 2
+    assert {e.reports[0].mention.place.wording for e in baseline} == {
+        "Riverton",
+        "Lakeview",
+    }
+    assert events(other, first) == baseline[::-1]
+
+
+def test_headline_change_does_not_duplicate_an_explicit_body_location():
+    first = report("Floods struck Riverton.", title="Floods struck Riverton")
+    other = replace(first, source=replace(first.source, title="Floods strike Lakeview"))
+    assert events(first, other) == events(first)

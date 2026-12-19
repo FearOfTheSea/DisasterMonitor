@@ -271,6 +271,16 @@ def _extract_section_mentions(
     revision = hashlib.sha256(
         f"{source.published_at}|{source.updated_at}|{report_text}".encode()
     ).hexdigest()
+
+    def mention_id(
+        hazard: Disaster, index: int, headline_place: MentionPlace | None
+    ) -> str:
+        material = f"{source.canonical_url}|{revision}|{hazard}|{index}"
+        # Identical bodies can inherit different towns from revised headlines.
+        if headline_place:
+            material += f"|headline:{headline_place.wording.casefold()}"
+        return "mention:" + hashlib.sha256(material.encode()).hexdigest()[:24]
+
     normalized = re.sub(
         r"\*\*([^*]+)\*\*",
         lambda m: f"\n{m[1]}\n" if m[1].isupper() and len(m[1]) < 100 else m[1],
@@ -489,6 +499,7 @@ def _extract_section_mentions(
             ):
                 place = mentions[preceding_active[-1]].place
             place = place or (heading_place if not victim_subset else None)
+            inherited = None
             if (
                 place is None
                 and not account.separate
@@ -496,6 +507,7 @@ def _extract_section_mentions(
                 and not mixed
                 and title_hazards == (hazard,)
             ):
+                inherited = title_place
                 place = title_place
             if place and (
                 place.wording.casefold() in country_names
@@ -568,10 +580,8 @@ def _extract_section_mentions(
                 time = MentionTime(
                     event_time.isoformat(), event_time, event_time, "exact"
                 )
-            material = f"{source.canonical_url}|{revision}|{hazard}|{len(mentions)}"
             mention = EventMention(
-                mention_id="mention:"
-                + hashlib.sha256(material.encode()).hexdigest()[:24],
+                mention_id=mention_id(hazard, len(mentions), inherited),
                 source=source,
                 disaster=hazard,
                 text=sentence,
@@ -685,10 +695,7 @@ def _extract_section_mentions(
         hazard = title_hazards[0]
         mentions.append(
             EventMention(
-                "mention:"
-                + hashlib.sha256(
-                    f"{source.canonical_url}|{revision}|{hazard}|0".encode()
-                ).hexdigest()[:24],
+                mention_id(hazard, 0, title_place),
                 source,
                 hazard,
                 report_text,
