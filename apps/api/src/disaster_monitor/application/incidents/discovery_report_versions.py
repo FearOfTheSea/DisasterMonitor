@@ -1,6 +1,7 @@
 """Retain changed publisher accounts while deduplicating repeated observations."""
 
 import asyncio
+from datetime import datetime
 
 from disaster_monitor.domain.discovery import (
     AssessedReport,
@@ -9,6 +10,21 @@ from disaster_monitor.domain.discovery import (
     assess_article,
     publisher_article_version,
 )
+
+
+def _edition_order(article: DiscoveryArticle) -> tuple[datetime, bool, datetime, bool]:
+    source = article.source
+    published = (
+        source.published_at if source.publication_precision != "unknown" else None
+    )
+    publisher_clock = source.updated_at or published
+    # On a tied capture, a missing publisher clock cannot outrank a dated edition.
+    return (
+        source.retrieved_at,
+        publisher_clock is not None,
+        publisher_clock or source.retrieved_at,
+        published is not None and source.publication_precision == "exact",
+    )
 
 
 async def assess_article_versions(
@@ -34,11 +50,7 @@ async def assess_article_versions(
     newest = []
     older = []
     for versions in by_url.values():
-        ordered = sorted(
-            versions.values(),
-            key=lambda a: (a.source.retrieved_at, a.source.effective_at),
-            reverse=True,
-        )
+        ordered = sorted(versions.values(), key=_edition_order, reverse=True)
         newest.append(ordered[0])
         older.extend(ordered[1:])
 

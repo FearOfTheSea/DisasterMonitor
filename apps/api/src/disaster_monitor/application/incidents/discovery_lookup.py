@@ -56,5 +56,8 @@ class DiscoveryIncidentLookup:
         if event.geometry is None and event.event_time is not None and self._resolver:
             (event,) = await resolve_event_places((event,), self._resolver, maximum=2)
         return discovery_incident(
-            event, run.finished_at or run.interval.end, scan_id=run.scan_id
+            event,
+            run.finished_at or run.interval.end,
+            scan_id=run.scan_id,
+            issues=run.issues,
         )

@@ -1,5 +1,6 @@
 """Start and inspect independently running publication-window scans."""
 
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -81,9 +82,19 @@ def scan_response(
         default=run.interval.end,
     )
     incidents = tuple(
-        discovery_incident(event, retrieved_at, scan_id=run.scan_id)
+        discovery_incident(event, retrieved_at, scan_id=run.scan_id, issues=run.issues)
         for event in run.events
     )
+    eligibility: Counter[str] = Counter(r.eligibility for r in run.reports)
+    identities = Counter(e.identity_status for e in run.events)
+    counts = Counter(i.disaster for i in incidents)
+    providers = _checked_providers(run)
+    records: Counter[Disaster] = Counter()
+    for report in run.reports:
+        hazards = {m.disaster for m in report.mentions}
+        if report.disaster is not None:
+            hazards.add(report.disaster)
+        records.update(hazards)
     return DiscoveryScanResponse(
         scan_id=run.scan_id,
         reprocessed_from=run.reprocessed_from,
@@ -96,23 +107,17 @@ def scan_response(
         issues=list(run.issues),
         truncated=run.truncated,
         reports_seen=len(run.reports),
-        candidate_count=sum(e.identity_status == "candidate" for e in run.events),
-        associated_event_count=sum(
-            e.identity_status == "associated" for e in run.events
-        ),
-        uncertain_publication_count=sum(
-            r.eligibility == "uncertain_publication" for r in run.reports
-        ),
-        unknown_publication_count=sum(
-            r.eligibility == "unknown_publication" for r in run.reports
-        ),
+        candidate_count=identities["candidate"],
+        associated_event_count=identities["associated"],
+        uncertain_publication_count=eligibility["uncertain_publication"],
+        unknown_publication_count=eligibility["unknown_publication"],
         unlocated_count=sum(item.geometry is None for item in incidents),
         successful_operations=run.successful_operations,
         failed_operations=run.failed_operations,
         acquisition=list(run.acquisition),
         assessment_counts={
             **{
-                status: sum(report.eligibility == status for report in run.reports)
+                status: eligibility[status]
                 for status in (
                     "eligible",
                     "unknown_publication",
@@ -127,12 +132,8 @@ def scan_response(
             "reports_with_fatality_evidence": sum(
                 bool(report.fatality_evidence) for report in run.reports
             ),
-            "associated_events": sum(
-                e.identity_status == "associated" for e in run.events
-            ),
-            "event_candidates": sum(
-                e.identity_status == "candidate" for e in run.events
-            ),
+            "associated_events": identities["associated"],
+            "event_candidates": identities["candidate"],
             "extracted_mentions": sum(len(r.mentions) for r in run.reports),
             "events_with_geometry": sum(
                 event.geometry is not None for event in run.events
@@ -155,15 +156,15 @@ def scan_response(
                     else "unavailable"
                     if run.status == "failed"
                     else "events_found"
-                    if any(i.disaster == disaster for i in incidents)
+                    if counts[disaster]
                     else "no_matching_records",
-                    incident_count=sum(i.disaster == disaster for i in incidents),
-                    providers=_checked_providers(run),
+                    incident_count=counts[disaster],
+                    providers=providers,
                     detail="Publication-window scan; reporting remains "
                     "attributed and unverified.",
                     scan_complete=run.status == "completed",
                     truncated=run.truncated,
-                    records_seen=sum(r.disaster == disaster for r in run.reports),
+                    records_seen=records[disaster],
                 )
                 for disaster in Disaster
             ],

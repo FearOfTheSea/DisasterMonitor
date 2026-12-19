@@ -93,6 +93,10 @@ async def test_combined_episode_scope_survives_storage_and_http_projection(tmp_p
         ).json()
     incidents = response["snapshot"]["incidents"]
     assert {i["disaster"] for i in incidents} == {"flood", "landslide"}
+    coverage = response["snapshot"]["coverage"]
+    assert {
+        c["disaster"]: c["records_seen"] for c in coverage if c["records_seen"]
+    } == {"flood": 1, "landslide": 1}
     reports = [r for i in incidents for r in i["discovery_reports"]]
     assert all(r["claims"] == [] and r["fatality_evidence"] == [] for r in reports)
     accounts = {

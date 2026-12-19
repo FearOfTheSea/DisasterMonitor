@@ -560,19 +560,31 @@ async def test_failed_intermediate_save_is_not_attributed_to_the_provider(tmp_pa
     assert result.events and any("save" in issue for issue in result.issues)
 
 
-async def test_same_capture_clock_prefers_later_publisher_correction_at_limit():
-    initial = article()
-    revised = replace(
-        initial, source=replace(initial.source, updated_at=NOW + timedelta(minutes=1))
-    )
-    reports = await assess_article_versions(
-        (initial, revised),
+@pytest.mark.parametrize("edition", ["day", "unknown", "undated", "correction"])
+async def test_capture_limit_prefers_publisher_clocks_over_retrieval(edition):
+    first = article()
+    source = replace(first.source, published_at=NOW - timedelta(hours=1))
+    preferred = replace(first, source=source)
+    if edition == "correction":
+        other = preferred
+        preferred = replace(
+            first, source=replace(source, updated_at=NOW + timedelta(minutes=1))
+        )
+    else:
+        other = replace(
+            first,
+            source=replace(source, published_at=None)
+            if edition == "undated"
+            else replace(source, publication_precision=edition),
+        )
+    (report,) = await assess_article_versions(
+        (other, preferred),
         (),
         ReportingInterval.at_start(1, NOW),
         country_names=frozenset(),
         limit=1,
     )
-    assert reports[0].article == revised
+    assert report.article == preferred
 
 
 @pytest.mark.parametrize("precision", ["day", "unknown"])

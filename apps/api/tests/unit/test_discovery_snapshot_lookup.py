@@ -71,6 +71,7 @@ async def test_scan_projection_and_lookup_keep_colliding_local_records_separate(
     tmp_path, runs
 ):
     original, newer = runs
+    newer = replace(newer, status="incomplete", issues=("Publisher page missing",))
     store = FileDiscoveryStore(tmp_path)
     await store.save(original)
     await store.save(newer)
@@ -93,7 +94,9 @@ async def test_scan_projection_and_lookup_keep_colliding_local_records_separate(
     assert new.location == "Other District"
     assert new.event_time.day == 19
     assert old.discovery_event == original.events[0]
-    assert new.discovery_event == newer.events[0]
+    assert new.discovery_event == replace(
+        newer.events[0], collection_notices=newer.issues
+    )
     assert await store.read(original.scan_id) == original
 
 

@@ -1,5 +1,6 @@
 """Adapt retained discovery events to the existing incident inspection contract."""
 
+from dataclasses import replace
 from datetime import datetime
 
 from disaster_monitor.application.incidents.models import ActiveIncident
@@ -9,8 +10,19 @@ from disaster_monitor.domain.news import IncidentCandidateStatus
 
 
 def discovery_incident(
-    event: DiscoveryEvent, retrieved_at: datetime, *, scan_id: str
+    event: DiscoveryEvent,
+    retrieved_at: datetime,
+    *,
+    scan_id: str,
+    issues: tuple[str, ...] = (),
 ) -> ActiveIncident:
+    if issues:
+        event = replace(
+            event,
+            collection_notices=tuple(
+                dict.fromkeys((*event.collection_notices, *issues))
+            ),
+        )
     sources = (
         *tuple(report.article.source for report in event.reports),
         *event.supplemental_sources,
