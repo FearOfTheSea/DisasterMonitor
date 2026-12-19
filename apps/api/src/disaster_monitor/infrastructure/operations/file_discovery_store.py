@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import TypeAdapter
 
+from disaster_monitor.application.ports.discovery import UnreadableDiscoveryRun
 from disaster_monitor.domain.discovery import DiscoveryRun
 
 from .thread_io import settled_io
@@ -46,7 +47,10 @@ class FileDiscoveryStore:
             else:
                 finished.append(entry)
                 sources[retained.scan_id] = retained.reprocessed_from
-        ordered = sorted(finished, key=lambda p: p.stat().st_mtime, reverse=True)
+        # A coarse filesystem clock or a rollback must not evict this write.
+        ordered = sorted(
+            finished, key=lambda p: (p == path, p.stat().st_mtime_ns), reverse=True
+        )
         keep.update(entry.stem for entry in ordered[:8])
         # A derived result must not evict the original acquisition it references.
         # Reprocessing always points at the original, so no unbounded chain grows.
@@ -59,9 +63,14 @@ class FileDiscoveryStore:
 
     @staticmethod
     def _load(path: Path) -> DiscoveryRun:
-        run = _CODEC.validate_json(path.read_bytes())
+        try:
+            run = _CODEC.validate_json(path.read_bytes())
+        except ValueError as error:
+            raise UnreadableDiscoveryRun("Unreadable discovery projection.") from error
         if run.scan_id != path.stem:
-            raise ValueError("Retained scan identity does not match its filename.")
+            raise UnreadableDiscoveryRun(
+                "Retained scan identity does not match its filename."
+            )
         return run
 
     def _entries(self) -> Iterator[tuple[Path, DiscoveryRun]]:

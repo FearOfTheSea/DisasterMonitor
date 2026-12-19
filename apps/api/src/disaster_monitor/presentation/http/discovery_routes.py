@@ -188,7 +188,7 @@ def _checked_providers(run: DiscoveryRun) -> list[str]:
 
 
 @contextmanager
-def _scan_update_errors() -> Iterator[None]:
+def _scan_errors() -> Iterator[None]:
     try:
         yield
     except DiscoveryCapacityError as error:
@@ -224,12 +224,9 @@ async def get_scan(
     scans: DiscoveryScansDep,
     reporting_detail: ReportingDetail = "full",
 ) -> DiscoveryScanResponse:
-    try:
-        return scan_response(
-            await scans.get(str(scan_id)), reporting_detail=reporting_detail
-        )
-    except LookupError as error:
-        raise HTTPException(404, str(error)) from error
+    with _scan_errors():
+        run = await scans.get(str(scan_id))
+    return scan_response(run, reporting_detail=reporting_detail)
 
 
 @router.post("/discovery-scans/{scan_id}/reprocess", status_code=202)
@@ -238,7 +235,7 @@ async def reprocess_scan(
     scans: DiscoveryScansDep,
     reporting_detail: ReportingDetail = "full",
 ) -> DiscoveryScanResponse:
-    with _scan_update_errors():
+    with _scan_errors():
         return scan_response(
             await scans.reprocess(str(scan_id)), reporting_detail=reporting_detail
         )
@@ -250,7 +247,7 @@ async def continue_scan(
     scans: DiscoveryScansDep,
     reporting_detail: ReportingDetail = "full",
 ) -> DiscoveryScanResponse:
-    with _scan_update_errors():
+    with _scan_errors():
         return scan_response(
             await scans.continue_collection(str(scan_id)),
             reporting_detail=reporting_detail,

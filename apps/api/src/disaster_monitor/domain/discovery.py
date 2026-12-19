@@ -178,6 +178,12 @@ class DiscoveryEvent:
     identity_status: Literal["candidate", "associated"] = "candidate"
     association_reasons: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        if not self.reports and not self.supplemental_sources:
+            raise ValueError("Discovery events require attributable evidence.")
+        if self.event_time is not None and self.event_time.utcoffset() is None:
+            raise ValueError("Discovery event times must be timezone-aware.")
+
 
 @dataclass(frozen=True, slots=True)
 class AcquisitionAudit:
@@ -239,6 +245,10 @@ class DiscoveryRun:
     acquisition: tuple[AcquisitionAudit, ...] = ()
     reprocessed_from: str | None = None
     collection: CollectionProgress | None = None
+
+    def __post_init__(self) -> None:
+        if self.finished_at is not None and self.finished_at.utcoffset() is None:
+            raise ValueError("Discovery completion times must be timezone-aware.")
 
 
 # Provisional extraction: retain attributed affirmative sentences, never infer deaths

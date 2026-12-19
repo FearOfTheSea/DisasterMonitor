@@ -102,3 +102,20 @@ async def test_unreadable_or_misfiled_scan_does_not_block_recovery_or_get_rewrit
     assert "secret_payload" not in caplog.text
     with pytest.raises(ValueError, match="identity"):
         await store.read(misplaced.stem)
+
+
+async def test_clock_rollback_cannot_evict_the_scan_just_saved(tmp_path):
+    store = FileDiscoveryStore(tmp_path)
+    run = DiscoveryRun(
+        str(uuid4()),
+        ReportingInterval.at_start(7, datetime.now(UTC)),
+        status="completed",
+    )
+    for _ in range(8):
+        await store.save(replace(run, scan_id=str(uuid4())))
+    for path in tmp_path.glob("*.json"):
+        future = path.stat().st_mtime + 3600
+        os.utime(path, (future, future))
+    await store.save(run)
+    assert await store.read(run.scan_id) == run
+    assert len(await store.recent()) == 8

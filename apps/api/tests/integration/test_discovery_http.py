@@ -1,13 +1,21 @@
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
 
 from disaster_monitor.application.incidents.discovery_scan import DiscoveryScanService
-from disaster_monitor.domain.discovery import DiscoveryArticle, DiscoveryBatch
+from disaster_monitor.domain.discovery import (
+    CollectionProgress,
+    DiscoveryArticle,
+    DiscoveryBatch,
+    DiscoveryRun,
+    ReportingInterval,
+)
 from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.infrastructure.operations.file_discovery_store import (
     FileDiscoveryStore,
@@ -18,13 +26,6 @@ NOW = datetime(2026, 10, 17, 12, tzinfo=UTC)
 
 
 def test_scan_coverage_names_checked_acquisition_sources_without_article_worker():
-    from uuid import uuid4
-
-    from disaster_monitor.domain.discovery import (
-        CollectionProgress,
-        DiscoveryRun,
-        ReportingInterval,
-    )
     from disaster_monitor.presentation.http.discovery_routes import scan_response
 
     run = DiscoveryRun(
@@ -370,3 +371,49 @@ async def test_http_scan_retains_unlocated_reports_and_fixed_publication_window(
             )
         assert incident["discovery_reports"][0]["fatality_evidence"]
     await service.aclose()
+
+
+@pytest.mark.parametrize("damage", ["malformed", "unattributed", "naive_time"])
+async def test_damaged_saved_scan_reports_conflict_without_echoing_payload(
+    tmp_path, damage
+):
+    scan_id = str(uuid4())
+    path = tmp_path / f"{scan_id}.json"
+    store = FileDiscoveryStore(tmp_path)
+    await store.save(
+        DiscoveryRun(scan_id, ReportingInterval.at_start(1, NOW), status="completed")
+    )
+    payload = json.loads(path.read_bytes())
+    if damage == "malformed":
+        payload["status"] = "private publisher text"
+    elif damage == "naive_time":
+        payload["finished_at"] = "2026-10-17T12:00:00"
+    else:
+        payload["events"] = [
+            dict(
+                event_id="missing",
+                disaster="flood",
+                location="Riverton",
+                event_time=None,
+                geometry=None,
+                reports=[],
+                independent_origins=0,
+            )
+        ]
+    raw = json.dumps(payload).encode()
+    path.write_bytes(raw)
+    app = create_schema_app()
+    service = DiscoveryScanService((), store)
+    app.state.dependencies = SimpleNamespace(discovery_scans=service)
+    url = f"/api/v1/discovery-scans/{scan_id}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        for response in (await client.post(url + "/reprocess"), await client.get(url)):
+            assert response.status_code == 409
+            assert response.json() == {"detail": "Unreadable discovery projection."}
+        assert (
+            await client.get(f"/api/v1/discovery-scans/{uuid4()}")
+        ).status_code == 404
+    assert path.read_bytes() == raw
