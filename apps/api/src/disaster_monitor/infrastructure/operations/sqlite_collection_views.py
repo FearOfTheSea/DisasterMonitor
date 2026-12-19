@@ -227,7 +227,7 @@ class SQLiteCollectionViews:
             pages_acquired=pages_acquired,
             leads_acquired=len(leads),
             articles_pending=sum(pending(w) for w in retrievals),
-            articles_retrieved=sum(bool(a.text) for a in evidence),
+            articles_retrieved=sum(bool(a.text.strip()) for a in evidence),
             articles_unavailable=unavailable,
             retry_at=datetime.fromtimestamp(min(retries), UTC) if retries else None,
             can_continue=bool(remaining or capacity_stopped),

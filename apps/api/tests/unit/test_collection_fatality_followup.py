@@ -34,6 +34,8 @@ LEAD = NewsFeedItem(
     [
         ("An earthquake struck Lakeview. Fifteen homes were damaged.", True),
         ("One person died after the earthquake struck Lakeview.", False),
+        ("An earthquake struck Lakeview. Floods killed three in Riverton.", True),
+        ("Floods killed three in Riverton.", True),
         ("No deaths were reported after the earthquake.", True),
         ("The death toll after the earthquake is unknown.", True),
         ("Forecast: an earthquake could leave four people dead.", True),

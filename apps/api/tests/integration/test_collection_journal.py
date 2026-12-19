@@ -338,8 +338,9 @@ async def test_capacity_preserves_unacknowledged_page_for_a_later_configured_lim
     assert await configured.commit_page(resumed, page, now=NOW)
 
 
+@pytest.mark.parametrize("text, readable", [("Flood report", 1), (" \n\n", 0)])
 async def test_duplicate_captures_only_need_one_evidence_slot_and_preserve_work_links(
-    tmp_path,
+    tmp_path, text, readable
 ):
     path = tmp_path / "jobs.sqlite"
     store = SQLiteCollectionJournal(path, maximum_leads=1)
@@ -347,7 +348,7 @@ async def test_duplicate_captures_only_need_one_evidence_slot_and_preserve_work_
     await store.attach(
         scan, (partition("first"), partition("second")), now=NOW, budget=10
     )
-    report = capture()
+    report = replace(capture(), text=text)
     first = await store.claim("search", "one", now=NOW)
     assert await store.commit_page(
         first, CollectionPage(articles=(report, report)), now=NOW
@@ -360,6 +361,7 @@ async def test_duplicate_captures_only_need_one_evidence_slot_and_preserve_work_
     assert await store.commit_article(retrieval, report, now=NOW)
     snapshot = await store.snapshot(scan.scan_id, now=NOW)
     assert snapshot.articles == (report,)
+    assert snapshot.progress.articles_retrieved == readable
     assert snapshot.progress.pages_acquired == 2
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT COUNT(*) FROM work_evidence").fetchone()[0] == 3

@@ -13,6 +13,7 @@ from disaster_monitor.domain.discovery import (
     DiscoveryArticle,
     DiscoveryRun,
 )
+from disaster_monitor.domain.hazards.news_classification import disasters_in_text
 from disaster_monitor.domain.mention_extraction import extract_mentions
 from disaster_monitor.domain.news import NewsFeedItem
 
@@ -27,6 +28,13 @@ def fatality_hint_needs_followup(lead: NewsFeedItem, article: DiscoveryArticle) 
     """Seek other wording for an unresolved hint; never promote the hint to a claim."""
     if not lead_retrieval_priority(lead):
         return False
+    # A casualty account for a different hazard cannot resolve this lead.
+    hazards = {
+        hazard
+        for text in (lead.title, lead.search_title, lead.discovery_hint)
+        if text
+        for hazard in disasters_in_text(text)
+    }
     mentions = extract_mentions(
         article.text,
         article.source,
@@ -38,6 +46,7 @@ def fatality_hint_needs_followup(lead: NewsFeedItem, article: DiscoveryArticle) 
         claim.fact.category == "fatalities" and claim.fact.value not in ("0", "Unknown")
         for mention in mentions
         if mention.role in ("reported", "ongoing", "historical")
+        if not hazards or mention.disaster in hazards
         for claim in mention.claims
     )
 

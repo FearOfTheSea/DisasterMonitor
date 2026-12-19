@@ -17,7 +17,8 @@ from disaster_monitor.infrastructure.news.request_schedule import (
 NOW = datetime(2026, 10, 18, tzinfo=UTC)
 
 
-async def test_empty_report_body_is_not_presented_as_successful_text_extraction():
+@pytest.mark.parametrize("body", ["", "  \n<br>\n<p> </p>"])
+async def test_empty_report_body_is_not_presented_as_successful_text_extraction(body):
     def respond(request):
         return httpx.Response(
             200,
@@ -29,7 +30,8 @@ async def test_empty_report_body_is_not_presented_as_successful_text_extraction(
                             "title": "Flood situation report",
                             "url": "https://reliefweb.int/node/123",
                             "date": {"original": "2026-10-17T00:00:00Z"},
-                            "body": "",
+                            "body": body,
+                            "source": [{"name": "   "}],
                         }
                     }
                 ],
@@ -48,6 +50,7 @@ async def test_empty_report_body_is_not_presented_as_successful_text_extraction(
         ]
     article = batches[0].articles[0]
     assert not article.text
+    assert article.source.publisher == "ReliefWeb (origin unknown)"
     assert "no report text" in article.access_issue.lower()
     assert "midnight" in article.access_issue.lower()
 

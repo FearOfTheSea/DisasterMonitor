@@ -291,16 +291,18 @@ def _article(item: Any, *, retrieved_at: datetime) -> DiscoveryArticle | None:
     sources = fields.get("source")
     sources = sources if isinstance(sources, list) else []
     names = [
-        source["name"]
+        source["name"].strip()
         for source in sources
-        if isinstance(source, dict) and isinstance(source.get("name"), str)
+        if isinstance(source, dict)
+        and isinstance(source.get("name"), str)
+        and source["name"].strip()
     ]
     body = fields.get("body")
     text = (
         "\n".join(
             sanitize_provider_text(line, limit=20_000)
             for line in body[:40_000].splitlines()
-        )[:20_000]
+        ).strip()[:20_000]
         if isinstance(body, str)
         else ""
     )
