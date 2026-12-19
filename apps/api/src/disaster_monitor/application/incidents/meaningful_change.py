@@ -1,9 +1,11 @@
 """Deterministic evidence-change tracking for incident recency."""
 
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime
 
 from disaster_monitor.application.incidents.models import ActiveIncident
+from disaster_monitor.domain.evidence_types import SourceReference
 
 
 def mark_meaningful_changes(
@@ -33,11 +35,26 @@ def _identity(incident: ActiveIncident) -> tuple[str, str]:
     return incident.disaster.value, stable_id.casefold()
 
 
+def _attribution(source: SourceReference) -> tuple[str, ...]:
+    # Re-fetch times and snapshot pointers alone do not change an incident.
+    return (
+        source.source_id,
+        source.canonical_url,
+        source.publisher,
+        source.title,
+        source.authority.value,
+        source.publication_precision,
+    )
+
+
 def _evidence_signature(incident: ActiveIncident) -> tuple[object, ...]:
     geometry = incident.geometry
     return (
         incident.disaster.value,
         incident.event_time,
+        incident.event_time_end,
+        incident.event_time_precision,
+        _attribution(incident.source),
         incident.location,
         incident.country,
         (
@@ -46,18 +63,20 @@ def _evidence_signature(incident: ActiveIncident) -> tuple[object, ...]:
             else (
                 geometry.kind.value,
                 geometry.coordinates,
-                geometry.source.source_id,
+                geometry.description,
+                geometry.estimated,
+                _attribution(geometry.source),
             )
         ),
-        tuple(
-            (item.kind.value, item.value, item.unit, item.source.source_id)
+        Counter(
+            (item.kind.value, item.value, item.unit, _attribution(item.source))
             for item in incident.measurements
         ),
-        incident.provider_ids,
-        incident.lineage_ids,
+        frozenset(incident.provider_ids),
+        frozenset(incident.lineage_ids),
         incident.activity_status.value,
         incident.verification_status.value,
-        tuple(item.source_id for item in incident.evidence_sources),
+        frozenset(_attribution(item) for item in incident.evidence_sources),
     )
 
 

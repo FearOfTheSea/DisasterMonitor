@@ -28,13 +28,16 @@ from .active_incidents_support import (
 )
 
 
-def _service(provider: FakeWorldwideProvider) -> ActiveIncidentsService:
+def _service(
+    provider: FakeWorldwideProvider, *, now=NOW, store=None
+) -> ActiveIncidentsService:
     return ActiveIncidentsService(
         ProviderRegistry(
             (_registration("View source", provider, Disaster.EARTHQUAKE),)
         ),
         country_catalog=StaticCountryCatalog(),
-        clock=lambda: NOW,
+        clock=lambda: now,
+        projection_store=store,
     )
 
 
@@ -270,44 +273,44 @@ async def test_historical_view_uses_explicit_utc_occurrence_interval() -> None:
     assert result.historical_limitations
 
 
-@pytest.mark.asyncio
-async def test_recently_changed_ignores_source_timestamp_only_updates() -> None:
-    incident = _event(
-        "view-source",
-        Disaster.EARTHQUAKE,
-        "stable-quake",
-        NOW - timedelta(days=20),
+@pytest.mark.parametrize("change", ["clock", "title", "url", "estimated", "end"])
+async def test_recently_updated_tracks_evidence_but_ignores_observation_clocks(change):
+    now = NOW - timedelta(days=4)
+    event = _event(
+        "view-source", Disaster.EARTHQUAKE, "stable-quake", NOW - timedelta(days=6)
     )
-    timestamp_only = replace(
-        incident,
-        source=replace(incident.source, updated_at=NOW),
+    original = replace(event.source, retrieved_at=now)
+    event = replace(
+        event, source=original, geometry=replace(event.geometry, source=original)
     )
-    repository = InMemoryOperationalRepository()
-    registry = ProviderRegistry(
-        (
-            _registration(
-                "View source",
-                FakeWorldwideProvider("view-source", ProviderBatch((timestamp_only,))),
-                Disaster.EARTHQUAKE,
-            ),
-        )
-    )
-    await ActiveIncidentsService(
-        registry,
-        country_catalog=StaticCountryCatalog(),
-        clock=lambda: NOW - timedelta(days=10),
-        projection_store=repository,
-    ).refresh(ActiveIncidentsQuery(time_window_days=30))
-    unchanged = await ActiveIncidentsService(
-        registry,
-        country_catalog=StaticCountryCatalog(),
-        clock=lambda: NOW,
-        projection_store=repository,
-    ).refresh(
-        ActiveIncidentsQuery(time_window_days=7, view=IncidentView.RECENTLY_UPDATED)
-    )
+    provider = FakeWorldwideProvider("view-source", ProviderBatch((event,)))
+    store = InMemoryOperationalRepository()
+    first = await _service(provider, now=now, store=store).refresh()
+    assert len(first.incidents) == 1
 
-    assert unchanged.incidents == ()
+    now = NOW
+    source = replace(original, updated_at=now, retrieved_at=now, snapshot_id="new")
+    if change == "title":
+        source = replace(source, title="Corrected bulletin")
+    if change == "url":
+        source = replace(source, canonical_url="https://view-source.example/corrected")
+    revised = replace(
+        event,
+        source=source,
+        geometry=replace(
+            event.geometry, source=source, estimated=change == "estimated"
+        ),
+        event_time_end=event.event_time + timedelta(hours=1)
+        if change == "end"
+        else None,
+    )
+    provider.result = ProviderBatch((revised,))
+    service = _service(provider, store=store)
+    query = ActiveIncidentsQuery(view=IncidentView.RECENTLY_UPDATED, time_window_days=1)
+    refreshed = await service.refresh(query)
+    assert len(refreshed.incidents) == int(change != "clock")
+    all_rows = await service.execute(ActiveIncidentsQuery(time_window_days=30))
+    assert len(all_rows.incidents) == 1
 
 
 def test_explicit_occurrence_interval_is_fail_closed() -> None:

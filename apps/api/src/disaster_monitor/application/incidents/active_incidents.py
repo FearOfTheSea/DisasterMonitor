@@ -247,18 +247,18 @@ class ActiveIncidentsService:
                 "The incident identifier is ambiguous: it matches multiple "
                 "physical events."
             )
-        if not matches:
-            retained = (
-                self._identities.lookup(identifier, now=self._clock())
-                if self._identities
-                else None
-            )
-            if retained:
-                return retained
-            raise LookupError(
-                "Incident is unavailable in the retained source snapshots."
-            )
-        return matches[0]
+        # A split can keep the old physical ID on one current row. The
+        # retained assignment still has to reject that ambiguous link.
+        retained = (
+            self._identities.lookup(identifier, now=self._clock())
+            if self._identities
+            else None
+        )
+        if matches:
+            return matches[0]
+        if retained:
+            return retained
+        raise LookupError("Incident is unavailable in the retained source snapshots.")
 
     async def reporting_text(
         self, incident: ActiveIncident, capture_id: str, *, offset: int = 0

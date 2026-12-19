@@ -1,8 +1,12 @@
 import asyncio
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
+from disaster_monitor.application.incidents.active_incidents import (
+    ActiveIncidentsService,
+)
 from disaster_monitor.application.incidents.identity_assignments import (
     IncidentIdentityAssignments,
 )
@@ -10,7 +14,17 @@ from disaster_monitor.application.incidents.models import (
     ActiveIncident,
     ActiveIncidentsSnapshot,
 )
+from disaster_monitor.application.incidents.projection_codec import (
+    snapshot_to_projection,
+)
+from disaster_monitor.application.sources.provider_registry import ProviderRegistry
 from disaster_monitor.domain.disaster import Disaster, ProviderTier
+from disaster_monitor.infrastructure.geography.static_country_catalog import (
+    StaticCountryCatalog,
+)
+from disaster_monitor.infrastructure.operations.memory_repository import (
+    InMemoryOperationalRepository,
+)
 
 from .active_incidents_support import NOW, _source
 
@@ -80,6 +94,22 @@ async def test_split_cluster_makes_old_link_ambiguous(left):
     assert registry.lookup("usgs:1", now=NOW).physical_event_id == left
     with pytest.raises(ValueError, match="ambiguous"):
         registry.lookup("physical:old", now=NOW)
+
+    repository = InMemoryOperationalRepository()
+    await repository.append_incident_projection(
+        snapshot_to_projection(updated, created_at=NOW)
+    )
+    reader = ActiveIncidentsService(
+        ProviderRegistry(()),
+        country_catalog=StaticCountryCatalog(),
+        clock=lambda: NOW,
+        projection_store=repository,
+        read_from_projection=True,
+        identity_store=store,
+    )
+    assert (await reader.lookup("usgs:1")).event_id == "usgs:1"
+    with pytest.raises(ValueError, match="ambiguous"):
+        await reader.lookup("physical:old")
 
 
 async def test_failed_write_does_not_publish_or_reuse_uncommitted_aliases():
@@ -163,3 +193,16 @@ async def test_same_provider_geometry_keeps_exact_source_after_restart():
     await IncidentIdentityAssignments(store).stabilize(snapshot(value))
     restored = IncidentIdentityAssignments(store).lookup("usgs:1", now=NOW)
     assert restored.geometry.source == map_source
+
+
+async def test_expired_alias_does_not_revive_when_a_physical_key_is_reused():
+    store = Store()
+    registry = IncidentIdentityAssignments(store)
+    await registry.stabilize(snapshot(row("old", "physical:1", ("usgs:old",))))
+    later = NOW + timedelta(days=31)
+    assert registry.lookup("usgs:old", now=later) is None
+    new = row("new", "physical:1", ("usgs:new",))
+    await registry.stabilize(replace(snapshot(new), retrieved_at=later))
+    reopened = IncidentIdentityAssignments(store)
+    assert reopened.lookup("physical:1", now=later) == new
+    assert reopened.lookup("usgs:old", now=later) is None

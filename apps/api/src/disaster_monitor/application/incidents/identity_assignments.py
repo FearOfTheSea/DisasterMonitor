@@ -78,22 +78,32 @@ class IncidentIdentityAssignments:
     ) -> ActiveIncidentsSnapshot:
         async with self._lock:
             now = snapshot.retrieved_at
+            # Drop expired links before assigning IDs. Seeing the same physical
+            # key again must not renew provider aliases from a former cluster.
+            seen = {
+                key: when
+                for key, when in self._seen.items()
+                if now - when <= timedelta(days=30)
+            }
             proposed = []
             for incident in snapshot.incidents:
                 known = {
                     identity
                     for alias in _aliases(incident)
                     for identity in self._aliases.get(alias, ())
-                    if identity in self._incidents
+                    if identity in seen
                     and self._incidents[identity].disaster is incident.disaster
-                    and now - self._seen[identity] <= timedelta(days=30)
                 }
                 proposed.append(next(iter(known)) if len(known) == 1 else None)
             counts = Counter(value for value in proposed if value)
             # Readers must see only the last successfully persisted assignment.
             incidents = self._incidents.copy()
-            seen = self._seen.copy()
-            aliases = self._aliases.copy()
+            live_ids = set(seen)
+            aliases = {
+                key: live
+                for key, values in self._aliases.items()
+                if (live := values & live_ids)
+            }
             current_aliases: dict[str, set[str]] = {}
             rows = []
             for incident, identity in zip(snapshot.incidents, proposed, strict=True):
@@ -129,11 +139,7 @@ class IncidentIdentityAssignments:
                     incidents.pop(previous, None)
                     seen.pop(previous, None)
             sorted_keys = sorted(seen, key=lambda key: (seen[key], key), reverse=True)
-            retained = {
-                key
-                for key in sorted_keys[: self._maximum_records]
-                if now - seen[key] <= timedelta(days=30)
-            }
+            retained = set(sorted_keys[: self._maximum_records])
             incidents = {
                 key: value for key, value in incidents.items() if key in retained
             }
