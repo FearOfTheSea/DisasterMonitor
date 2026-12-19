@@ -56,6 +56,11 @@ class ActiveIncidentsQuery:
     occurrence_start: datetime | None = None
     occurrence_end: datetime | None = None
 
+    @property
+    def acquisition_days(self) -> int:
+        """Views that depend on activity or revisions share a wider source scan."""
+        return self.time_window_days if self.view is IncidentView.RECENT else 30
+
     def __post_init__(self) -> None:
         for name, value, maximum in (
             ("page_size", self.page_size if self.page_size is not None else 1, 100),
@@ -167,6 +172,11 @@ class DisasterIncidentCoverage:
     scan_complete: bool = True
     records_seen: int = 0
     truncated: bool = False
+
+    def __post_init__(self) -> None:
+        # Legacy projections also defaulted unavailable scans to complete.
+        if self.state is IncidentCoverageState.UNAVAILABLE:
+            object.__setattr__(self, "scan_complete", False)
 
 
 @dataclass(frozen=True, slots=True)

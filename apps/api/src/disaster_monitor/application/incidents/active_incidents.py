@@ -346,7 +346,7 @@ class ActiveIncidentsService:
             await self._candidate_store.latest_incident_candidates(
                 since=(
                     bounded_query.occurrence_start
-                    or now - timedelta(days=bounded_query.time_window_days)
+                    or now - timedelta(days=bounded_query.acquisition_days)
                 )
             )
             if self._candidate_store is not None
@@ -442,7 +442,7 @@ class ActiveIncidentsService:
                 "operator review is required before it can be served.",
             )
         self._remember_snapshot(snapshot, projection.payload_json)
-        return page_snapshot(self._with_freshness(snapshot), query)
+        return self._retained_page(snapshot, query)
 
     def _with_freshness(
         self, snapshot: ActiveIncidentsSnapshot
@@ -485,8 +485,54 @@ class ActiveIncidentsService:
             )
         if not cursor.matches_query(query):
             raise ValueError("The incident cursor does not match the query.")
-        return page_snapshot(
-            self._with_freshness(snapshot), query, offset=cursor.offset
+        return self._retained_page(snapshot, query, offset=cursor.offset)
+
+    def _retained_page(
+        self,
+        snapshot: ActiveIncidentsSnapshot,
+        query: ActiveIncidentsQuery,
+        *,
+        offset: int = 0,
+    ) -> ActiveIncidentsSnapshot:
+        page = page_snapshot(self._with_freshness(snapshot), query, offset=offset)
+        if not self._read_from_projection:
+            return page
+        # Only the default live acquisition is published to the durable store.
+        days = ActiveIncidentsQuery().time_window_days
+        end = snapshot.retrieved_at
+        if query.occurrence_start is not None:
+            covered = (
+                query.occurrence_start >= end - timedelta(days=days)
+                and query.occurrence_end is not None
+                and query.occurrence_end <= end
+            )
+        elif query.view is IncidentView.HISTORICAL:
+            covered = query.time_window_days <= days
+        else:
+            covered = query.acquisition_days <= days
+        if covered:
+            return page
+        notice = (
+            f"The scheduled incident scan covers only the {days} days ending at "
+            "retrieval. Events or updates outside this interval may be missing."
+        )
+        return replace(
+            page,
+            warnings=(*page.warnings, notice),
+            coverage=tuple(
+                row
+                if row.state is IncidentCoverageState.UNAVAILABLE
+                else replace(
+                    row,
+                    state=IncidentCoverageState.DEGRADED,
+                    scan_complete=False,
+                    truncated=True,
+                    detail=f"{row.detail} {notice}"
+                    if row.state is IncidentCoverageState.DEGRADED
+                    else notice,
+                )
+                for row in page.coverage
+            ),
         )
 
 
@@ -519,7 +565,7 @@ def _empty_projection_snapshot(
 def _acquisition_key(query: ActiveIncidentsQuery) -> str:
     return json.dumps(
         {
-            "days": query.time_window_days if query.view is IncidentView.RECENT else 30,
+            "days": query.acquisition_days,
             "limit": query.acquisition_limit_per_disaster,
             "historical": query.view is IncidentView.HISTORICAL,
             "start": query.occurrence_start.isoformat()

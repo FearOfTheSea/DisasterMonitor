@@ -463,3 +463,79 @@ async def test_same_time_projection_corrections_stay_ordered_across_restarts(
         assert read.incidents[0].location == location
         replay = await writer.refresh()
         assert replay.snapshot_version == written.snapshot_version
+
+
+async def test_shared_acquisition_keeps_news_outside_first_views_display_window():
+    repository = InMemoryOperationalRepository()
+    candidate = wildfire_candidate()
+    earlier = NOW - timedelta(days=12)
+    await repository.append_incident_candidate(
+        replace(
+            candidate,
+            news_break_at=earlier,
+            event_time=earlier,
+            sources=(replace(candidate.sources[0], published_at=earlier),),
+        )
+    )
+    service = ActiveIncidentsService(
+        ProviderRegistry(()),
+        country_catalog=StaticCountryCatalog(),
+        clock=lambda: NOW,
+        candidate_store=repository,
+    )
+    await service.execute(ActiveIncidentsQuery(view=IncidentView.RECENTLY_UPDATED))
+    recent = await service.execute(ActiveIncidentsQuery(time_window_days=30))
+    assert [item.event_id for item in recent.incidents] == [candidate.candidate_id]
+    coverage = next(c for c in recent.coverage if c.disaster is Disaster.WILDFIRE)
+    assert not coverage.scan_complete
+
+
+@pytest.mark.parametrize("view", [IncidentView.RECENT, IncidentView.HISTORICAL])
+async def test_durable_pages_disclose_windows_outside_scheduled_coverage(
+    saved_quakes, view
+):
+    reader = projected_service(saved_quakes, NOW)
+    query = ActiveIncidentsQuery(view=view, time_window_days=30, page_size=1)
+    first = await reader.execute(query)
+    second = await reader.execute(replace(query, cursor=first.next_cursor))
+    for page in (first, second):
+        coverage = next(c for c in page.coverage if c.disaster is Disaster.EARTHQUAKE)
+        assert not coverage.scan_complete and coverage.truncated
+        assert any("7 days" in warning for warning in page.warnings)
+    normal = await reader.execute()
+    assert next(
+        c for c in normal.coverage if c.disaster is Disaster.EARTHQUAKE
+    ).scan_complete
+    assert not any("7 days" in warning for warning in normal.warnings)
+
+
+@pytest.mark.parametrize(
+    "start,end,complete", [(7, 0, True), (9, 8, False), (1, -1, False)]
+)
+async def test_projection_coverage_uses_explicit_historical_bounds(
+    saved_quakes, start, end, complete
+):
+    page = await projected_service(saved_quakes, NOW).execute(
+        ActiveIncidentsQuery(
+            view=IncidentView.HISTORICAL,
+            occurrence_start=NOW - timedelta(days=start),
+            occurrence_end=NOW - timedelta(days=end),
+        )
+    )
+    quake = next(c for c in page.coverage if c.disaster is Disaster.EARTHQUAKE)
+    assert quake.scan_complete is complete
+
+
+async def test_legacy_unavailable_provider_does_not_report_complete_scan(saved_quakes):
+    record = await saved_quakes.latest_incident_projection()
+    payload = json.loads(record.payload_json)
+    for row in payload["coverage"]:
+        if row["state"] == "unavailable":
+            row.pop("scan_complete")
+    saved_quakes.incident_projections[record.projection_id] = replace(
+        record, payload_json=json.dumps(payload)
+    )
+    page = await projected_service(saved_quakes, NOW).execute()
+    assert not next(
+        c for c in page.coverage if c.disaster is Disaster.FLOOD
+    ).scan_complete

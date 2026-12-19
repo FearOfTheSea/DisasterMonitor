@@ -29,7 +29,6 @@ from disaster_monitor.application.incidents.models import (
     DisasterIncidentCoverage,
     IncidentCoverageState,
     IncidentRetrievalResult,
-    IncidentView,
 )
 from disaster_monitor.application.incidents.retrieval_projection import (
     country_incident,
@@ -211,16 +210,7 @@ class IncidentRetrieval:
     ) -> IncidentRetrievalResult:
         provider_query = WorldwideDisasterQuery(
             disaster=disaster,
-            time_window_days=(
-                30
-                if query.view
-                in {
-                    IncidentView.ONGOING,
-                    IncidentView.RECENTLY_UPDATED,
-                    IncidentView.HISTORICAL,
-                }
-                else query.time_window_days
-            ),
+            time_window_days=query.acquisition_days,
             limit=query.acquisition_limit_per_disaster,
             occurrence_start=query.occurrence_start,
             occurrence_end=query.occurrence_end,

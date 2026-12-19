@@ -94,6 +94,7 @@ async def test_aggregates_supported_disasters_and_orders_newest_then_identity() 
     assert _coverage(snapshot)[Disaster.WILDFIRE].state is (
         IncidentCoverageState.UNAVAILABLE
     )
+    assert not _coverage(snapshot)[Disaster.WILDFIRE].scan_complete
     assert snapshot.retrieved_at == NOW
     assert earthquake.queries[0][0].limit == 500
     assert flood.queries[0][0].limit == 500
