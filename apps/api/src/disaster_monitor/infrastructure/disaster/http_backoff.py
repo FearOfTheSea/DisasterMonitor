@@ -36,7 +36,7 @@ def retry_after_seconds(value: str | None) -> float | None:
         seconds = float(value)
     except ValueError:
         try:
-            return max(0, (parsedate_to_datetime(value) - now).total_seconds())
+            seconds = max(0, (parsedate_to_datetime(value) - now).total_seconds())
         except (ValueError, TypeError, OverflowError):
             return None
     if 0 <= seconds < (datetime.max.replace(tzinfo=UTC) - now).total_seconds():

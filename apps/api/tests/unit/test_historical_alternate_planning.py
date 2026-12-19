@@ -97,3 +97,12 @@ def test_retrospective_subject_is_a_raw_search_hint_not_an_asserted_place(verb):
     parts = plan_alternate_reports(task, (HISTORICAL,), observed_at=NOW)
     assert parts[1].query == 'flood "The local council"'
     assert len(parts) == 2
+
+
+@pytest.mark.parametrize("hint", [datetime.min, datetime.max])
+def test_unusable_index_calendar_does_not_block_alternate_reports(hint):
+    task = work(hint.replace(tzinfo=UTC))
+    providers = (HISTORICAL, RECENT)
+    assert plan_alternate_reports(
+        task, providers, observed_at=NOW
+    ) == plan_alternate_reports(work(None), providers, observed_at=NOW)

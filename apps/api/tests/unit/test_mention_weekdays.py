@@ -67,11 +67,27 @@ def test_update_activity_and_forecast_weekdays_do_not_become_onset(text):
     assert all(m.time is None for m in extract_mentions(text, SOURCE))
 
 
-def test_weekday_without_publication_reference_is_preserved_without_inventing_a_date():
-    source = replace(SOURCE, published_at=None, publication_precision="unknown")
-    (mention,) = extract_mentions("Floods hit Lakeview on Wednesday.", source)
-    assert mention.time.wording == "Wednesday"
+@pytest.mark.parametrize(
+    "source",
+    [
+        replace(SOURCE, published_at=None, publication_precision="unknown"),
+        replace(SOURCE, publication_precision="unknown"),
+        replace(SOURCE, published_at=datetime.min.replace(tzinfo=UTC)),
+        replace(SOURCE, published_at=datetime.max.replace(tzinfo=UTC)),
+    ],
+)
+@pytest.mark.parametrize("wording", ["Wednesday", "17 October"])
+def test_relative_dates_require_a_usable_publication_reference(source, wording):
+    (mention,) = extract_mentions(f"Floods hit Lakeview on {wording}.", source)
+    assert mention.time.wording == wording
     assert mention.time.start is None
+
+
+def test_explicit_date_survives_unknown_publication_without_inferred_history():
+    source = replace(SOURCE, publication_precision="unknown")
+    (mention,) = extract_mentions("Floods hit Lakeview on 17 October 2025.", source)
+    assert mention.time.start == datetime(2025, 10, 17, tzinfo=UTC)
+    assert mention.role == "reported"
 
 
 def test_legacy_photo_caption_date_cannot_establish_occurrence_onset():
@@ -181,3 +197,28 @@ def test_calendar_weekday_after_a_place_is_not_part_of_its_name(weekday, date):
 def test_weekday_words_in_place_names_survive_without_an_attached_calendar_date(place):
     (mention,) = extract_mentions(f"A landslide in {place} killed one person.", SOURCE)
     assert mention.place.wording == place
+
+
+@pytest.mark.parametrize(
+    "wording,last",
+    [
+        ("17 October, 2025", 17),
+        ("17th October 2025", 17),
+        ("October 17th, 2025", 17),
+        ("October 17–18, 2025", 18),
+        ("17th to 18th October, 2025", 18),
+    ],
+)
+def test_explicit_calendar_date_keeps_publisher_year_and_range(wording, last):
+    (mention,) = extract_mentions(f"Floods hit Lakeview on {wording}.", SOURCE)
+    assert mention.role == "historical"
+    assert mention.time.wording == wording
+    assert mention.time.start == datetime(2025, 10, 17, tzinfo=UTC)
+    assert mention.time.end == datetime(2025, 10, last + 1, tzinfo=UTC)
+    assert not mention.time.year_inferred
+
+
+@pytest.mark.parametrize("wording", ["12–11 October 2025", "October 17–32, 2025"])
+def test_invalid_calendar_range_is_preserved_without_an_onset(wording):
+    (mention,) = extract_mentions(f"Floods hit Lakeview on {wording}.", SOURCE)
+    assert mention.time.wording == wording and mention.time.start is None

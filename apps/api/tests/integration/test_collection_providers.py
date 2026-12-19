@@ -221,7 +221,9 @@ async def test_bad_gdelt_rows_do_not_discard_valid_leads():
     assert page.notices == ("GDELT excluded 3 invalid leads.",)
 
 
-@pytest.mark.parametrize("header", ["inf", "NaN", "1e300", "9" * 20])
+@pytest.mark.parametrize(
+    "header", ["inf", "NaN", "1e300", "9" * 20, "Fri, 31 Dec 9999 23:59:59 -1200"]
+)
 async def test_unusable_retry_delay_preserves_rate_limit_with_default_backoff(header):
     with pytest.raises(CollectionProviderError) as caught:
         await gdelt_page(httpx.Response(429, headers={"Retry-After": header}))

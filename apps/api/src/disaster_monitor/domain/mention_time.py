@@ -46,15 +46,16 @@ _MONTH_PERIOD = re.compile(
 )
 
 
-DAY_MONTH_DATE = re.compile(
-    rf"\b(?P<day>\d{{1,2}})(?:(?:[-–]|\s+to\s+)(?P<last>\d{{1,2}}))?\s+(?P<month>{MONTH_WORDING})(?:\s+(?P<year>20\d{{2}}|19\d{{2}}))?(?!\w)",
-    re.I,
+_DAY_OR_RANGE = (
+    r"(?P<day>\d{1,2})(?:st|nd|rd|th)?"
+    r"(?:(?:[-–]|\s+to\s+)(?P<last>\d{1,2})(?:st|nd|rd|th)?)?"
 )
-
-
+_OPTIONAL_YEAR = r"(?:,?\s+(?P<year>(?:19|20)\d{2}))?(?!\w)"
+DAY_MONTH_DATE = re.compile(
+    rf"\b{_DAY_OR_RANGE}\s+(?P<month>{MONTH_WORDING}){_OPTIONAL_YEAR}", re.I
+)
 MONTH_DAY_DATE = re.compile(
-    rf"\b(?P<month>{MONTH_WORDING})\s+(?P<day>\d{{1,2}})(?:,?\s+(?P<year>20\d{{2}}|19\d{{2}}))?\b",
-    re.I,
+    rf"\b(?P<month>{MONTH_WORDING})\s+{_DAY_OR_RANGE}{_OPTIONAL_YEAR}", re.I
 )
 
 
@@ -214,7 +215,20 @@ def _month_period(text: str) -> MentionTime | None:
     )
 
 
+def _publication_reference(source: SourceReference) -> datetime | None:
+    # Placeholder timestamps cannot anchor a weekday or supply a missing year.
+    publication = source.published_at
+    if (
+        source.publication_precision == "unknown"
+        or publication is None
+        or publication.year in (datetime.min.year, datetime.max.year)
+    ):
+        return None
+    return publication
+
+
 def historical_occurrence(text: str, source: SourceReference) -> bool:
+    publication = _publication_reference(source)
     if _distinct_earlier_period(text) is not None:
         return True
     month = _month_period(text)
@@ -232,11 +246,11 @@ def historical_occurrence(text: str, source: SourceReference) -> bool:
             re.I,
         )
     ) or bool(
-        source.published_at
+        publication
         and (
-            any(int(y) < source.published_at.year for y in occurrence_years(text))
-            or any(year < source.published_at.year for year in dated_years)
-            or (month and month.start and month.start.year < source.published_at.year)
+            any(int(y) < publication.year for y in occurrence_years(text))
+            or any(year < publication.year for year in dated_years)
+            or (month and month.start and month.start.year < publication.year)
         )
     )
 
@@ -257,7 +271,7 @@ def mention_time(text: str, source: SourceReference) -> MentionTime | None:
             weekday = weekdays[0]
             if re.search(r"\b(?:next|every|each)\s*$", text[: weekday.start()], re.I):
                 return None
-            publication = source.published_at
+            publication = _publication_reference(source)
             if publication is None or historical_occurrence(text, source):
                 return MentionTime(weekday[0])
             target = next(
@@ -296,7 +310,7 @@ def mention_time(text: str, source: SourceReference) -> MentionTime | None:
         return _unresolved_period(text, matches)
     match = matches[0]
     year = match["year"]
-    publication = source.published_at
+    publication = _publication_reference(source)
     if year is None and publication is None:
         return MentionTime(match.group())
     month = next(
@@ -313,12 +327,11 @@ def mention_time(text: str, source: SourceReference) -> MentionTime | None:
         )
         if year is None and publication and start > publication + timedelta(days=1):
             start = start.replace(year=start.year - 1)
-        last = match.groupdict().get("last")
-        end = (
-            start.replace(day=int(last)) + timedelta(days=1)
-            if last
-            else start + timedelta(days=1)
-        )
+        last = match["last"]
+        final = start.replace(day=int(last)) if last else start
+        if final < start:
+            return MentionTime(match.group())
+        end = final + timedelta(days=1)
         return MentionTime(
             match.group(), start, end, "range" if last else "day", year is None
         )

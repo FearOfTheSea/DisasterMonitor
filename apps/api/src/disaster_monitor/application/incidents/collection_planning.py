@@ -207,16 +207,18 @@ def plan_alternate_reports(
             context = hazards[0].value.replace("_", " ") + ' "' + subject[1] + '"'
             queries = tuple(dict.fromkeys((*queries, context)))
     alternatives = tuple(p for p in providers if p.supports_alternates)
-    historical = bool(
-        lead.indexed_at and observed_at - lead.indexed_at >= timedelta(days=1)
-    )
+    # Index timestamps are hints. A sentinel cannot be allowed to break the
+    # publisher transaction or move the search into a future window.
+    date_hint = lead.indexed_at or observed_at
+    if date_hint.year == datetime.min.year or date_hint > observed_at:
+        date_hint = observed_at
+    historical = observed_at - date_hint >= timedelta(days=1)
     provider = next(
         (p for p in alternatives if p.supports_time_filter == historical),
         next(iter(alternatives), None),
     )
     if provider is None:
         return ()
-    date_hint = lead.indexed_at or observed_at
     return tuple(
         CollectionPartition(
             provider.source_id,
