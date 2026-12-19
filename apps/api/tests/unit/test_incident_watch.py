@@ -461,3 +461,19 @@ def test_watch_evidence_change_tracks_reassigned_snapshot_without_value_change()
     assert [change.kind for change in watch_changes([before], [after])] == [
         IncidentChangeKind.EVIDENCE_SET_CHANGED
     ]
+
+
+@pytest.mark.parametrize(
+    "field,invalid",
+    [
+        ("event_id", False),
+        ("physical_event_id", None),
+        ("provider_ids", "abc"),
+        ("provider_ids", [None]),
+    ],
+)
+def test_watch_identity_cannot_be_invented_from_non_string_values(field, invalid):
+    document = watch_incident_document(incident())
+    document[field] = invalid
+    with pytest.raises(ValueError):
+        watch_incident_from_document(document)

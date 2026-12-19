@@ -428,18 +428,33 @@ async def test_unchanged_projection_can_be_paged_again_after_cursor_expiry(
     ]
 
 
-@pytest.mark.parametrize("bad", ["clock", "event", "coverage", "missing"])
-async def test_invalid_projection_is_reported_as_unavailable(saved_quakes, bad):
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        (("retrieved_at",), (NOW + timedelta(days=1)).isoformat()),
+        (("incidents",), None),
+        (("incidents", 0, "event_time"), "2026-08-20"),
+        (("incidents", 0, "event_id"), False),
+        (("incidents", 0, "source", "retrieved_at"), "2026-08-20"),
+        (("incidents", 0, "source", "published_at"), "2026-08-20"),
+        (("incidents", 0, "geometry", "estimated"), "false"),
+        (("incidents", 0, "geometry", "coordinates", 0, "latitude"), True),
+        (("coverage", 0, "scan_complete"), "false"),
+        (("coverage", 0, "records_seen"), -1),
+        (("coverage", 0, "incident_count"), 1.5),
+        (("total_incident_count",), True),
+    ],
+)
+async def test_invalid_projection_is_reported_as_unavailable(saved_quakes, path, value):
     record = await saved_quakes.latest_incident_projection()
     payload = json.loads(record.payload_json)
-    if bad == "clock":
-        payload["retrieved_at"] = (NOW + timedelta(days=1)).isoformat()
-    elif bad == "event":
-        payload["incidents"][0]["event_time"] = "2026-08-20"
-    elif bad == "coverage":
-        payload["coverage"][0]["scan_complete"] = "false"
+    target = payload
+    for part in path[:-1]:
+        target = target[part]
+    if value is None:
+        del target[path[-1]]
     else:
-        del payload["incidents"]
+        target[path[-1]] = value
     saved_quakes.incident_projections[record.projection_id] = replace(
         record, payload_json=json.dumps(payload)
     )

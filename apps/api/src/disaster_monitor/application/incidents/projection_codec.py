@@ -35,6 +35,9 @@ from disaster_monitor.domain.disaster import (
     SourceAuthority,
 )
 from disaster_monitor.domain.incident_watch_documents import (
+    document_identifier,
+    document_identifiers,
+    document_time,
     incident_evidence_document,
     incident_evidence_from_document,
 )
@@ -98,7 +101,7 @@ def projection_to_snapshot(
 ) -> ActiveIncidentsSnapshot:
     try:
         payload = _mapping(json.loads(projection.payload_json))
-        retrieved = _datetime(payload["retrieved_at"])
+        retrieved = document_time(payload["retrieved_at"])
         if retrieved != projection.retrieved_at:
             raise ValueError("Projection payload and row timestamps differ.")
         if "incidents" not in payload or "coverage" not in payload:
@@ -134,7 +137,7 @@ def projection_to_snapshot(
             warnings=tuple(str(item) for item in _list(payload, "warnings")),
             correlations=correlations,
             snapshot_version=version,
-            total_incident_count=(int(total) if total is not None else None),
+            total_incident_count=(_count(total) if total is not None else None),
             historical_limitations=tuple(
                 str(item) for item in payload.get("historical_limitations", [])
             ),
@@ -207,24 +210,24 @@ def _incident_from_document(value: object) -> ActiveIncident:
         )
     detection_item = _mapping(item.get("detection", {}))
     return ActiveIncident(
-        event_id=str(item["event_id"]),
+        event_id=document_identifier(item["event_id"]),
         physical_event_id=(
-            str(item["physical_event_id"])
+            document_identifier(item["physical_event_id"])
             if item.get("physical_event_id") is not None
             else None
         ),
         disaster=Disaster(str(item["disaster"])),
         country=country,
         location=str(item["location"]),
-        event_time=_datetime(item["event_time"]),
+        event_time=document_time(item["event_time"]),
         event_time_end=_optional_datetime(item.get("event_time_end")),
         event_time_precision=EventTimePrecision(
             str(item.get("event_time_precision", EventTimePrecision.EXACT))
         ),
         geometry=geometry,
         measurements=measurements,
-        provider_ids=tuple(str(entry) for entry in _list(item, "provider_ids")),
-        lineage_ids=tuple(str(entry) for entry in _list(item, "lineage_ids")),
+        provider_ids=document_identifiers(item.get("provider_ids", [])),
+        lineage_ids=document_identifiers(item.get("lineage_ids", [])),
         provider_tier=ProviderTier(str(item["provider_tier"])),
         source_authority=SourceAuthority(str(item["source_authority"])),
         source=source,
@@ -260,15 +263,14 @@ def _optional_time(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def _datetime(value: object) -> datetime:
-    parsed = datetime.fromisoformat(str(value))
-    if parsed.tzinfo is None:
-        raise ValueError("Projection timestamps must be timezone-aware.")
-    return parsed
-
-
 def _optional_datetime(value: object) -> datetime | None:
-    return _datetime(value) if value is not None else None
+    return document_time(value) if value is not None else None
+
+
+def _count(value: object) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError("Projection counts must be non-negative integers.")
+    return value
 
 
 def _flag(value: object) -> bool:
@@ -295,11 +297,11 @@ def _coverage_from_document(value: object) -> DisasterIncidentCoverage:
     return DisasterIncidentCoverage(
         disaster=Disaster(str(item["disaster"])),
         state=IncidentCoverageState(str(item["state"])),
-        incident_count=int(item["incident_count"]),
+        incident_count=_count(item["incident_count"]),
         providers=tuple(str(entry) for entry in _list(item, "providers")),
         detail=str(item["detail"]),
         scan_complete=_flag(item.get("scan_complete", True)),
-        records_seen=int(item.get("records_seen", 0)),
+        records_seen=_count(item.get("records_seen", 0)),
         truncated=_flag(item.get("truncated", False)),
     )
 
@@ -329,23 +331,23 @@ def _correlation_from_document(value: object) -> CompoundHazardCorrelation:
         correlation_id=str(item["correlation_id"]),
         rule_id=str(item["rule_id"]),
         relationship=CompoundHazardRelationship(str(item["relationship"])),
-        first_event_id=str(item["first_event_id"]),
+        first_event_id=document_identifier(item["first_event_id"]),
         first_physical_event_id=(
-            str(item["first_physical_event_id"])
+            document_identifier(item["first_physical_event_id"])
             if item.get("first_physical_event_id") is not None
             else None
         ),
         first_disaster=Disaster(str(item["first_disaster"])),
-        second_event_id=str(item["second_event_id"]),
+        second_event_id=document_identifier(item["second_event_id"]),
         second_physical_event_id=(
-            str(item["second_physical_event_id"])
+            document_identifier(item["second_physical_event_id"])
             if item.get("second_physical_event_id") is not None
             else None
         ),
         second_disaster=Disaster(str(item["second_disaster"])),
         distance_km=float(item["distance_km"]),
         time_delta_seconds=int(item["time_delta_seconds"]),
-        source_ids=tuple(str(entry) for entry in _list(item, "source_ids")),
+        source_ids=document_identifiers(item.get("source_ids", [])),
         summary=str(item["summary"]),
         limitation=str(item["limitation"]),
     )

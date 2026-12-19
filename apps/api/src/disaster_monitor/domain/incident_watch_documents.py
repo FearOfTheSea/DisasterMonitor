@@ -125,6 +125,18 @@ def watch_incident_document(value: WatchIncident) -> dict[str, object]:
     }
 
 
+def document_identifier(value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Incident identifiers must be non-empty strings.")
+    return value
+
+
+def document_identifiers(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ValueError("Incident identifiers must be a list.")
+    return tuple(document_identifier(entry) for entry in value)
+
+
 def watch_incident_from_document(value: object) -> WatchIncident:
     from disaster_monitor.domain.incident_watch import WatchIncident
 
@@ -133,14 +145,14 @@ def watch_incident_from_document(value: object) -> WatchIncident:
         incident_evidence_from_document(item)
     )
     return WatchIncident.from_source_evidence(
-        physical_event_id=str(item["physical_event_id"]),
-        event_id=str(item["event_id"]),
+        physical_event_id=document_identifier(item["physical_event_id"]),
+        event_id=document_identifier(item["event_id"]),
         disaster=Disaster(str(item["disaster"])),
         location=str(item["location"]),
-        event_time=datetime.fromisoformat(str(item["event_time"])),
+        event_time=document_time(item["event_time"]),
         geometry=geometry,
         measurements=measurements,
-        provider_ids=tuple(str(entry) for entry in item.get("provider_ids", [])),
+        provider_ids=document_identifiers(item.get("provider_ids", [])),
         provider_tier=ProviderTier(str(item["provider_tier"])),
         source_authority=SourceAuthority(str(item["source_authority"])),
         source=source_value,
@@ -179,13 +191,13 @@ def source_from_document(value: object) -> SourceReference:
         raise ValueError("Invalid publication precision.")
     return SourceReference(
         publication_precision=precision,
-        source_id=str(item["source_id"]),
+        source_id=document_identifier(item["source_id"]),
         publisher=str(item["publisher"]),
         title=str(item["title"]),
         canonical_url=str(item["canonical_url"]),
         published_at=_parse_optional_datetime(item.get("published_at")),
         updated_at=_parse_optional_datetime(item.get("updated_at")),
-        retrieved_at=datetime.fromisoformat(str(item["retrieved_at"])),
+        retrieved_at=document_time(item["retrieved_at"]),
         authority=SourceAuthority(str(item["authority"])),
         snapshot_id=(str(item["snapshot_id"]) if item.get("snapshot_id") else None),
     )
@@ -213,18 +225,21 @@ def geometry_from_document(
         return None
     item = _mapping(value)
     source = _document_source(item, sources_by_id)
+    coordinates = item.get("coordinates", [])
+    if not isinstance(coordinates, list):
+        raise ValueError("Incident geometry coordinates must be a list.")
     return EventGeometry(
         kind=EventGeometryKind(str(item["kind"])),
         source=source,
         coordinates=tuple(
             EventCoordinate(
-                float(_mapping(entry)["latitude"]),
-                float(_mapping(entry)["longitude"]),
+                _mapping(entry)["latitude"],
+                _mapping(entry)["longitude"],
             )
-            for entry in cast(list[object], item.get("coordinates", []))
+            for entry in coordinates
         ),
         description=(str(item["description"]) if item.get("description") else None),
-        estimated=bool(item.get("estimated", False)),
+        estimated=item.get("estimated", False),
     )
 
 
@@ -253,7 +268,7 @@ def measurement_from_document(
 def _document_source(
     item: dict[str, Any], sources_by_id: dict[str, SourceReference]
 ) -> SourceReference:
-    source_id = str(item["source_id"])
+    source_id = document_identifier(item["source_id"])
     try:
         return sources_by_id[source_id]
     except KeyError as error:
@@ -298,7 +313,13 @@ def _optional_datetime(value: datetime | None) -> str | None:
 
 
 def _parse_optional_datetime(value: object) -> datetime | None:
-    return datetime.fromisoformat(str(value)) if value is not None else None
+    return document_time(value) if value is not None else None
+
+
+def document_time(value: object) -> datetime:
+    parsed = datetime.fromisoformat(str(value))
+    _require_aware(parsed, "Incident timestamps must be timezone-aware.")
+    return parsed
 
 
 def _mapping(value: object) -> dict[str, Any]:
