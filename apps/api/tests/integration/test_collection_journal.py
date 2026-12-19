@@ -440,3 +440,93 @@ async def test_work_deferral_does_not_cool_down_other_queries(tmp_path):
     assert sibling and sibling.partition != first.partition
     resumed = await store.claim("search", "worker", now=later)
     assert resumed.partition == first.partition and resumed.policy_deferrals == 1
+
+
+@pytest.mark.parametrize("damage", ["capture", "link", "page"])
+async def test_damaged_journal_evidence_preserves_usable_reports_and_discloses_gap(
+    tmp_path, damage
+):
+    path = tmp_path / "jobs.sqlite"
+    journal = SQLiteCollectionJournal(path)
+    scan = run()
+    await journal.attach(scan, (partition(),), now=NOW, budget=1)
+    search = await journal.claim("search", "worker", now=NOW)
+    first = capture()
+    second = replace(first, text="Additional report.")
+    await journal.commit_page(search, CollectionPage(articles=(first, second)), now=NOW)
+    await journal.finish_pass(now=NOW)
+    with sqlite3.connect(path) as db:
+        if damage == "page":
+            db.execute("UPDATE pages SET page=?", (b'{"articles":[null]}',))
+        elif damage == "capture":
+            db.execute(
+                "UPDATE evidence SET article=? WHERE json_extract(article, '$.text')=?",
+                (b"{}", second.text),
+            )
+        else:
+            db.execute(
+                "DELETE FROM evidence WHERE json_extract(article, '$.text')=?",
+                (second.text,),
+            )
+    saved = await journal.snapshot(scan.scan_id, now=NOW)
+    assert first in saved.articles
+    assert len(saved.articles) == (2 if damage == "page" else 1)
+    assert saved.progress.searches_completed == int(damage != "page")
+    assert saved.progress.state == "partial"
+    assert any("unreadable" in notice for notice in saved.progress.notices)
+
+
+@pytest.mark.parametrize("damage", ["bad_payload", "wrong_id"])
+async def test_one_bad_projection_does_not_hide_other_scans_or_return_wrong_run(
+    tmp_path, damage
+):
+    path = tmp_path / "jobs.sqlite"
+    journal = SQLiteCollectionJournal(path)
+    first, second = run(), run()
+    await journal.save(first)
+    await journal.save(second)
+    with sqlite3.connect(path) as db:
+        content = (
+            b"DMRUN-ZLIB-1:invalid"
+            if damage == "bad_payload"
+            else db.execute(
+                "SELECT run FROM scans WHERE id=?", (first.scan_id,)
+            ).fetchone()[0]
+        )
+        db.execute("UPDATE scans SET run=? WHERE id=?", (content, second.scan_id))
+    assert await journal.recent() == (first,)
+    with pytest.raises(ValueError):
+        await journal.read(second.scan_id)
+
+
+@pytest.mark.parametrize("kind", ["search", "retrieve"])
+async def test_unreadable_pending_work_does_not_block_siblings_or_spend_budget(
+    tmp_path, kind
+):
+    path = tmp_path / "jobs.sqlite"
+    journal = SQLiteCollectionJournal(path)
+    scan = run()
+    roots = (
+        (partition(), partition(query="storm")) if kind == "search" else (partition(),)
+    )
+    await journal.attach(scan, roots, now=NOW, budget=1)
+    if kind == "retrieve":
+        search = await journal.claim("search", "worker", now=NOW)
+        other = replace(
+            lead(), external_id="other", canonical_url="https://other.example/two"
+        )
+        await journal.commit_page(
+            search, CollectionPage(leads=(lead(), other)), now=NOW
+        )
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE work SET payload=? WHERE id=("
+            "SELECT id FROM work WHERE kind=? ORDER BY sequence LIMIT 1)",
+            (b"{}", kind),
+        )
+    await journal.snapshot(scan.scan_id, now=NOW)
+    assert await journal.claim(kind, "worker", now=NOW)
+    with sqlite3.connect(path) as db:
+        assert db.execute(
+            "SELECT state, attempts FROM work WHERE payload=?", (b"{}",)
+        ).fetchone() == ("failed", 0)

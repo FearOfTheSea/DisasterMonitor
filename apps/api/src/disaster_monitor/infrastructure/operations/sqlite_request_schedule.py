@@ -12,10 +12,10 @@ from disaster_monitor.application.ports.collection import (
 def request_scope(row: sqlite3.Row) -> str:
     if row["kind"] != "retrieve":
         return str(row["provider"])
-    url = json.loads(row["payload"])["canonical_url"]
     try:
-        host = urlsplit(url).hostname
-    except ValueError:
+        url = json.loads(row["payload"])["canonical_url"]
+        host = urlsplit(url).hostname if isinstance(url, str) else None
+    except (KeyError, TypeError, ValueError):
         host = None
     return "publisher-host:" + (host or "invalid-url").casefold()
 

@@ -11,7 +11,7 @@ from disaster_monitor.infrastructure.operations.sqlite_collection_capacity impor
     is_storage_full,
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
-    DISCOVERY_ARTICLE,
+    retained_article,
 )
 
 _URL_BATCH_SIZE = 500
@@ -55,11 +55,11 @@ def read_reporting_capture(
         urls = canonical_urls[start : start + _URL_BATCH_SIZE]
         placeholders = ",".join("?" for _ in urls)
         for row in db.execute(
-            "SELECT article FROM evidence WHERE "
+            "SELECT id,article FROM evidence WHERE "
             "json_extract(article, '$.source.canonical_url') IN (" + placeholders + ")",
             urls,
         ):
-            article = DISCOVERY_ARTICLE.validate_json(row[0])
-            if reporting_capture_id(article) == capture_id:
+            article = retained_article(row[0], row[1])
+            if article is not None and reporting_capture_id(article) == capture_id:
                 return article
     return None

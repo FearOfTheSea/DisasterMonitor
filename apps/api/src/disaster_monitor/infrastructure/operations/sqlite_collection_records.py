@@ -1,5 +1,7 @@
 """Shared codecs for durable SQLite collection records."""
 
+from hashlib import sha256
+
 from pydantic import TypeAdapter
 
 from disaster_monitor.domain.collection import CollectionPage, CollectionPartition
@@ -10,3 +12,15 @@ COLLECTION_PAGE = TypeAdapter(CollectionPage)
 DISCOVERY_ARTICLE = TypeAdapter(DiscoveryArticle)
 NEWS_FEED_ITEM = TypeAdapter(NewsFeedItem)
 SEARCH_PARTITION = TypeAdapter(CollectionPartition)
+
+
+def retained_article(identity: str, payload: bytes | str) -> DiscoveryArticle | None:
+    """Only serve archived bytes that still match the original capture."""
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    if not isinstance(payload, bytes) or sha256(payload).hexdigest() != identity:
+        return None
+    try:
+        return DISCOVERY_ARTICLE.validate_json(payload)
+    except ValueError:
+        return None

@@ -17,8 +17,8 @@ from disaster_monitor.infrastructure.operations.collection_run_payloads import (
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
     COLLECTION_PAGE,
-    DISCOVERY_ARTICLE,
     NEWS_FEED_ITEM,
+    retained_article,
 )
 from disaster_monitor.infrastructure.operations.sqlite_request_schedule import (
     CollectionRequestSchedule,
@@ -32,24 +32,36 @@ class SQLiteCollectionViews:
         self._payloads = payloads
         self._retained_refusals = retained_refusals
 
+    def _decode(self, row: sqlite3.Row) -> DiscoveryRun:
+        if not isinstance(row["run"], (bytes, str)):
+            raise ValueError("Retained discovery projection is unreadable.")
+        run = self._payloads.decode(row["run"])
+        if run.scan_id != row["id"]:
+            raise ValueError("Retained discovery projection has the wrong scan ID.")
+        return _capacity_view(run, row["stopped"])
+
     def read(self, db: sqlite3.Connection, scan_id: str) -> DiscoveryRun | None:
         row = db.execute(
-            "SELECT s.run,c.stopped FROM scans s LEFT JOIN scan_capacity c "
+            "SELECT s.id,s.run,c.stopped FROM scans s LEFT JOIN scan_capacity c "
             "ON c.scan=s.id WHERE s.id=?",
             (scan_id,),
         ).fetchone()
         if row is None:
             return None
-        return _capacity_view(self._payloads.decode(row["run"]), row["stopped"])
+        return self._decode(row)
 
     def recent(self, db: sqlite3.Connection) -> tuple[DiscoveryRun, ...]:
-        return tuple(
-            _capacity_view(self._payloads.decode(row["run"]), row["stopped"])
-            for row in db.execute(
-                "SELECT s.run,c.stopped FROM scans s LEFT JOIN scan_capacity c "
-                "ON c.scan=s.id"
-            )
-        )
+        runs = []
+        for row in db.execute(
+            "SELECT s.id,s.run,c.stopped FROM scans s LEFT JOIN scan_capacity c "
+            "ON c.scan=s.id"
+        ):
+            try:
+                runs.append(self._decode(row))
+            except ValueError:
+                # Direct lookup still reports the damaged run.
+                continue
+        return tuple(runs)
 
     def snapshot(
         self, db: sqlite3.Connection, scan_id: str, *, now: datetime
@@ -57,14 +69,14 @@ class SQLiteCollectionViews:
         now_timestamp = now.timestamp()
         db.execute("BEGIN")
         row = db.execute(
-            "SELECT s.run,p.active,c.stopped FROM scans s LEFT JOIN passes p "
+            "SELECT s.id,s.run,p.active,c.stopped FROM scans s LEFT JOIN passes p "
             "ON p.id=s.pass_id LEFT JOIN scan_capacity c ON c.scan=s.id "
             "WHERE s.id=?",
             (scan_id,),
         ).fetchone()
         if not row:
             raise LookupError("Scan has no collection journal.")
-        run = _capacity_view(self._payloads.decode(row["run"]), row["stopped"])
+        run = self._decode(row)
         capacity_stopped = DISCOVERY_CAPACITY_NOTICE in run.issues
         work = db.execute(
             "SELECT w.*,c.until_time FROM work w JOIN scan_work sw ON sw.work=w.id "
@@ -73,6 +85,7 @@ class SQLiteCollectionViews:
         ).fetchall()
         # Index pages repeat lead metadata available from the retrieval
         # payloads below. Retain only their projection context, one page at a time.
+        damaged = False
         pages_acquired = 0
         page_notices: dict[str, None] = {}
         saturated_work: set[str] = set()
@@ -83,7 +96,12 @@ class SQLiteCollectionViews:
             "sw.work=p.work WHERE sw.scan=? ORDER BY p.rowid",
             (scan_id,),
         ):
-            page = COLLECTION_PAGE.validate_json(saved_page[0])
+            try:
+                page = COLLECTION_PAGE.validate_json(saved_page[0])
+            except ValueError:
+                damaged = True
+                saturated_work.add(saved_page[1])
+                continue
             # A later successful page cannot restore coverage lost on an
             # earlier page of the same search, including across restarts.
             if page.saturated:
@@ -96,7 +114,11 @@ class SQLiteCollectionViews:
         retrievals = [w for w in work if w["kind"] == "retrieve"]
         leads = {}
         for item in sorted(retrievals, key=lambda w: (w["priority"], w["sequence"])):
-            lead = NEWS_FEED_ITEM.validate_json(item["payload"])
+            try:
+                lead = NEWS_FEED_ITEM.validate_json(item["payload"])
+            except ValueError:
+                damaged = True
+                continue
             leads[lead.canonical_url] = lead
         linked_evidence = {
             r[0]
@@ -106,16 +128,21 @@ class SQLiteCollectionViews:
                 (scan_id,),
             )
         }
+        had_links = bool(linked_evidence)
         evidence = []
         # A feed can stop listing an article that still qualifies for this
         # interval. The retained corpus is independent of acquisition routes.
         # Stream captures so out-of-window bodies do not accumulate in memory.
         for saved in db.execute("SELECT id,article FROM evidence"):
-            article = DISCOVERY_ARTICLE.validate_json(saved[1])
-            if saved[0] in linked_evidence or run.interval.may_include_retained(
-                article
-            ):
-                evidence.append(article)
+            article = retained_article(saved[0], saved[1])
+            if article is None:
+                continue
+            if saved[0] in linked_evidence:
+                linked_evidence.remove(saved[0])
+            elif not run.interval.may_include_retained(article):
+                continue
+            evidence.append(article)
+        damaged |= bool(linked_evidence)
         requests = tuple(
             (r[0], r[1])
             for r in db.execute(
@@ -148,6 +175,8 @@ class SQLiteCollectionViews:
         )
         notices = dict.fromkeys(w["detail"] for w in work if w["detail"])
         notices.update(page_notices)
+        if damaged:
+            notices["Stored collection records are missing or unreadable."] = None
         if capacity_stopped:
             notices[DISCOVERY_CAPACITY_NOTICE] = None
         if not searches and not row["active"]:
@@ -155,7 +184,7 @@ class SQLiteCollectionViews:
         unavailable = sum(w["state"] in ("failed", "refused") for w in retrievals)
         # Unrelated retained articles can appear in this window even if every
         # publisher request failed. Only linked captures show actual coverage.
-        missing_coverage = not searches or (unavailable and not linked_evidence)
+        missing_coverage = damaged or not searches or (unavailable and not had_links)
         refused = sum(w["state"] in ("failed", "refused") for w in searches)
         saturated = sum(
             w["state"] == "saturated"

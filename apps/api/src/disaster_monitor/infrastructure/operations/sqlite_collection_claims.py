@@ -227,10 +227,29 @@ def claim_collection_work(
         )
     ) as rows:
         for row in rows:
+            try:
+                partition = (
+                    SEARCH_PARTITION.validate_json(row["payload"])
+                    if kind == "search"
+                    else None
+                )
+                lead = (
+                    NEWS_FEED_ITEM.validate_json(row["payload"])
+                    if kind == "retrieve"
+                    else None
+                )
+            except ValueError:
+                db.execute(
+                    "UPDATE work SET state='failed',outcome='invalid_payload',"
+                    "detail='Stored collection work is unreadable.',"
+                    "token=NULL,lease_until=NULL WHERE id=?",
+                    (row["id"],),
+                )
+                continue
             if (
-                kind == "retrieve"
+                lead is not None
                 and reuse_retained
-                and reuse_retained_observation(db, row, now=now)
+                and reuse_retained_observation(db, row, lead, now=now)
             ):
                 continue
             if schedule.ready_at(row) > timestamp:
@@ -297,12 +316,8 @@ def claim_collection_work(
                 token,
                 kind,
                 row["provider"],
-                SEARCH_PARTITION.validate_json(row["payload"])
-                if kind == "search"
-                else None,
-                NEWS_FEED_ITEM.validate_json(row["payload"])
-                if kind == "retrieve"
-                else None,
+                partition,
+                lead,
                 row["attempts"] + 1,
                 row["alternate_depth"],
                 row["policy_deferrals"],

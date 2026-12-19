@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from disaster_monitor.application.ports.reporting_captures import reporting_capture_id
 from disaster_monitor.domain.collection import CollectionPage, CollectionPartition
 from disaster_monitor.domain.discovery import (
     DiscoveryArticle,
@@ -16,6 +17,9 @@ from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.operations.sqlite_collection import (
     SQLiteCollectionJournal,
+)
+from disaster_monitor.infrastructure.operations.sqlite_reporting_captures import (
+    SQLiteReportingCaptureReader,
 )
 
 NOW = datetime(2026, 11, 1, 9, tzinfo=UTC)
@@ -273,3 +277,27 @@ async def test_network_host_cooldown_does_not_delay_retained_capture_reuse(tmp_p
             ).fetchone()[0]
             == 1
         )
+
+
+async def test_mismatched_capture_is_not_reused_or_presented_as_valid_reporting(
+    tmp_path,
+):
+    path = tmp_path / "journal.sqlite"
+    store = await seed(path)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE evidence SET article = json_set(article, '$.text', 'Altered')"
+        )
+    assert (
+        await SQLiteReportingCaptureReader(path).read_capture(
+            reporting_capture_id(replace(ARTICLE, text="Altered")),
+            canonical_urls=(LEAD.canonical_url,),
+        )
+        is None
+    )
+    previous = await store.snapshot("before", now=NOW)
+    assert not previous.articles and previous.progress.state == "partial"
+    assert previous.progress.notices
+    await index(store, "again", (LEAD,))
+    work = await store.claim("retrieve", "reader", now=NOW)
+    assert work and work.lead == LEAD

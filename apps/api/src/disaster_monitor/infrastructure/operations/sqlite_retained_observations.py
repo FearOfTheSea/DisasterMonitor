@@ -4,6 +4,7 @@ import sqlite3
 from datetime import datetime
 
 from disaster_monitor.domain.collection_observation_reuse import can_reuse_observation
+from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.operations.sqlite_collection_capacity import (
     is_storage_full,
 )
@@ -11,8 +12,8 @@ from disaster_monitor.infrastructure.operations.sqlite_collection_links import (
     link_collection_work,
 )
 from disaster_monitor.infrastructure.operations.sqlite_collection_records import (
-    DISCOVERY_ARTICLE,
     NEWS_FEED_ITEM,
+    retained_article,
 )
 
 
@@ -36,12 +37,11 @@ def initialize_retained_observation_lookup(db: sqlite3.Connection) -> bool:
 
 
 def reuse_retained_observation(
-    db: sqlite3.Connection, row: sqlite3.Row, *, now: datetime
+    db: sqlite3.Connection, row: sqlite3.Row, lead: NewsFeedItem, *, now: datetime
 ) -> bool:
     """Only completed actual requests supply reuse; leases stay owned."""
     if row["state"] != "pending":
         return False
-    lead = NEWS_FEED_ITEM.validate_json(row["payload"])
     latest: tuple[datetime, str, str] | None = None
     for saved in db.execute(
         # Start with this URL's captures. Otherwise SQLite can start from every
@@ -53,8 +53,13 @@ def reuse_retained_observation(
         "AND w.kind='retrieve' AND w.state='done' AND w.outcome='article_retrieved'",
         (lead.canonical_url,),
     ):
-        article = DISCOVERY_ARTICLE.validate_json(saved[1])
-        retained_lead = NEWS_FEED_ITEM.validate_json(saved[2])
+        article = retained_article(saved[0], saved[1])
+        if article is None:
+            continue
+        try:
+            retained_lead = NEWS_FEED_ITEM.validate_json(saved[2])
+        except ValueError:
+            continue
         if can_reuse_observation(lead, retained_lead, article, now=now):
             candidate = (article.source.retrieved_at, saved[0], saved[3])
             if latest is None or candidate > latest:
