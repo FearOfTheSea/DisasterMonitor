@@ -118,7 +118,13 @@ def test_structured_metadata_is_not_a_report_narrative(body):
 
 
 @pytest.mark.parametrize(
-    "value", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:00-01:00"]
+    "value",
+    [
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:59:00-01:00",
+        "2026-10-17T00:00:00+01:75",
+        "2026-10-17T00:00:00+0160",
+    ],
 )
 def test_unrepresentable_utc_instants_cannot_enter_report_clocks(value):
     article = parse_metadata(
@@ -132,3 +138,14 @@ def test_unrepresentable_utc_instants_cannot_enter_report_clocks(value):
         is article.event_time
         is None
     )
+
+
+def test_event_geometry_is_attributed_to_the_same_dated_article():
+    item = parse_metadata(
+        datePublished="2026-10-17",
+        about={
+            "@type": "Event",
+            "location": {"geo": {"latitude": 12.5, "longitude": 34.2}},
+        },
+    )
+    assert item.geometry is not None and item.geometry.source == item.source

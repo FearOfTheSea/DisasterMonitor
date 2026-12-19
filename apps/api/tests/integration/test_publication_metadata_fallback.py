@@ -76,3 +76,14 @@ def test_a_valid_preferred_publication_keeps_its_existing_priority_and_precision
     )
     assert article.source.published_at == datetime(2026, 10, 29, tzinfo=UTC)
     assert article.source.publication_precision == "day"
+
+
+def test_same_local_publication_day_can_be_refined_by_an_explicit_offset_clock():
+    article = parse(
+        '<meta property="article:published_time" content="2026-10-30">'
+        '<meta name="datePublished" content="2026-10-30T00:15:00+08:00">'
+    )
+    assert article.source.publication_precision == "exact"
+    assert article.source.published_at == datetime.fromisoformat(
+        "2026-10-30T00:15:00+08:00"
+    )

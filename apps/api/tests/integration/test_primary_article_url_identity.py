@@ -77,3 +77,11 @@ def test_explicit_empty_query_is_not_borrowed_from_a_queryless_page(kind, revers
     requested, declared = (plain, plain + "?") if reverse else (plain + "?", plain)
     article = parse(requested, declared, kind)
     assert article.source.published_at is None
+
+
+@pytest.mark.parametrize("kind", ["jsonld", "flight"])
+def test_mixed_case_https_scheme_and_host_retain_the_same_article(kind):
+    declared = URL.replace("https://publisher.example", "HTTPS://Publisher.Example")
+    result = parse(URL, declared, kind)
+    assert result.source.published_at is not None
+    assert result.source.canonical_url == URL

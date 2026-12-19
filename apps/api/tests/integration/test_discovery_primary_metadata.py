@@ -144,3 +144,21 @@ def test_same_date_on_different_headlines_is_not_a_primary_article_consensus():
         ]
     )
     assert article.source.published_at is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("clock", ["2026-10-22T05:45:43Z", "2026-10-22", "unavailable"])
+def test_equivalent_or_less_precise_template_does_not_erase_exact_publication(
+    clock, reverse
+):
+    second = dict(RICH, datePublished=clock)
+    parsed = parse([RICH, second] if reverse else [second, RICH])
+    assert parsed.source.publication_precision == "exact"
+    assert parsed.source.published_at == datetime(2026, 10, 22, 5, 45, 43, tzinfo=UTC)
+
+
+def test_day_only_and_exact_clocks_on_different_days_do_not_agree():
+    assert (
+        parse([RICH, dict(RICH, datePublished="2026-10-21")]).source.published_at
+        is None
+    )

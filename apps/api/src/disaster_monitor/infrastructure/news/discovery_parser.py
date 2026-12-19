@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from html.parser import HTMLParser
 from typing import Any
 
@@ -17,7 +17,8 @@ from disaster_monitor.domain.events import (
 )
 from disaster_monitor.domain.evidence_types import SourceReference
 
-from .article_metadata import article_bylines, primary_news
+from .article_metadata import _date, article_bylines, primary_news
+from .article_metadata import _publication_date as _publication_date
 from .article_publication import scoped_article_publication, visible_article_publication
 from .flight_article_metadata import FlightArticleMetadata
 from .headline_narrative import (
@@ -591,46 +592,6 @@ def _objects(value: Any, depth: int = 0) -> list[dict[str, Any]]:
     return []
 
 
-def _date(value: Any) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    labelled = re.fullmatch(
-        r"(\d{4}-\d{2}-\d{2})(CET|CEST)"
-        r"(\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)(\+0[12]:?00)",
-        value,
-    )
-    if labelled:
-        day, label, clock, offset = labelled.groups()
-        # Keep the publisher's explicit offset. A label alone is insufficient,
-        # and disagreement between the label and offset must remain unresolved.
-        expected = "+0100" if label == "CET" else "+0200"
-        if offset.replace(":", "") != expected:
-            return None
-        value = f"{day}T{clock}{offset}"
-    try:
-        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if result.tzinfo is None:
-            return None
-        result.astimezone(
-            UTC
-        )  # Check representability without losing the source offset.
-        return result
-    except (ValueError, OverflowError):
-        return None
-
-
-def _publication_date(value: Any) -> tuple[datetime | None, bool]:
-    if not isinstance(value, str):
-        return None, False
-    value = value.strip()
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-        try:
-            return datetime.fromisoformat(value).replace(tzinfo=UTC), True
-        except ValueError:
-            return None, False
-    return _date(value), False
-
-
 def _coordinate(value: Any) -> float:
     if isinstance(value, bool) or (isinstance(value, str) and "_" in value):
         raise ValueError("Invalid geographic coordinate")
@@ -689,29 +650,6 @@ def parse_discovery_article(
     event = related_events[0] if len(related_events) == 1 else {}
     location = event.get("location")
     location = location if isinstance(location, dict) else {}
-    geometry = None
-    geo = location.get("geo")
-    if isinstance(geo, dict):
-        try:
-            geometry = EventGeometry(
-                kind=EventGeometryKind.POINT,
-                coordinates=(
-                    EventCoordinate(
-                        _coordinate(geo["latitude"]), _coordinate(geo["longitude"])
-                    ),
-                ),
-                source=SourceReference(
-                    source_id="open-news",
-                    publisher=source_publisher,
-                    title=source_title,
-                    canonical_url=url,
-                    published_at=None,
-                    updated_at=None,
-                    retrieved_at=retrieved_at,
-                ),
-            )
-        except (KeyError, TypeError, ValueError, OverflowError):
-            pass
     origin = news.get("isBasedOn")
     if isinstance(origin, dict):
         origin = origin.get("@id") or origin.get("url")
@@ -721,8 +659,11 @@ def parse_discovery_article(
         news.get("datePublished"),
         parser.meta.get("datepublished"),
     ):
-        publication, day_publication = _publication_date(candidate)
-        if publication is not None:
+        parsed, day_only = _publication_date(candidate)
+        if parsed is None or (publication and publication.date() != parsed.date()):
+            continue
+        publication, day_publication = parsed, day_only
+        if not day_only:
             break
     if publication is None:
         publication, day_publication = _publication_date(
@@ -747,6 +688,21 @@ def parse_discovery_article(
         or _date(news.get("dateModified")),
         retrieved_at=retrieved_at,
     )
+    geometry = None
+    geo = location.get("geo")
+    if isinstance(geo, dict):
+        try:
+            geometry = EventGeometry(
+                kind=EventGeometryKind.POINT,
+                coordinates=(
+                    EventCoordinate(
+                        _coordinate(geo["latitude"]), _coordinate(geo["longitude"])
+                    ),
+                ),
+                source=source,
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
     body = news.get("articleBody")
     fallback = (
         body

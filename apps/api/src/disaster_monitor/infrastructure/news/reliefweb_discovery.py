@@ -13,7 +13,10 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from disaster_monitor.application.ports.provider_text import sanitize_provider_text
+from disaster_monitor.application.ports.provider_text import (
+    has_unstorable_text,
+    sanitize_provider_text,
+)
 from disaster_monitor.domain.collection import CollectionPage, CollectionProviderError
 from disaster_monitor.domain.discovery import (
     AcquisitionAudit,
@@ -25,7 +28,7 @@ from disaster_monitor.domain.discovery import (
 from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.news import NewsFeedItem
 
-from .discovery_parser import _date, _publication_date
+from .article_metadata import _date, _publication_date
 from .public_documents import original_article_url, public_document_host
 from .publisher_document_links import publisher_pdf_lead
 from .request_schedule import NewsRequestError, ScheduledNewsJson
@@ -96,18 +99,24 @@ class ReportPage:
     received: int
     next_offset: int | None
     gap: bool
+    overflow: int
 
     @property
     def invalid(self) -> int:
-        return self.received - len(self.articles)
+        return self.received - self.overflow - len(self.articles)
 
     @property
     def notices(self) -> tuple[str, ...]:
         if self.gap:
             return ("ReliefWeb returned an empty page before the reported total.",)
+        notices = []
         if self.invalid:
-            return (f"ReliefWeb excluded {self.invalid} malformed reports.",)
-        return ()
+            notices.append(f"ReliefWeb excluded {self.invalid} malformed reports.")
+        if self.overflow:
+            notices.append(
+                f"ReliefWeb returned {self.overflow} rows beyond the request limit."
+            )
+        return tuple(notices)
 
 
 def report_page(
@@ -118,7 +127,10 @@ def report_page(
     actual_offset = payload.get("offset", offset)
     if type(actual_offset) is not int or actual_offset != offset:
         raise ValueError("ReliefWeb returned an unexpected page offset.")
-    rows = payload["data"]
+    if limit <= 0:
+        raise ValueError("ReliefWeb requires a positive page limit.")
+    received = len(payload["data"])
+    rows = payload["data"][:limit]
     articles = tuple(
         article for row in rows if (article := _article(row, retrieved_at=retrieved_at))
     )
@@ -134,9 +146,10 @@ def report_page(
         gap = False
     return ReportPage(
         articles,
-        len(rows),
-        next_offset if has_more else None,
+        received,
+        next_offset if has_more or received > limit else None,
         gap=gap,
+        overflow=received - len(rows),
     )
 
 
@@ -231,6 +244,7 @@ class ReliefWebDiscoveryFeed:
                             partition=f"{category} page {page + 1}",
                             leads_received=reports.received,
                             invalid_leads=reports.invalid,
+                            budget_excluded=reports.overflow,
                             duplicate_urls=len(reports.articles) - len(articles),
                         ),
                     ),
@@ -286,6 +300,10 @@ def _article(item: Any, *, retrieved_at: datetime) -> DiscoveryArticle | None:
     )
     country = fields.get("primary_country")
     country = country if isinstance(country, dict) else {}
+    if has_unstorable_text(
+        title, url, text, country.get("name"), fields.get("origin"), *names
+    ):
+        return None
     publication, _ = _publication_date(dates.get("original"))
     date_only = publication is not None and publication.time().isoformat() == "00:00:00"
     notices = [
@@ -370,6 +388,8 @@ def _citation_attachments(
         if not isinstance(url, str) or not _ATTACHMENT_URL.fullmatch(url):
             continue
         label = entry.get("description") or entry.get("filename")
+        if has_unstorable_text(url, label):
+            continue
         lead = publisher_pdf_lead(
             url,
             label if isinstance(label, str) else "PDF attachment",

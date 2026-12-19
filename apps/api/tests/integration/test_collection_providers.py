@@ -1,6 +1,7 @@
 """Provider protocols return one resumable page without publisher retrieval."""
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -357,3 +358,37 @@ async def test_future_gdelt_partition_defers_without_an_inverted_request():
             await provider.fetch_page(part)
     assert exc.value.outcome == "work_deferred"
     assert 3500 < exc.value.retry_after_seconds < 3700
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"title": "\ud800"},
+        {"body": "flood\x00report"},
+        {"url": "https://reliefweb.int/node/\ud801"},
+        {"source": [{"name": "\udc00"}]},
+        {"primary_country": {"name": "\ud800"}},
+        {"origin": "https://daily.example/\udfff"},
+    ],
+)
+async def test_non_storable_report_does_not_drop_valid_reliefweb_siblings(bad):
+    fields = {"title": "Flood", "url": "https://reliefweb.int/node/1"}
+    rows = [{"fields": {**fields, **bad}}, {"fields": fields}]
+    body = json.dumps({"data": rows, "totalCount": 3}).encode()
+    page = await reliefweb_page(lambda _: httpx.Response(200, content=body))
+    assert len(page.articles) == 1
+    assert page.articles[0].source.title == "Flood"
+    assert page.next_cursor == "2"
+    assert page.notices == ("ReliefWeb excluded 1 malformed reports.",)
+
+
+async def test_reliefweb_oversized_page_resumes_at_first_unprocessed_slot():
+    rows = [
+        {"fields": {"title": "Flood", "url": f"https://reliefweb.int/node/{i}"}}
+        for i in range(3)
+    ]
+    page = await reliefweb_page(
+        lambda _: httpx.Response(200, json={"data": rows, "totalCount": 3}), limit=2
+    )
+    assert len(page.articles) == 2 and page.next_cursor == "2"
+    assert any("limit" in note for note in page.notices)

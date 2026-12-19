@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from disaster_monitor.application.ports.provider_text import has_unstorable_text
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.disaster.errors import ProviderFailure
 from disaster_monitor.infrastructure.disaster.http_backoff import (
@@ -104,17 +105,10 @@ def gdelt_articles(
 def _gdelt_item(value: object) -> NewsFeedItem | None:
     if not isinstance(value, dict):
         return None
-    # JSON can carry escaped NULs and unpaired surrogates that cannot be
-    # stored in the journal or in PostgreSQL text columns.
-    for key in ("url", "url_mobile", "domain", "title"):
-        field = value.get(key)
-        if isinstance(field, str):
-            if "\x00" in field:
-                return None
-            try:
-                field.encode("utf-8")
-            except UnicodeEncodeError:
-                return None
+    if has_unstorable_text(
+        *(value.get(key) for key in ("url", "url_mobile", "domain", "title"))
+    ):
+        return None
     url = value.get("url")
     title = value.get("title")
     seen = _parse_gdelt_datetime(value.get("seendate"))
