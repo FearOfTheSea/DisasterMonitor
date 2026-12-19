@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, cast
 
@@ -39,6 +42,27 @@ from disaster_monitor.domain.news import (
     IncidentCandidateStatus,
     IncidentDetectionTimeline,
 )
+
+
+def version_snapshot(
+    snapshot: ActiveIncidentsSnapshot, previous: ActiveIncidentsSnapshot | None
+) -> ActiveIncidentsSnapshot:
+    """Bind cursors to the complete published content, including stale coverage."""
+    payload = snapshot_to_projection(snapshot, created_at=snapshot.retrieved_at)
+    digest = hashlib.sha256(payload.payload_json.encode()).hexdigest()[:24]
+    # Both repositories order equal retrieval timestamps by descending ID.
+    # Preserve the revision on replay and advance it only for a correction.
+    revision = 0
+    if previous and previous.retrieved_at == snapshot.retrieved_at:
+        match = re.fullmatch(
+            r"incident-snapshot:v2:(\d{12}):([0-9a-f]{24})",
+            previous.snapshot_version or "",
+        )
+        if match:
+            revision = int(match[1]) + (match[2] != digest)
+    return replace(
+        snapshot, snapshot_version=f"incident-snapshot:v2:{revision:012d}:{digest}"
+    )
 
 
 def snapshot_to_projection(

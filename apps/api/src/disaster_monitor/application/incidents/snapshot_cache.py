@@ -4,9 +4,6 @@ from collections import OrderedDict
 from datetime import datetime, timedelta
 
 from disaster_monitor.application.incidents.models import ActiveIncidentsSnapshot
-from disaster_monitor.application.incidents.projection_codec import (
-    snapshot_to_projection,
-)
 
 
 class IncidentCursorExpiredError(ValueError):
@@ -27,14 +24,13 @@ class IncidentSnapshotCache:
         ] = OrderedDict()
         self._bytes = 0
 
-    def put(self, snapshot: ActiveIncidentsSnapshot, *, now: datetime) -> None:
+    def put(
+        self, snapshot: ActiveIncidentsSnapshot, *, now: datetime, size: int
+    ) -> None:
         version = snapshot.snapshot_version
         self._expire(now)
         if version is None or version in self._entries:
             return
-        size = len(
-            snapshot_to_projection(snapshot, created_at=now).payload_json.encode()
-        )
         if size > self._maximum_bytes:
             return
         while self._entries and self._bytes + size > self._maximum_bytes:

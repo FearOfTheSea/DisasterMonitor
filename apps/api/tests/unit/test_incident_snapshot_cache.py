@@ -164,6 +164,7 @@ async def test_refresh_failure_retains_previous_hazard_rows_and_marks_stale():
     assert second.refresh_state == "stale"
     quake = next(row for row in second.coverage if row.disaster is Disaster.EARTHQUAKE)
     assert quake.incident_count == len(first.incidents)
+    assert (await service.execute()).is_stale
 
 
 @pytest.mark.asyncio
@@ -191,3 +192,23 @@ async def test_provider_failure_after_cursor_expiry_retains_last_current_rows():
     second = await service.refresh()
     assert second.incidents == first.incidents
     assert second.is_stale
+
+
+async def test_same_time_correction_updates_browsing_without_rewriting_old_pages():
+    service, provider = _service()
+    query = ActiveIncidentsQuery(page_size=1)
+    first = await service.execute(query)
+    provider.result = ProviderBatch(
+        tuple(replace(event, location="Corrected") for event in provider.result.records)
+    )
+    updated = await service.refresh(query)
+    assert updated.snapshot_version != first.snapshot_version
+    assert (await service.execute(query)).incidents[0].location == "Corrected"
+    old_page = await service.execute(replace(query, cursor=first.next_cursor))
+    assert old_page.incidents[0].location == first.incidents[0].location
+
+
+@pytest.mark.parametrize("size", [True, 1.5, "5"])
+def test_page_size_requires_an_integer(size):
+    with pytest.raises(ValueError, match="page_size"):
+        ActiveIncidentsQuery(page_size=size)

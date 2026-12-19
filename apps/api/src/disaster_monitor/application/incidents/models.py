@@ -58,6 +58,7 @@ class ActiveIncidentsQuery:
 
     def __post_init__(self) -> None:
         for name, value, maximum in (
+            ("page_size", self.page_size if self.page_size is not None else 1, 100),
             ("time_window_days", self.time_window_days, 30),
             ("limit_per_disaster", self.limit_per_disaster, 20),
             (
@@ -82,8 +83,6 @@ class ActiveIncidentsQuery:
         if self.search is not None:
             normalized_search = self.search.strip()
             object.__setattr__(self, "search", normalized_search or None)
-        if self.page_size is not None and not 1 <= self.page_size <= 100:
-            raise ValueError("page_size must be between 1 and 100.")
         if self.cursor is not None and not self.cursor.strip():
             raise ValueError("cursor must not be empty.")
         if (self.occurrence_start is None) != (self.occurrence_end is None):

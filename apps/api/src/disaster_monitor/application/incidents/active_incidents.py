@@ -37,6 +37,7 @@ from disaster_monitor.application.incidents.news_projection import (
 from disaster_monitor.application.incidents.projection_codec import (
     projection_to_snapshot,
     snapshot_to_projection,
+    version_snapshot,
 )
 from disaster_monitor.application.incidents.retained_reporting import (
     RetainedReportingPage,
@@ -413,12 +414,12 @@ class ActiveIncidentsService:
         )
         if self._identities is not None:
             full_snapshot = await self._identities.stabilize(full_snapshot)
+        full_snapshot = version_snapshot(full_snapshot, previous)
+        projection = snapshot_to_projection(full_snapshot, created_at=now)
         # Only a full live acquisition can replace the scheduler's projection.
         if self._projection_store is not None and live_projection:
-            await self._projection_store.append_incident_projection(
-                snapshot_to_projection(full_snapshot, created_at=now)
-            )
-        self._remember_snapshot(full_snapshot)
+            await self._projection_store.append_incident_projection(projection)
+        self._remember_snapshot(full_snapshot, projection.payload_json)
         return full_snapshot
 
     async def _read_projection(
@@ -440,7 +441,7 @@ class ActiveIncidentsService:
                 "The latest durable worldwide incident projection is invalid; "
                 "operator review is required before it can be served.",
             )
-        self._remember_snapshot(snapshot)
+        self._remember_snapshot(snapshot, projection.payload_json)
         return page_snapshot(self._with_freshness(snapshot), query)
 
     def _with_freshness(
@@ -464,12 +465,13 @@ class ActiveIncidentsService:
     async def observe_watch(self, watch: IncidentWatch) -> IncidentWatchObservation:
         return await observe_watch(self._retrieval, watch, now=self._clock())
 
-    def _remember_snapshot(self, snapshot: ActiveIncidentsSnapshot) -> None:
-        version = snapshot.snapshot_version
-        if version is None:
-            return
-        self._snapshot_cache.put(snapshot, now=self._clock())
-        self._acquisition_cache.put(snapshot, now=self._clock())
+    def _remember_snapshot(
+        self, snapshot: ActiveIncidentsSnapshot, payload: str
+    ) -> None:
+        size = len(payload.encode())
+        now = self._clock()
+        self._snapshot_cache.put(snapshot, now=now, size=size)
+        self._acquisition_cache.put(snapshot, now=now, size=size)
 
     def _page_cached_snapshot(
         self, query: ActiveIncidentsQuery

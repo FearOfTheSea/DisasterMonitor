@@ -449,3 +449,17 @@ async def test_invalid_projection_is_reported_as_unavailable(saved_quakes, bad):
         c.state is IncidentCoverageState.UNAVAILABLE and not c.scan_complete
         for c in result.coverage
     )
+
+
+async def test_same_time_projection_corrections_stay_ordered_across_restarts(
+    saved_quakes,
+):
+    for location in ("First correction", "Second correction"):
+        event = _event("quakes", Disaster.EARTHQUAKE, "event-0", NOW, location=location)
+        writer = projected_service(saved_quakes, NOW, result=ProviderBatch((event,)))
+        written = await writer.refresh()
+        read = await projected_service(saved_quakes, NOW).execute()
+        assert read.snapshot_version == written.snapshot_version
+        assert read.incidents[0].location == location
+        replay = await writer.refresh()
+        assert replay.snapshot_version == written.snapshot_version
