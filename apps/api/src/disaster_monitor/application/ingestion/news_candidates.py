@@ -46,10 +46,24 @@ _CAUTION = re.compile(
     r"forecasts?|drills?|exercises?|possible|potential|may(?!\s+\d)|might|would|could|will|"
     r"anniversary|years? ago|scenarios?|simulations?|models? (?:shows?|predicts?)|"
     r"before (?:it|they) (?:strikes?|hits?)|"
+    rf"no (?:major |powerful |severe )?(?:flash )?{HEADLINE_HAZARD}|"
+    r"(?:reports?|claims?) of (?:missing people|deaths?) (?:were )?denied|"
     rf"{HEADLINE_HAZARD} (?:(?:is|are) )?(?:expected|feared|anticipated)|"
     rf"(?:expected|feared|anticipated|if|what to do when) (?:an? )?"
     rf"(?:major |powerful |severe )?(?:flash )?{HEADLINE_HAZARD}|"
     r"(?:did not|didn’t|didn't) (?:occur|happen|strike|hit))\b",
+    re.I,
+)
+# Remove only the denied outcome so independent observed effects can still
+# qualify. The retained headline and publisher attribution stay unchanged.
+_DENIED_IMPACT = re.compile(
+    r"\b(?:(?:no(?: one)?|nobody|none|zero|0+|without)"
+    rf"(?: reports? of)?(?: (?P<hazard>{HEADLINE_HAZARD}))?"
+    r"(?: (?:people|persons?|residents|were|was|are|is|have|has|been|"
+    r"reported|confirmed|known|forced|emergency|mass)){0,4} "
+    r"(?:deaths?|dead|killed|missing|evacuat(?:ed|ions?)|displaced)|"
+    r"(?:did not|didn['’]t|does not|doesn['’]t) kill|"
+    r"kill(?:s|ed)? (?:no one|nobody|zero|0+))\b",
     re.I,
 )
 _INDEX_IMPACT = re.compile(
@@ -66,7 +80,9 @@ def _promotion(observation: NewsObservation) -> tuple[Disaster, datetime] | None
     clock = observation.evidence_time
     if clock is None or clock > observation.observed_at:
         return None
-    title = unicodedata.normalize("NFC", item.title)
+    title = _DENIED_IMPACT.sub(
+        r" \g<hazard> ", unicodedata.normalize("NFC", item.title)
+    )
     disaster = classify_major_disaster_headline(title)
     if disaster is None:
         return None
