@@ -293,7 +293,15 @@ async def test_first_usable_index_time_can_repair_an_undated_observation(
 
 
 @pytest.mark.parametrize(
-    "minute, repaired", [(-2, None), (1, None), (-2, "clock"), (-2, "headline")]
+    "minute, repaired",
+    [
+        (-2, None),
+        (1, None),
+        (-2, "clock"),
+        (-2, "headline"),
+        (-2, "warning"),
+        (-2, "routine"),
+    ],
 )
 async def test_publisher_enrichment_keeps_indexed_identity_across_midnight(
     story, minute, repaired
@@ -306,8 +314,20 @@ async def test_publisher_enrichment_keeps_indexed_identity_across_midnight(
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
     if repaired:
         original = replace(lead, indexed_at=None)
+        if repaired == "routine":
+            original = replace(
+                story,
+                title="Wildfire near Antalya",
+                published_at=midnight - timedelta(minutes=5),
+            )
         if repaired == "headline":
             original = replace(original, title="Wildfire near Antalya")
+        if repaired == "warning":
+            original = replace(
+                lead,
+                title="Major wildfire warning near Antalya",
+                indexed_at=midnight - timedelta(minutes=5),
+            )
         feed.items = (original,)
         assert (await service.refresh()).candidates_inserted == 0
         feed.items = (lead,)

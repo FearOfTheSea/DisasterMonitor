@@ -61,21 +61,33 @@ _INDEX_IMPACT = re.compile(
 )
 
 
-def _candidate_clock(item: NewsFeedItem, title: str) -> datetime | None:
+def _promotion(observation: NewsObservation) -> tuple[Disaster, datetime] | None:
+    item = observation.item
+    clock = observation.evidence_time
+    if clock is None or clock > observation.observed_at:
+        return None
+    title = unicodedata.normalize("NFC", item.title)
+    disaster = classify_major_disaster_headline(title)
+    if disaster is None:
+        return None
+    if has_competing_cause(title):
+        # An unrelated toll cannot supply the headline's major impact.
+        title = scoped_disaster_text(title, title, disaster)
+        if classify_major_disaster_headline(title) != disaster:
+            return None
     if _CAUTION.search(title):
         return None
     role = occurrence_role(title)
     if role == "forecast":
         return None
-    if item.published_at is not None:
-        return item.published_at
     # Only an observed impact or occurrence can qualify an index-only lead.
     if (
-        role in ("reported", "ongoing")
+        item.published_at
+        or role in ("reported", "ongoing")
         or _INDEX_IMPACT.search(title)
         or reported_headline_impact(title)
     ):
-        return item.indexed_at
+        return disaster, clock
     return None
 
 
@@ -139,18 +151,8 @@ class NewsCandidateIngestion:
             if update and item.published_at:
                 key = (item.external_id, item.canonical_url)
                 updates[key] = max(update, updates.get(key, update))
-            title = unicodedata.normalize("NFC", item.title)
-            disaster = classify_major_disaster_headline(title)
-            if disaster is None:
-                continue
-            if has_competing_cause(title):
-                # An unrelated toll cannot supply the headline's major impact.
-                title = scoped_disaster_text(title, title, disaster)
-                if classify_major_disaster_headline(title) != disaster:
-                    continue
-            # A repeat index sighting must not move the original detection day.
-            clock = _candidate_clock(observation.item, title)
-            if clock is not None and clock <= observation.observed_at:
+            if signal := _promotion(observation):
+                disaster, clock = signal
                 earliest = min(earliest, clock, origin.observed_at)
                 pending.append((observation, disaster, clock, origin))
 
@@ -212,6 +214,20 @@ class NewsCandidateIngestion:
             and saved.evidence_time is not None
         ):
             origin = await self._store.first_timed_news_observation(origin) or saved
+        # A timed warning may precede the first impact headline on the same
+        # URL. Anchor enrichment to that headline, never to the warning.
+        if (
+            saved != origin
+            and saved.item.published_at
+            and origin.item.title != saved.item.title
+            and _promotion(origin) is None
+        ):
+            origin = (
+                await self._store.first_timed_news_observation(
+                    origin, title=saved.item.title
+                )
+                or saved
+            )
         return saved, inserted, origin
 
     async def _append_or_read(

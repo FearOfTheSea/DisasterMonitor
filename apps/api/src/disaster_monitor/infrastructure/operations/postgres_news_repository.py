@@ -62,16 +62,23 @@ class PostgresNewsRepository(PostgresRepositoryBase):
         )
 
     async def first_timed_news_observation(
-        self, origin: NewsObservation
+        self, origin: NewsObservation, *, title: str | None = None
     ) -> NewsObservation | None:
         row = await self._fetchone(
             """
             SELECT observation_id FROM news_observation
             WHERE source_id=%s AND external_id=%s AND canonical_url=%s
+              AND (%s::text IS NULL OR title=%s)
               AND (published_at IS NOT NULL OR indexed_at <= observed_at)
             ORDER BY observed_at, observation_id LIMIT 1
             """,
-            (origin.source_id, origin.item.external_id, origin.item.canonical_url),
+            (
+                origin.source_id,
+                origin.item.external_id,
+                origin.item.canonical_url,
+                title,
+                title,
+            ),
         )
         return await self.read_news_observation(row["observation_id"]) if row else None
 

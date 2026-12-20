@@ -99,6 +99,18 @@ async def test_unknown_publication_and_distinct_indexing(store):
     assert await repository.first_timed_news_observation(observation) is None
     assert await repository.append_news_observation(observation)
     assert await repository.first_timed_news_observation(observation) == observation
+    assert (
+        await repository.first_timed_news_observation(
+            observation, title="Earlier warning"
+        )
+        is None
+    )
+    assert (
+        await repository.first_timed_news_observation(
+            observation, title=observation.item.title
+        )
+        == observation
+    )
     assert await repository.read_news_observation(identity) == observation
 
 

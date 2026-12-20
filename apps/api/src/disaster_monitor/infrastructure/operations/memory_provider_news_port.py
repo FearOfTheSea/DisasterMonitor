@@ -69,7 +69,7 @@ class ProviderNewsMemoryPort(MemoryState):
         return self.news_observations[observation_id]
 
     async def first_timed_news_observation(
-        self, origin: NewsObservation
+        self, origin: NewsObservation, *, title: str | None = None
     ) -> NewsObservation | None:
         return min(
             (
@@ -78,6 +78,7 @@ class ProviderNewsMemoryPort(MemoryState):
                 if obs.source_id == origin.source_id
                 and obs.item.external_id == origin.item.external_id
                 and obs.item.canonical_url == origin.item.canonical_url
+                and (title is None or obs.item.title == title)
                 and obs.evidence_time is not None
             ),
             key=lambda obs: (obs.observed_at, obs.observation_id),
