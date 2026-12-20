@@ -102,7 +102,7 @@ async def test_article_budget_limits_reads_across_all_categories(budget, sparse)
                 "url": f"https://publisher.example/{len(queries)}/{i}",
                 "title": f"{query} report",
                 "domain": "publisher.example",
-                "seendate": "20261017T100000Z",
+                "seendate": request.url.params["enddatetime"],
             }
             for i in range(count)
         ]
@@ -304,7 +304,10 @@ async def test_excluded_lead_can_still_be_read_by_a_later_category():
 
 
 @pytest.mark.parametrize("limit", [2, 4])
-async def test_gdelt_audit_separates_excess_records_from_invalid_rows(limit):
+@pytest.mark.parametrize("invalid_time", [None, "20261016T115959Z", "20261017T120001Z"])
+async def test_gdelt_audit_separates_excess_records_from_invalid_rows(
+    limit, invalid_time
+):
     row = {
         "url": "https://daily.example/1",
         "title": "Flood",
@@ -314,7 +317,13 @@ async def test_gdelt_audit_separates_excess_records_from_invalid_rows(limit):
     def respond(request):
         return httpx.Response(
             200,
-            json={"articles": [None, row, {**row, "url": "https://daily.example/2"}]},
+            json={
+                "articles": [
+                    {**row, "seendate": invalid_time},
+                    row,
+                    {**row, "url": "https://daily.example/2"},
+                ]
+            },
         )
 
     class Reader:

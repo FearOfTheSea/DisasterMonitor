@@ -104,7 +104,7 @@ class GdeltDiscoveryFeed:
                     gdelt_parameters(query, start, end, self._maximum_records),
                 )
                 received, leads, overflow = gdelt_articles(
-                    snapshot.payload, limit=self._maximum_records
+                    snapshot.payload, start=start, end=end, limit=self._maximum_records
                 )
                 capped = received >= self._maximum_records
                 can_split = end - start >= timedelta(minutes=30)

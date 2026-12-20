@@ -71,7 +71,10 @@ class GdeltCollectionProvider:
         )
         try:
             received, leads, overflow = gdelt_articles(
-                snapshot.payload, limit=self._limit
+                snapshot.payload,
+                start=partition.start,
+                end=requested_end,
+                limit=self._limit,
             )
         except ValueError as error:
             raise CollectionProviderError("invalid_response", str(error)) from error

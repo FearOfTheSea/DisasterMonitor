@@ -26,7 +26,7 @@ from disaster_monitor.infrastructure.news.google_news_collection import (
 NOW = datetime(2026, 10, 19, 12, tzinfo=UTC)
 ARTICLE = {
     "title": "Flood in Riverton",
-    "seendate": "20261018T120000Z",
+    "seendate": "20261019T120000Z",
     "url": "https://publisher.example/flood",
 }
 
@@ -217,12 +217,14 @@ async def test_bad_gdelt_rows_do_not_discard_valid_leads():
         {**ARTICLE, "title": "  "},
         {**ARTICLE, "url": "https://"},
         {**ARTICLE, "seendate": "20261018T12000Z"},
+        {**ARTICLE, "seendate": "20261018T115959Z"},
+        {**ARTICLE, "seendate": "20261019T120001Z"},
         {**ARTICLE, "url_mobile": " "},
     ]
     page = await gdelt_page(httpx.Response(200, json={"articles": rows}))
     assert [lead.external_id for lead in page.leads] == [ARTICLE["url"]]
     assert page.saturated
-    assert page.notices == ("GDELT excluded 3 invalid leads.",)
+    assert page.notices == ("GDELT excluded 5 invalid leads.",)
 
 
 @pytest.mark.parametrize(

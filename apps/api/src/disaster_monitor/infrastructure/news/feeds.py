@@ -76,17 +76,13 @@ class GdeltDocNewsFeed(HttpAdapter):
             body = await read_bounded(response, self._maximum_response_bytes)
         try:
             received, items, _ = gdelt_articles(
-                json.loads(body), limit=self._maximum_records
+                json.loads(body), start=since, end=now, limit=self._maximum_records
             )
         except RecursionError as error:
             raise ValueError("Invalid GDELT JSON.") from error
         if received and not items:
             raise ValueError("GDELT returned no usable article metadata.")
-        return tuple(
-            item
-            for item in items
-            if item.indexed_at is not None and since <= item.indexed_at <= now
-        )
+        return items
 
     def _check_backoff(self, url: str, now: datetime) -> None:
         if blocked := active_cooldown(self._client, url):
@@ -112,13 +108,21 @@ def gdelt_parameters(
 
 
 def gdelt_articles(
-    payload: object, *, limit: int
+    payload: object, *, start: datetime, end: datetime, limit: int
 ) -> tuple[int, tuple[NewsFeedItem, ...], int]:
     """Keep the raw count for saturation and invalid-row accounting."""
     if not isinstance(payload, dict) or not isinstance(payload.get("articles"), list):
         raise ValueError("GDELT returned no valid article list.")
     rows = payload["articles"]
-    items = tuple(item for row in rows[:limit] if (item := _gdelt_item(row)))
+    # Reject stale or future rows before URL deduplication so they cannot
+    # consume a publisher read or hide valid evidence for the same URL.
+    items = tuple(
+        item
+        for row in rows[:limit]
+        if (item := _gdelt_item(row))
+        and item.indexed_at is not None
+        and start <= item.indexed_at <= end
+    )
     return len(rows), items, max(0, len(rows) - limit)
 
 

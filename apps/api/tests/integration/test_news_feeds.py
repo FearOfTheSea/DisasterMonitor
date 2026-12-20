@@ -131,7 +131,23 @@ async def test_scheduled_gdelt_rejects_stale_and_future_index_rows():
     assert [item.indexed_at for item in items] == [NOW - timedelta(minutes=30), NOW]
 
 
-@pytest.mark.parametrize("status,rows", [(206, []), (200, [None, {"title": "Flood"}])])
+@pytest.mark.parametrize(
+    "status,rows",
+    [
+        (206, []),
+        (200, [None, {"title": "Flood"}]),
+        (
+            200,
+            [
+                {
+                    "title": "Flood",
+                    "url": "https://daily.example/old",
+                    "seendate": "20260908T120000Z",
+                }
+            ],
+        ),
+    ],
+)
 async def test_unusable_gdelt_batch_cannot_report_an_empty_success(status, rows):
     transport = httpx.MockTransport(
         lambda _: httpx.Response(status, json={"articles": rows})
