@@ -30,3 +30,18 @@ def test_nonhuman_negated_and_hypothetical_hints_do_not_get_specific_account_ran
     assert citation_resolution_priority(title) < citation_resolution_priority(
         "Three people killed in overnight flood"
     )
+
+
+@pytest.mark.parametrize(
+    "title, priority",
+    [
+        ("Lũ quét khiến 3 người thiệt mạng tại Lào Cai", 4),
+        ("Động đất khiến 7 người tử vong", 4),
+        ("Dự báo lũ quét khiến 3 người thiệt mạng", 0),
+        ("Sạt lở đất khiến 5 người mất tích", 0),
+        ("Flood drill simulates two people killed", 0),
+        ("Flood kills 200 cattle", 0),
+    ],
+)
+def test_only_observed_human_losses_get_fatality_priority(title, priority):
+    assert citation_resolution_priority(title) == priority

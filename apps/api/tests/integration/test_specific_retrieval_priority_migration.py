@@ -136,7 +136,7 @@ async def test_old_journal_upgrades_both_policies_without_resetting_any_work(
                 )
         for table, rows in retained.items():
             assert [tuple(r) for r in db.execute(f"SELECT * FROM {table}")] == rows
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
     # Reopening must be idempotent, including leased and capacity-stopped work.
     SQLiteCollectionJournal(path)
     with sqlite3.connect(path) as db:
@@ -158,3 +158,25 @@ async def test_specific_snippet_is_claimed_between_headline_and_earlier_weak_the
     assert (await store.claim("retrieve", "first", now=NOW)).lead == HEADLINE
     assert (await store.claim("retrieve", "second", now=NOW)).lead == SPECIFIC
     assert (await store.claim("retrieve", "third", now=NOW)).lead == WEAK
+
+
+async def test_v7_queue_reorders_unread_reports_without_dropping_drill(tmp_path):
+    path = tmp_path / "collection.sqlite"
+    store = SQLiteCollectionJournal(path)
+    run = DiscoveryRun(str(uuid4()), ReportingInterval.at_start(1, NOW))
+    root = CollectionPartition("controlled", "flood", NOW - timedelta(days=1), NOW)
+    await store.attach(run, (root,), now=NOW, budget=10)
+    work = await store.claim("search", "index", now=NOW)
+    drill = replace(HEADLINE, title="Flood drill simulates two people killed")
+    real = replace(WEAK, title="Lũ quét khiến 3 người thiệt mạng", discovery_hint=None)
+    await store.commit_page(work, CollectionPage(leads=(drill, real)), now=NOW)
+    with sqlite3.connect(path) as db:
+        db.execute("PRAGMA user_version=7")
+        db.execute(
+            "UPDATE work SET priority=CASE WHEN json_extract(payload,'$.title')=? "
+            "THEN 3 ELSE 0 END WHERE kind='retrieve'",
+            (drill.title,),
+        )
+    reopened = SQLiteCollectionJournal(path)
+    assert (await reopened.claim("retrieve", "first", now=NOW)).lead == real
+    assert (await reopened.claim("retrieve", "second", now=NOW)).lead == drill
