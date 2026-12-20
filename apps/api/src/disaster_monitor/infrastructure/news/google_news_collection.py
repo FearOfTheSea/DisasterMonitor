@@ -218,7 +218,7 @@ class GoogleNewsCollectionProvider:
             raise CollectionProviderError(
                 "invalid_response", "Google RSS continuation or query is invalid."
             )
-        end = min(partition.end, self._clock())
+        end = partition.available_end(self._clock())
         # Date hints deliberately overlap day boundaries. Publisher-original time
         # and each viewer's exact frozen interval remain authoritative later.
         dated = (

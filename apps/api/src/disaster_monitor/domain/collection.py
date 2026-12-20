@@ -126,6 +126,16 @@ class CollectionPartition:
         ):
             raise ValueError("Collection search priority must be zero or one.")
 
+    def available_end(self, now: datetime) -> datetime:
+        """Clip dated searches to elapsed time, including after a clock rollback."""
+        if self.start >= now:
+            raise CollectionProviderError(
+                "work_deferred",
+                f"{self.provider} search window has not started.",
+                (self.start - now).total_seconds() + 1,
+            )
+        return min(self.end, now)
+
     @property
     def key(self) -> str:
         if self.shared_resource:

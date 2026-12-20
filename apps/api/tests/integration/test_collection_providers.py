@@ -19,6 +19,9 @@ from disaster_monitor.infrastructure.news.gdelt_archive import (
     GdeltArchiveCollectionProvider,
 )
 from disaster_monitor.infrastructure.news.gdelt_gkg import GdeltGkgCollectionProvider
+from disaster_monitor.infrastructure.news.google_news_collection import (
+    GoogleNewsCollectionProvider,
+)
 
 NOW = datetime(2026, 10, 19, 12, tzinfo=UTC)
 ARTICLE = {
@@ -356,17 +359,20 @@ async def test_gdelt_unexpected_overflow_is_reported_separately_from_invalid_row
     assert not any("invalid" in notice for notice in page.notices)
 
 
-async def test_future_gdelt_partition_defers_without_an_inverted_request():
+@pytest.mark.parametrize(
+    "provider_type", [GdeltCollectionProvider, GoogleNewsCollectionProvider]
+)
+async def test_future_partition_defers_without_an_inverted_request(provider_type):
     start = datetime.now(UTC) + timedelta(hours=1)
-    part = CollectionPartition(
-        "gdelt-discovery", "flood", start, start + timedelta(days=1)
-    )
 
     def respond(request):
         pytest.fail("future partition requested")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        provider = GdeltCollectionProvider(client=client, minimum_interval=0)
+        provider = provider_type(client=client, minimum_interval=0)
+        part = CollectionPartition(
+            provider.source_id, provider.queries[0], start, start + timedelta(days=1)
+        )
         with pytest.raises(CollectionProviderError) as exc:
             await provider.fetch_page(part)
     assert exc.value.outcome == "work_deferred"

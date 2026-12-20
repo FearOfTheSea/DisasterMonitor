@@ -62,14 +62,7 @@ class GdeltCollectionProvider:
         self._limit = limit
 
     async def fetch_page(self, partition: CollectionPartition) -> CollectionPage:
-        now = datetime.now(UTC)
-        if partition.start >= now:
-            raise CollectionProviderError(
-                "work_deferred",
-                "GDELT search window has not started.",
-                (partition.start - now).total_seconds() + 1,
-            )
-        requested_end = min(partition.end, now)
+        requested_end = partition.available_end(datetime.now(UTC))
         snapshot = await self._http.get_json(
             self.endpoint,
             gdelt_parameters(
