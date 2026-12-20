@@ -25,7 +25,7 @@ from disaster_monitor.domain.web_collection import (
     WebFetchState,
 )
 from disaster_monitor.infrastructure.disaster.http_backoff import retry_after_seconds
-from disaster_monitor.infrastructure.news.web_metadata_parser import parse_web_metadata
+from disaster_monitor.infrastructure.news.web_metadata_parser import parse_web_batch
 
 AddressResolver = Callable[[str], tuple[str, ...] | Awaitable[tuple[str, ...]]]
 
@@ -316,7 +316,7 @@ class ControlledWebNewsFeed:
             yield ()
             return
         try:
-            items = parse_web_metadata(
+            items, has_future = parse_web_batch(
                 self._source, document.body, since=since, now=now
             )
         except ValueError as error:
@@ -329,6 +329,9 @@ class ControlledWebNewsFeed:
             )
             await self._record_failure(now, failure, state, document.body)
             raise
+        # A 304 cannot release a scheduled story when its publication time arrives.
+        if has_future:
+            document = replace(document, etag=None, last_modified=None)
         pending = await self._record_success(
             now, document, WebFetchOutcome.SUCCESS, defer_headers=bool(items)
         )

@@ -302,6 +302,7 @@ def test_atom_entry_uses_its_own_title_and_identity(extra):
     "body",
     [
         b"<html/>",
+        b"<rss/>",
         b"<error>Unavailable</error>",
         b'<?xml version="1.0" encoding="UNKNOWN"?><feed/>',
     ],
@@ -445,3 +446,45 @@ async def test_scheduled_retry_waits_for_feed_and_server_delays(
     assert await worker.run_once("news")
     assert len(requests) == 2
     assert await store.latest_incident_candidates(since=NOW - timedelta(hours=1))
+
+
+@pytest.mark.parametrize("clock", ["published_at", "updated_at"])
+async def test_unchanged_feed_releases_future_metadata_only_when_due(make_feed, clock):
+    body = RSS.replace(b"07:30:00", b"08:01:00")
+    if clock == "updated_at":
+        body = RSS.replace(
+            b"</item>", b"<updated>2026-09-10T08:01:00Z</updated></item>"
+        )
+
+    def handler(request):
+        if "if-none-match" in request.headers:
+            return httpx.Response(304)
+        return httpx.Response(
+            200,
+            content=body,
+            headers={"content-type": "application/rss+xml", "etag": '"scheduled"'},
+        )
+
+    feed, store = make_feed(handler)
+    since = NOW - timedelta(hours=1)
+    initial = await feed.fetch_since(since=since, now=NOW)
+    if clock == "published_at":
+        assert not initial
+    else:
+        assert initial[0].updated_at is None
+    due = NOW + timedelta(minutes=1)
+    (story,) = await feed.fetch_since(since=since, now=due)
+    assert getattr(story, clock) == due
+    assert (await store.read_web_fetch_state(feed.source_id)).etag == '"scheduled"'
+
+
+def test_atom_extension_entries_cannot_supply_news_records():
+    body = b"""<feed xmlns="http://www.w3.org/2005/Atom" xmlns:x="urn:extension">
+    <x:entry><x:title>Unrelated</x:title><x:link href="https://news.example/articles/extension"/>
+    <x:published>2026-09-10T07:30:00Z</x:published></x:entry>
+    <entry><title>Floods</title><link href="https://news.example/articles/story"/>
+    <published>2026-09-10T07:30:00Z</published></entry></feed>"""
+    (item,) = parse_web_metadata(
+        _source(), body, since=NOW - timedelta(hours=1), now=NOW
+    )
+    assert item.title == "Floods"

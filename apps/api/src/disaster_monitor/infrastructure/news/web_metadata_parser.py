@@ -21,6 +21,14 @@ def parse_web_metadata(
     since: datetime,
     now: datetime,
 ) -> tuple[NewsFeedItem, ...]:
+    items, _ = parse_web_batch(source, body, since=since, now=now)
+    return items
+
+
+def parse_web_batch(
+    source: ApprovedWebSource, body: bytes, *, since: datetime, now: datetime
+) -> tuple[tuple[NewsFeedItem, ...], bool]:
+    """Return eligible items and whether unchanged metadata can become eligible."""
     if b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper():
         raise ValueError("Web source returned unsafe XML.")
     if source.source_id == "nasa-earth-observatory-natural-events":
@@ -31,16 +39,24 @@ def parse_web_metadata(
     except (ElementTree.ParseError, LookupError, ValueError) as error:
         raise ValueError("Web feed returned malformed XML.") from error
     sitemap = source.acquisition_mode is WebAcquisitionMode.NEWS_SITEMAP
-    paths = (
-        {"urlset": "{*}url"}
-        if sitemap
-        else {"feed": "{*}entry", "rss": "{*}channel/{*}item", "RDF": "{*}item"}
-    )
-    path = paths.get(_local_name(root.tag))
-    if not path:
+    kind = _local_name(root.tag)
+    if sitemap and kind == "urlset":
+        path = _child_tag(root, "url")
+    elif not sitemap and kind == "feed":
+        path = _child_tag(root, "entry")
+    elif not sitemap and kind == "rss":
+        channel = root.find(_child_tag(root, "channel"))
+        if channel is None:
+            raise ValueError("RSS feed has no channel.")
+        root, path = channel, _child_tag(channel, "item")
+    elif not sitemap and kind == "RDF":
+        # RSS 1.0 items use a different namespace from their RDF container.
+        path = "{*}item"
+    else:
         raise ValueError("Web source returned an unexpected feed format.")
 
     records = []
+    has_future = False
     for entry in root.iterfind(path):
         if sitemap:
             news = entry.find("{*}news")
@@ -58,13 +74,13 @@ def parse_web_metadata(
             published = _child_text(entry, "pubDate") or _child_text(entry, "published")
             updated = _publication_time(_child_text(entry, "updated"))
         published_at = _publication_time(published)
-        if (
-            not title
-            or not link
-            or published_at is None
-            or not since <= published_at <= now
-        ):
+        if not title or not link or published_at is None or published_at < since:
             continue
+        if published_at > now:
+            has_future = True
+            continue
+        if updated and updated > now:
+            has_future = True
         records.append(
             NewsFeedItem(
                 external_id=identity or link,
@@ -77,7 +93,7 @@ def parse_web_metadata(
                 else None,
             )
         )
-    return tuple(records)
+    return tuple(records), has_future
 
 
 def _child_tag(element: Element, name: str) -> str:
