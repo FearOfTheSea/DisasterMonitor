@@ -136,7 +136,7 @@ async def test_old_journal_upgrades_both_policies_without_resetting_any_work(
                 )
         for table, rows in retained.items():
             assert [tuple(r) for r in db.execute(f"SELECT * FROM {table}")] == rows
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 9
     # Reopening must be idempotent, including leased and capacity-stopped work.
     SQLiteCollectionJournal(path)
     with sqlite3.connect(path) as db:
@@ -160,7 +160,13 @@ async def test_specific_snippet_is_claimed_between_headline_and_earlier_weak_the
     assert (await store.claim("retrieve", "third", now=NOW)).lead == WEAK
 
 
-async def test_v7_queue_reorders_unread_reports_without_dropping_drill(tmp_path):
+@pytest.mark.parametrize(
+    "version, title",
+    [(7, "Lũ quét khiến 3 người thiệt mạng"), (8, "Mưa lũ làm 10 người chết")],
+)
+async def test_queue_reorders_unread_reports_without_dropping_drill(
+    tmp_path, version, title
+):
     path = tmp_path / "collection.sqlite"
     store = SQLiteCollectionJournal(path)
     run = DiscoveryRun(str(uuid4()), ReportingInterval.at_start(1, NOW))
@@ -168,10 +174,10 @@ async def test_v7_queue_reorders_unread_reports_without_dropping_drill(tmp_path)
     await store.attach(run, (root,), now=NOW, budget=10)
     work = await store.claim("search", "index", now=NOW)
     drill = replace(HEADLINE, title="Flood drill simulates two people killed")
-    real = replace(WEAK, title="Lũ quét khiến 3 người thiệt mạng", discovery_hint=None)
+    real = replace(WEAK, title=title, discovery_hint=None)
     await store.commit_page(work, CollectionPage(leads=(drill, real)), now=NOW)
     with sqlite3.connect(path) as db:
-        db.execute("PRAGMA user_version=7")
+        db.execute(f"PRAGMA user_version={version}")
         db.execute(
             "UPDATE work SET priority=CASE WHEN json_extract(payload,'$.title')=? "
             "THEN 3 ELSE 0 END WHERE kind='retrieve'",

@@ -28,7 +28,7 @@ from disaster_monitor.infrastructure.operations.sqlite_retrieval_sources import 
 )
 
 # Bump when ranking rules change so retained work adopts the current policy.
-_PRIORITY_VERSION = 8
+_PRIORITY_VERSION = 9
 
 
 def initialize_retrieval_priorities(

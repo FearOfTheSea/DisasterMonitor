@@ -50,6 +50,8 @@ def test_regional_hazard_words_share_the_same_supported_categories(
     [
         ("Lũ quét khiến 3 người thiệt mạng tại Lào Cai.", "3"),
         ("Động đất khiến hai người tử vong.", "2"),
+        ("Mưa lũ làm 14 người chết tại miền Trung.", "14"),
+        ("Sạt lở đất làm ba người chết, hai người mất tích.", "3"),
         ("Sạt lở đất làm 2 người thiệt mạng, 3 người mất tích.", "2"),
         ("Las inundaciones dejaron cuatro personas muertas.", "4"),
         ("Dos trabajadores murieron tras el deslizamiento de tierra.", "2"),
@@ -112,6 +114,10 @@ def test_forecasts_and_simulations_do_not_acquire_fatality_claims(text):
         ("Không ghi nhận người thiệt mạng trong lũ quét.", "Unknown"),
         ("Số người thiệt mạng do lũ quét chưa được xác định.", "Unknown"),
         ("Động đất: 5 người thiệt mạng hoặc mất tích.", "Unknown"),
+        ("Mưa lũ khiến 15 người chết, mất tích.", "Unknown"),
+        ("Lũ quét khiến 8 người thiệt mạng, mất tích.", "Unknown"),
+        ("Mưa lũ: 6 người chết và mất tích.", "Unknown"),
+        ("Mưa lũ: không có người chết.", "0"),
         ("Chưa rõ số người thiệt mạng vì sạt lở đất.", "Unknown"),
         ("No hubo muertos en las inundaciones.", "0"),
         ("Aucun mort dans les inondations.", "0"),
@@ -307,6 +313,7 @@ def test_unsupported_compound_counts_never_supply_a_partial_number(sentence):
     "sentence",
     [
         "Lũ quét khiến 3 người thiệt mạng tại Lào Cai.",
+        "Mưa lũ khiến 5 người chết.",
         "Les inondations ont fait quatre morts.",
         "Las inundaciones dejaron cuatro personas muertas.",
         "Banjir menewaskan 3 orang di Bandung.",

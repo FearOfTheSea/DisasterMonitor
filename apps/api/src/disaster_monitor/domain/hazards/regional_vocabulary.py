@@ -62,7 +62,7 @@ REGIONAL_HAZARDS = {
     ),
     Disaster.FLOOD: re.compile(
         r"\b(?:inundaci[oó]n(?:es)?|riadas?|inondations?|banjir|"
-        r"lũ quét|lũ lụt|ngập lụt|"
+        r"lũ quét|lũ lụt|ngập lụt|mưa lũ|"
         rf"{SPANISH_RIVER_RISE}|{GERMAN_FLOOD}|"
         r"enchentes?|enxurradas?|inundaç(?:ão|ões)|alagamentos?|"
         r"transbordamento\s+(?:de|do|da)\s+(?:(?:um|uma)\s+)?"

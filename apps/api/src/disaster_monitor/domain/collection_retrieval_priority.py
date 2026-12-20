@@ -2,13 +2,11 @@
 
 import re
 
+from disaster_monitor.domain.discovery_claim_scope import has_competing_cause
 from disaster_monitor.domain.hazards.news_classification import disasters_in_text
 from disaster_monitor.domain.mention_occurrence import occurrence_role
 from disaster_monitor.domain.news import NewsFeedItem
-from disaster_monitor.domain.regional_accounts import (
-    regional_competing_cause,
-    regional_fatality_account,
-)
+from disaster_monitor.domain.regional_accounts import regional_fatality_account
 from disaster_monitor.domain.reported_impacts import (
     fatality_analysis_text,
     only_nonhuman_deaths,
@@ -114,7 +112,7 @@ def _specific_disaster_account(text: str) -> bool:
             or _UNCERTAIN_ACCOUNT.search(hint)
             or occurrence_role(hint) == "forecast"
             or only_nonhuman_deaths(hint)
-            or regional_competing_cause(hint)
+            or has_competing_cause(hint)
         ):
             continue
         regional = regional_fatality_account(hint)

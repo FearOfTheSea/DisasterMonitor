@@ -70,7 +70,7 @@ _FRENCH_NONOCCURRENCE = re.compile(
     r"\b(?:ficti(?:f|ve)s?|imaginaire|simul[eé](?:e|s|es)?)\b",
     re.I,
 )
-_VIETNAMESE_DEATH = r"người (?:đã )?(?:thiệt mạng|tử vong)"
+_VIETNAMESE_DEATH = r"người (?:đã )?(?:thiệt mạng|tử vong|chết)"
 _INDONESIAN_DEATH = r"tewas|meninggal(?: dunia)?|korban jiwa|menewaskan"
 _TURKISH_DEATH = (
     r"hayatını (?:kaybetti|kaybeden)|yaşamını yitirdi|öldü(?:ğü)?|ölen|can kaybı"
@@ -128,7 +128,7 @@ _UNKNOWN = re.compile(
     r"\b(?:no (?:hay|se tienen) reportes? de|se desconoce|desconocid[oa]|"
     r"chưa rõ|chưa (?:được )?(?:xác nhận|xác định)|"
     r"(?:chưa|không) (?:có (?:thông tin|báo cáo)|ghi nhận)|"
-    r"(?:thiệt mạng|tử vong) (?:hoặc|và) mất tích|"
+    r"(?:thiệt mạng|tử vong|chết)(?: hoặc | và |, *| */ *)mất tích|"
     r"inconnu|inconnue|non confirm[eé]|muert[oa]s? o desaparecid[oa]s?|"
     r"morts? ou disparus?|belum diketahui|belum dikonfirmasi|"
     r"(?:belum|tidak) (?:ada|terdapat) laporan|(?:tewas|meninggal) atau hilang|"
