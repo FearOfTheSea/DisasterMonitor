@@ -242,7 +242,8 @@ async def test_corrected_headline_preserves_first_detection_and_resists_replay(s
     assert (await service.refresh()).candidates_inserted == 1
     now += timedelta(minutes=5)
     stale = replace(story, updated_at=NOW + timedelta(minutes=2))
-    for old in (story, stale):
+    unmarked = replace(story, title="Deadly " + story.title)
+    for old in (story, stale, unmarked):
         feed.items = (old,)
         assert (await service.refresh()).candidates_inserted == 0
     (latest,) = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
@@ -460,6 +461,7 @@ async def test_indexed_headline_reports_physical_impact(story, title):
 
 
 @pytest.mark.parametrize("newest_first", [True, False])
+@pytest.mark.parametrize("older_kind", ["dated", "indexed", "future_update"])
 @pytest.mark.parametrize(
     "correction",
     [
@@ -468,9 +470,13 @@ async def test_indexed_headline_reports_physical_impact(story, title):
     ],
 )
 async def test_same_batch_preserves_latest_publisher_edit(
-    story, newest_first, correction
+    story, newest_first, older_kind, correction
 ):
     older = replace(story, updated_at=NOW - timedelta(minutes=10))
+    if older_kind == "indexed":
+        older = replace(story, published_at=None, indexed_at=NOW - timedelta(minutes=1))
+    if older_kind == "future_update":
+        older = replace(story, updated_at=NOW + timedelta(days=1))
     newer = replace(story, title=correction, updated_at=NOW)
     repo = InMemoryOperationalRepository()
     feed = BatchFeed(*((newer, older) if newest_first else (older, newer)))
@@ -521,3 +527,41 @@ async def test_regional_impact_and_forecast_are_retained_separately(
     assert candidate.status is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
     (source,) = candidate.sources
     assert source.title == title and source.published_at is None
+
+
+@pytest.mark.parametrize(
+    "bad_update", [NOW + timedelta(days=1), NOW - timedelta(days=1)]
+)
+async def test_impossible_update_cannot_block_a_later_correction(story, bad_update):
+    repo = InMemoryOperationalRepository()
+    now = NOW
+    feed = BatchFeed(replace(story, updated_at=bad_update))
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    assert (await service.refresh()).observations_inserted == 1
+    (raw,) = repo.news_observations.values()
+    assert raw.item.updated_at == bad_update
+    (original,) = await repo.latest_incident_candidates(since=story.published_at)
+    assert original.sources[0].updated_at is None
+    now += timedelta(minutes=5)
+    corrected = replace(story, title="Major " + story.title, updated_at=now)
+    feed.items = (corrected,)
+    assert (await service.refresh()).candidates_inserted == 1
+    (latest,) = await repo.latest_incident_candidates(since=story.published_at)
+    assert latest.first_observed_at == NOW
+    assert latest.sources[0].updated_at == now
+
+
+async def test_older_undated_edit_cannot_replace_an_explicit_update(story):
+    repo = InMemoryOperationalRepository()
+    current = replace(story, published_at=None, indexed_at=NOW, updated_at=NOW)
+    feed = BatchFeed(current)
+    now = NOW
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    assert (await service.refresh()).candidates_inserted == 1
+    now += timedelta(minutes=5)
+    feed.items = (
+        replace(
+            current, title="Major " + story.title, updated_at=NOW - timedelta(minutes=1)
+        ),
+    )
+    assert (await service.refresh()).candidates_inserted == 0

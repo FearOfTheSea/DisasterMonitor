@@ -135,13 +135,10 @@ class NewsCandidateIngestion:
             observations_inserted += int(inserted)
             # Keep every observation, but do not let feed order or revision
             # hashes select a superseded publisher edit within the same poll.
-            if (
-                item.updated_at
-                and item.published_at
-                and item.published_at <= item.updated_at <= now
-            ):
+            update = _valid_update(item, observation.observed_at)
+            if update and item.published_at:
                 key = (item.external_id, item.canonical_url)
-                updates[key] = max(item.updated_at, updates.get(key, item.updated_at))
+                updates[key] = max(update, updates.get(key, update))
             title = unicodedata.normalize("NFC", item.title)
             disaster = classify_major_disaster_headline(title)
             if disaster is None:
@@ -175,10 +172,8 @@ class NewsCandidateIngestion:
         for observation, disaster, clock, origin in pending:
             item = observation.item
             updated = updates.get((item.external_id, item.canonical_url))
-            if (
-                updated
-                and item.published_at
-                and (item.updated_at or item.published_at) < updated
+            if updated and (
+                item.published_at is None or _superseded(observation, updated)
             ):
                 continue
             candidate = _candidate(observation, disaster, clock, now, latest, origin)
@@ -230,6 +225,28 @@ class NewsCandidateIngestion:
         ), False
 
 
+def _valid_update(
+    item: NewsFeedItem | SourceReference, observed_at: datetime
+) -> datetime | None:
+    # Retain the raw feed metadata on the observation, but an impossible
+    # update cannot establish freshness or veto a later publisher correction.
+    if (
+        item.updated_at
+        and item.updated_at <= observed_at
+        and (item.published_at is None or item.updated_at >= item.published_at)
+    ):
+        return item.updated_at
+    return None
+
+
+def _superseded(observation: NewsObservation, update: datetime | None) -> bool:
+    if update is None:
+        return False
+    item = observation.item
+    clock = _valid_update(item, observation.observed_at) or item.published_at
+    return clock is None or clock < update
+
+
 def _candidate(
     observation: NewsObservation,
     disaster: Disaster,
@@ -261,7 +278,7 @@ def _candidate(
         canonical_url=item.canonical_url,
         published_at=item.published_at,
         publication_precision="exact" if item.published_at else "unknown",
-        updated_at=item.updated_at,
+        updated_at=_valid_update(item, observation.observed_at),
         retrieved_at=observation.observed_at,
         authority=SourceAuthority.SECONDARY,
     )
@@ -272,9 +289,8 @@ def _candidate(
             _edition(prior) == _edition(source)
             or prior.retrieved_at > source.retrieved_at
             or (
-                prior.updated_at is not None
-                and source.updated_at is not None
-                and prior.updated_at > source.updated_at
+                (prior.published_at is not None or source.published_at is None)
+                and _superseded(observation, _valid_update(prior, prior.retrieved_at))
             )
             or (prior.published_at is not None and source.published_at is None)
         )
