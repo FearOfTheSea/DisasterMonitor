@@ -78,7 +78,7 @@ class ProviderNewsMemoryPort(MemoryState):
         return True
 
     async def latest_incident_candidates(
-        self, *, since: datetime
+        self, *, since: datetime, by_detection: bool = False
     ) -> tuple[IncidentCandidate, ...]:
         # A single poll can create multiple revisions at the same instant.
         # Prefer explicit decisions, then more evidence, before the opaque ID.
@@ -98,7 +98,12 @@ class ProviderNewsMemoryPort(MemoryState):
                 latest[candidate.candidate_id] = candidate
         return tuple(
             sorted(
-                (item for item in latest.values() if item.news_break_at >= since),
+                (
+                    item
+                    for item in latest.values()
+                    if (item.first_observed_at if by_detection else item.news_break_at)
+                    >= since
+                ),
                 key=lambda item: (item.news_break_at, item.candidate_id),
                 reverse=True,
             )

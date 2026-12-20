@@ -88,7 +88,7 @@ class PostgresNewsRepository(PostgresRepositoryBase):
         )
 
     async def latest_incident_candidates(
-        self, *, since: datetime
+        self, *, since: datetime, by_detection: bool = False
     ) -> tuple[IncidentCandidate, ...]:
         rows = await self._fetchall(
             """
@@ -102,9 +102,9 @@ class PostgresNewsRepository(PostgresRepositoryBase):
                     (rejected_at IS NOT NULL) DESC, (verified_at IS NOT NULL) DESC,
                     jsonb_array_length(sources) DESC, revision_id DESC
             ) AS latest
-            WHERE news_break_at >= %s
+            WHERE (CASE WHEN %s THEN first_observed_at ELSE news_break_at END) >= %s
             """,
-            (since,),
+            (by_detection, since),
         )
         return tuple(
             sorted(

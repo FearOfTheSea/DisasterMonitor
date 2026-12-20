@@ -123,6 +123,9 @@ async def test_candidate_window_applies_after_revision_selection(store):
         since=now - timedelta(days=1)
     )
     assert revised in await store.latest_incident_candidates(since=earlier)
+    assert revised in await store.latest_incident_candidates(
+        since=now - timedelta(days=1), by_detection=True
+    )
 
 
 async def test_concurrent_candidate_updates_keep_richer_evidence_then_review(store):

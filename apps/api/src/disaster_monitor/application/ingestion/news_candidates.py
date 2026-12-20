@@ -45,6 +45,13 @@ _INDEX_IMPACT = re.compile(
 )
 
 
+def _index_time(observation: NewsObservation) -> datetime | None:
+    item = observation.item
+    if item.published_at is not None or item.indexed_at is None:
+        return None
+    return item.indexed_at if item.indexed_at <= observation.observed_at else None
+
+
 def _candidate_clock(item: NewsFeedItem) -> datetime | None:
     if _CAUTION.search(item.title):
         return None
@@ -100,7 +107,7 @@ class NewsCandidateIngestion:
         for item in items:
             if item.published_at is not None and item.published_at > now:
                 continue
-            observation, inserted = await self._retain(item, now)
+            observation, inserted, origin = await self._retain(item, now)
             observations_inserted += int(inserted)
             disaster = classify_major_disaster_headline(item.title)
             if disaster is None:
@@ -109,22 +116,25 @@ class NewsCandidateIngestion:
             clock = _candidate_clock(observation.item)
             if clock is not None and clock <= observation.observed_at:
                 earliest = min(earliest, clock)
-                pending.append((observation, disaster, clock))
+                pending.append((observation, disaster, clock, origin))
 
         if not pending:
             return NewsIngestionResult(len(items), observations_inserted, 0)
 
-        # Candidate identity includes the UTC evidence day.
+        # Earlier publication evidence can move a candidate's news break before
+        # its identity day. Replays must still find that revision.
         since = earliest.astimezone(UTC).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
         latest = {
             c.candidate_id: c
-            for c in await self._store.latest_incident_candidates(since=since)
+            for c in await self._store.latest_incident_candidates(
+                since=since, by_detection=True
+            )
         }
         candidates_inserted = 0
-        for observation, disaster, clock in pending:
-            candidate = _candidate(observation, disaster, clock, now, latest)
+        for observation, disaster, clock, origin in pending:
+            candidate = _candidate(observation, disaster, clock, now, latest, origin)
             if candidate and await self._store.append_incident_candidate(candidate):
                 latest[candidate.candidate_id] = candidate
                 candidates_inserted += 1
@@ -134,10 +144,22 @@ class NewsCandidateIngestion:
 
     async def _retain(
         self, item: NewsFeedItem, now: datetime
-    ) -> tuple[NewsObservation, bool]:
+    ) -> tuple[NewsObservation, bool, NewsObservation]:
         observation = _observation(self._feed.source_id, item, now)
         saved, inserted = await self._append_or_read(observation)
+        origin = saved
         if not inserted and _edition(saved.item) != _edition(item):
+            if (
+                item.published_at is not None
+                and origin.item.published_at is None
+                and _index_time(origin) is None
+            ):
+                try:
+                    origin = await self._store.read_news_observation(
+                        f"{origin.observation_id}:indexed"
+                    )
+                except KeyError:
+                    pass
             revision = hashlib.sha256(_edition(item).encode()).hexdigest()[:16]
             observation = replace(
                 observation, observation_id=f"{observation.observation_id}:{revision}"
@@ -149,17 +171,14 @@ class NewsCandidateIngestion:
             item.published_at is None
             and item.indexed_at is not None
             and item.indexed_at <= now
-            and (
-                saved.item.indexed_at is None
-                or saved.item.indexed_at > saved.observed_at
-            )
+            and _index_time(saved) is None
         ):
-            return await self._append_or_read(
+            saved, inserted = await self._append_or_read(
                 replace(
                     observation, observation_id=f"{observation.observation_id}:indexed"
                 )
             )
-        return saved, inserted
+        return saved, inserted, origin
 
     async def _append_or_read(
         self, observation: NewsObservation
@@ -178,10 +197,23 @@ def _candidate(
     clock: datetime,
     now: datetime,
     latest: dict[str, IncidentCandidate],
+    origin: NewsObservation,
 ) -> IncidentCandidate | None:
     item = observation.item
     location = _location(item.title)
     candidate_id = _candidate_id(disaster, location, clock)
+    # The original observation is keyed by source, external ID and URL.
+    # Only carry its identity across days if that story was actually promoted.
+    anchor = _index_time(origin)
+    if item.published_at is not None and anchor is not None:
+        prior_id = _candidate_id(disaster, _location(origin.item.title), anchor)
+        prior = latest.get(prior_id)
+        if prior and any(
+            s.source_id == observation.source_id
+            and s.canonical_url == item.canonical_url
+            for s in prior.sources
+        ):
+            candidate_id = prior_id
     existing = latest.get(candidate_id)
     source = SourceReference(
         source_id=observation.source_id,

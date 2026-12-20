@@ -302,3 +302,56 @@ async def test_first_usable_index_time_can_repair_an_undated_observation(
     assert candidate.first_observed_at == now
     assert candidate.news_break_at == NOW
     assert candidate.sources[0].published_at is None
+
+
+@pytest.mark.parametrize("minute, repaired", [(-2, False), (1, False), (-2, True)])
+async def test_publisher_enrichment_keeps_indexed_identity_across_midnight(
+    story, minute, repaired
+):
+    midnight = NOW.replace(hour=0)
+    now = midnight + timedelta(minutes=5)
+    lead = replace(story, published_at=None, indexed_at=midnight + timedelta(minutes=2))
+    repo = InMemoryOperationalRepository()
+    feed = BatchFeed(lead)
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    if repaired:
+        feed.items = (replace(lead, indexed_at=None),)
+        assert (await service.refresh()).candidates_inserted == 0
+        feed.items = (lead,)
+    await service.refresh()
+    since = midnight - timedelta(days=1)
+    (first,) = await repo.latest_incident_candidates(since=since)
+    now += timedelta(minutes=5)
+    published = midnight + timedelta(minutes=minute)
+    dated = replace(lead, published_at=published, indexed_at=None)
+    feed.items = (dated,)
+    assert (await service.refresh()).candidates_inserted == 1
+    (latest,) = await repo.latest_incident_candidates(since=since)
+    assert latest.candidate_id == first.candidate_id
+    assert latest.first_observed_at == midnight + timedelta(minutes=5)
+    assert latest.news_break_at == latest.event_time == published
+    assert latest.candidate_created_at == latest.sources[0].retrieved_at == now
+    assert latest.sources[0].published_at == published
+    assert latest.status is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
+    assert latest.verified_at is None
+    for item in (lead, dated):
+        feed.items = (item,)
+        assert (await service.refresh()).candidates_inserted == 0
+
+
+@pytest.mark.parametrize("different", ["canonical_url", "external_id", "source_id"])
+async def test_independent_stories_do_not_bridge_evidence_days(story, different):
+    now = NOW.replace(hour=0, minute=5)
+    repo = InMemoryOperationalRepository()
+    feed = BatchFeed(replace(story, published_at=None, indexed_at=now))
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    await service.refresh()
+    prior = replace(story, published_at=now - timedelta(minutes=7))
+    if different == "source_id":
+        feed.source_id = "another-feed"
+    else:
+        prior = replace(prior, **{different: "https://daily.example/another"})
+    feed.items = (prior,)
+    await service.refresh()
+    candidates = await repo.latest_incident_candidates(since=now - timedelta(days=1))
+    assert len(candidates) == 2

@@ -26,5 +26,5 @@ class NewsCandidateStore(Protocol):
     async def append_incident_candidate(self, candidate: IncidentCandidate) -> bool: ...
 
     async def latest_incident_candidates(
-        self, *, since: datetime
+        self, *, since: datetime, by_detection: bool = False
     ) -> tuple[IncidentCandidate, ...]: ...
