@@ -1,4 +1,4 @@
-"""Literal Spanish/French source accounts retain uncertainty and attribution."""
+"""Literal regional source accounts retain uncertainty and attribution."""
 
 from datetime import UTC, datetime
 
@@ -47,6 +47,9 @@ def test_regional_hazard_words_share_the_same_supported_categories(
 @pytest.mark.parametrize(
     ("sentence", "expected"),
     [
+        ("Lũ quét khiến 3 người thiệt mạng tại Lào Cai.", "3"),
+        ("Động đất khiến hai người tử vong.", "2"),
+        ("Sạt lở đất làm 2 người thiệt mạng, 3 người mất tích.", "2"),
         ("Las inundaciones dejaron cuatro personas muertas.", "4"),
         ("Dos trabajadores murieron tras el deslizamiento de tierra.", "2"),
         ("Las inundaciones causaron la muerte de 12 personas.", "12"),
@@ -82,6 +85,9 @@ def test_fatality_accounts_keep_the_original_sentence_and_publisher(sentence, ex
 @pytest.mark.parametrize(
     "text",
     [
+        "Nếu lũ quét khiến 3 người thiệt mạng thì sao?",
+        "Dự báo lũ quét có thể khiến 3 người thiệt mạng.",
+        "Diễn tập động đất với kịch bản 2 người tử vong.",
         "Se prevén inundaciones que podrían causar cuatro muertes.",
         "Une simulation de séisme pourrait faire quatre morts.",
     ],
@@ -100,6 +106,12 @@ def test_forecasts_and_simulations_do_not_acquire_fatality_claims(text):
 @pytest.mark.parametrize(
     ("sentence", "expected"),
     [
+        ("Lũ quét không có người thiệt mạng.", "0"),
+        ("Chưa có người thiệt mạng trong lũ quét.", "0"),
+        ("Không ghi nhận người thiệt mạng trong lũ quét.", "Unknown"),
+        ("Số người thiệt mạng do lũ quét chưa được xác định.", "Unknown"),
+        ("Động đất: 5 người thiệt mạng hoặc mất tích.", "Unknown"),
+        ("Chưa rõ số người thiệt mạng vì sạt lở đất.", "Unknown"),
         ("No hubo muertos en las inundaciones.", "0"),
         ("Aucun mort dans les inondations.", "0"),
         ("No hay reportes de muertes por las inundaciones.", "Unknown"),
@@ -123,13 +135,15 @@ def test_zero_unknown_and_combined_outcomes_do_not_assert_positive_deaths(
 @pytest.mark.parametrize(
     "text",
     [
+        "Lũ quét tại Lào Cai, một vụ nổ súng khiến 2 người thiệt mạng.",
+        "Lũ quét cuốn trôi 10 con bò.",
         "Las inundaciones mataron doce vacas.",
         "Les inondations ont tué douze vaches.",
         "Le séisme a frappé la région, mais une fusillade a fait quatre morts.",
         "Las inundaciones afectaron la región y un ataque armado dejó dos muertos.",
     ],
 )
-def test_animal_deaths_and_competing_armed_causes_do_not_become_disaster_fatalities(
+def test_animal_deaths_and_competing_causes_do_not_become_disaster_fatalities(
     text,
 ):
     report = assess_article(
@@ -246,3 +260,43 @@ def test_human_toll_remains_when_the_same_sentence_mentions_ceremonial_altars():
     )
     claims = extract_reported_impacts(text, SOURCE)
     assert any(c.fact.value == "2" for c in claims)
+
+
+@pytest.mark.parametrize(
+    "sentence, value",
+    [
+        ("Diperkirakan 5 orang tewas akibat banjir.", "5"),
+        ("Ít nhất 3 người thiệt mạng do lũ quét.", "3"),
+    ],
+)
+def test_estimated_losses_are_qualified_without_becoming_forecasts(sentence, value):
+    (claim,) = [
+        c
+        for c in extract_reported_impacts(sentence, SOURCE)
+        if c.fact.category == "fatalities"
+    ]
+    assert claim.fact.value == value
+    assert "uncertain" in claim.qualifiers
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Mười hai người thiệt mạng vì lũ quét.",
+        "Lũ quét khiến hai mươi ba người thiệt mạng.",
+        "Lũ quét làm 3 đến 5 người thiệt mạng.",
+        "Banjir menewaskan dua puluh tiga orang.",
+        "Les inondations ont fait vingt-deux morts.",
+        "Inondations : cent trois morts.",
+        "Las inundaciones dejaron treinta y dos muertos.",
+        "Inondations : 12–15 morts.",
+    ],
+)
+def test_unsupported_compound_counts_never_supply_a_partial_number(sentence):
+    (claim,) = [
+        c
+        for c in extract_reported_impacts(sentence, SOURCE)
+        if c.fact.category == "fatalities"
+    ]
+    assert claim.fact.value in {"Unknown", "Reported; count unknown"}
+    assert claim.excerpt == sentence

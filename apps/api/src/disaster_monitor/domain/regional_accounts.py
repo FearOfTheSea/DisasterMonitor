@@ -28,7 +28,8 @@ _NON_FATAL_NAMES = re.compile(
 _FORECAST = re.compile(
     r"\b(?:se prev[eé]n?|podr[ií]an?|se esperan?|simulacros?|riesgo de|"
     r"dự báo|cảnh báo|nguy cơ|có thể|diễn tập|giả định|kịch bản|dự kiến|"
-    r"alertas?|alertes?|risque de|peringatan|diperkirakan|"
+    r"alertas?|alertes?|risque de|peringatan|sẽ|nếu|giả sử|"
+    r"diperkirakan (?:akan|meluas|terjadi|melanda|menyebabkan|menewaskan)|"
     r"risque d[’']|pr[eé]vu(?:e|es|s)?|pourrait|pourraient|pourra|pourront|"
     r"devrait|devraient|simulation|exercice|"
     r"diprediksi|prakiraan|simulasi|latihan|berpotensi|rawan|"
@@ -42,7 +43,7 @@ _COMPETING = re.compile(
     r"tiroteos?|fusillades?|c[oó]lera|chol[eé]ra|"
     r"mon[oó]xido de carbono|monoxyde de carbone|"
     r"serangan bersenjata|perang|penembakan|ditembak|tertembak|dibunuh|"
-    r"kolera|karbon monoksida|"
+    r"kolera|karbon monoksida|nổ súng|tai nạn giao thông|xung đột vũ trang|"
     r"tiroteios?|ataques? armados?|silahlı saldırı(?:da|sı)?|savaş(?:ta)?|"
     r"Krieg|Schießerei|bewaffnete Angriffe)\b",
     re.I,
@@ -69,6 +70,7 @@ _FRENCH_NONOCCURRENCE = re.compile(
     r"\b(?:ficti(?:f|ve)s?|imaginaire|simul[eé](?:e|s|es)?)\b",
     re.I,
 )
+_VIETNAMESE_DEATH = r"người (?:đã )?(?:thiệt mạng|tử vong)"
 _INDONESIAN_DEATH = r"tewas|meninggal(?: dunia)?|korban jiwa|menewaskan"
 _TURKISH_DEATH = (
     r"hayatını (?:kaybetti|kaybeden)|yaşamını yitirdi|öldü(?:ğü)?|ölen|can kaybı"
@@ -99,7 +101,7 @@ _PORTUGUESE_DEATH = (
 )
 _OCCURRENCE = re.compile(
     rf"\b(?:{_SPANISH_DEATH}|{_FRENCH_DEATH}|{_INDONESIAN_DEATH}|{_PORTUGUESE_DEATH}|"
-    rf"{_TURKISH_DEATH}|{_GERMAN_DEATH}|"
+    rf"{_TURKISH_DEATH}|{_GERMAN_DEATH}|{_VIETNAMESE_DEATH}|"
     r"dej[oó]|dejaron|caus[oó]|causaron|provoc[oó]|provocaron|"
     r"frapp[eé](?:s|e|es)?|provoqu[eé](?:s|e|es)?|causé(?:s|e|es)?|"
     r"mengguncang|melanda|terjadi|menimbun|tertimbun|menyebabkan|mengakibatkan|"
@@ -124,6 +126,9 @@ _ANIMAL = re.compile(
 _HUMAN = re.compile(rf"\b(?:{_PERSON})\b", re.I)
 _UNKNOWN = re.compile(
     r"\b(?:no (?:hay|se tienen) reportes? de|se desconoce|desconocid[oa]|"
+    r"chưa rõ|chưa (?:được )?(?:xác nhận|xác định)|"
+    r"(?:chưa|không) (?:có (?:thông tin|báo cáo)|ghi nhận)|"
+    r"(?:thiệt mạng|tử vong) (?:hoặc|và) mất tích|"
     r"inconnu|inconnue|non confirm[eé]|muert[oa]s? o desaparecid[oa]s?|"
     r"morts? ou disparus?|belum diketahui|belum dikonfirmasi|"
     r"(?:belum|tidak) (?:ada|terdapat) laporan|(?:tewas|meninggal) atau hilang|"
@@ -162,7 +167,8 @@ _TURKISH_SLIDE_OCCURRENCE = re.compile(
 _QUALIFIERS = {
     "uncertain": (
         r"\b(?:al menos|au moins|estimad[oa]s?|estim[eé](?:s|e|es)?|"
-        r"sedikitnya|setidaknya|diperkirakan|pelo menos|en az|mehr als|mindestens)\b"
+        r"ít nhất|khoảng|hơn|sedikitnya|setidaknya|diperkirakan|"
+        r"pelo menos|en az|mehr als|mindestens)\b"
     ),
     "preliminary": r"\b(?:preliminar(?:es)?|provisoire|provisional)\b",
     "corrected": r"\b(?:correcci[oó]n|rectificaci[oó]n|corrig[eé]|rectifi[eé])\b",
@@ -211,7 +217,7 @@ def _number_key(word: str) -> str:
 def _wording(terms: str, verbs: str, words: str, links: str, zero: str) -> _Wording:
     values = dict(word.split(":") for word in words.split())
     number = r"(?:\d+(?:[ ,.\u202f]\d{3})*|" + "|".join(values) + ")"
-    link = rf"(?:\s+(?:{_PERSON}|{links}))*\s+"
+    link = rf"(?:\s+(?:{_PERSON}|{links}))*\s+" if links else r"\s+"
     population = rf"{number}\s+(?:{_PERSON})"
     populations = (
         rf"{population}(?:\s*,\s*(?:(?:y|e|et|dan|ve|und)\s+)?|"
@@ -259,6 +265,13 @@ _GERMAN_POSTPOSED_FLOOD_TOLL = re.compile(
 )
 
 _WORDINGS = (
+    _wording(
+        _VIETNAMESE_DEATH,
+        rf"số {_VIETNAMESE_DEATH} (?:là|lên tới)",
+        "một:1 hai:2 ba:3 bốn:4 năm:5 sáu:6 bảy:7 tám:8 chín:9 mười:10",
+        "",
+        r"(?:không|chưa) có",
+    ),
     _wording(
         _SPANISH_DEATH,
         r"mat[oó]|mataron|murieron|fallecieron|caus(?:o|aron) la muerte de|"
@@ -353,7 +366,33 @@ def _mask_non_fatal_names(text: str) -> str:
     return _NON_FATAL_NAMES.sub(lambda match: " " * len(match[0]), text)
 
 
+# A recognized unit at the edge of a longer number is not the source toll.
+# Keep the fatality wording even when the full count is outside our grammar.
+_SCALE = (
+    r"(?:mươi|trăm|nghìn|ngàn|triệu|puluh|ratus|ribu|juta|cents?|mille|"
+    r"mil|yüz|bin|hundert|tausend)"
+)
+_RANGE = r"(?:đến|a|à|hasta|hingga|bis)"
+_COUNT_PREFIX = re.compile(
+    rf"\b(?:{_SCALE}|mười|lẻ|linh|seratus|seribu|"
+    r"dix|vingts?|trente|quarante|cinquante|soixante|"
+    r"veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|"
+    r"cien|ciento|vinte|trinta|quarenta|cinquenta|sessenta|oitenta|cem|cento)"
+    r"(?:\s+(?:y|et|e))?\s+$|"
+    rf"\d\s*(?:[–—-]|\b{_RANGE}\b)\s*$|\d[.,]$|\w[‐‑–—-]$",
+    re.I,
+)
+_COUNT_SUFFIX = re.compile(
+    rf"[.,]\d|\s*[‐‑–—-]\s*\w|\s+(?:belas|{_SCALE})\b|\s+{_RANGE}\s+\d", re.I
+)
+
+
 def _context_count(sentence: str, match: re.Match[str]) -> bool:
+    start, end = match.span(1)
+    if _COUNT_PREFIX.search(sentence, max(0, start - 48), start) or _COUNT_SUFFIX.match(
+        sentence, end
+    ):
+        return True
     value = match[1]
     if value.isdigit() and len(value) == 4 and 1900 <= int(value) <= 2100:
         if re.search(
@@ -419,6 +458,7 @@ def regional_fatality_account(sentence: str) -> RegionalFatalityAccount | None:
     counts.update(
         re.sub(r"[ .\u202f]", "", match[1])
         for match in _GERMAN_POSTPOSED_FLOOD_TOLL.finditer(sentence)
+        if not _context_count(sentence, match)
     )
     if zero and not any(value != "0" for value in counts):
         return RegionalFatalityAccount("0", qualifiers)

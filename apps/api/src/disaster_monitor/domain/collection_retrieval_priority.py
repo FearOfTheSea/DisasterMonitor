@@ -2,10 +2,7 @@
 
 import re
 
-from disaster_monitor.domain.hazards.news_classification import (
-    disasters_in_text,
-    vietnamese_fatality_hint,
-)
+from disaster_monitor.domain.hazards.news_classification import disasters_in_text
 from disaster_monitor.domain.mention_occurrence import occurrence_role
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.domain.regional_accounts import (
@@ -93,7 +90,7 @@ _UNCERTAIN_ACCOUNT = re.compile(
 
 def _has_fatality_hint(text: str) -> bool:
     hint = fatality_analysis_text(text)
-    if _FATALITY_HINT.search(hint) or vietnamese_fatality_hint(hint):
+    if _FATALITY_HINT.search(hint):
         return (
             not _NO_FATALITY_HINT.search(hint)
             and not only_nonhuman_deaths(hint)
@@ -123,11 +120,7 @@ def _specific_disaster_account(text: str) -> bool:
         regional = regional_fatality_account(hint)
         if regional is not None and regional.value not in ("0", "Unknown"):
             return True
-        if (
-            _SPECIFIC_DEATH.search(hint)
-            or _SURVIVAL_ACCOUNT.search(hint)
-            or vietnamese_fatality_hint(hint)
-        ):
+        if _SPECIFIC_DEATH.search(hint) or _SURVIVAL_ACCOUNT.search(hint):
             return True
     return False
 
