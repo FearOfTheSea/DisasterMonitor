@@ -279,3 +279,26 @@ async def test_earlier_index_only_detection_survives_later_publisher_report(stor
     assert candidate.first_observed_at == NOW
     assert candidate.news_break_at == indexed
     assert candidate.event_time == later
+
+
+@pytest.mark.parametrize("initial", [None, NOW + timedelta(hours=1)])
+async def test_first_usable_index_time_can_repair_an_undated_observation(
+    story, initial
+):
+    repo = InMemoryOperationalRepository()
+    item = replace(story, published_at=None, indexed_at=initial)
+    feed = BatchFeed(item)
+    now = NOW
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    assert (await service.refresh()).candidates_inserted == 0
+    now += timedelta(minutes=15)
+    feed.items = (replace(item, indexed_at=NOW),)
+    repaired = await service.refresh()
+    assert repaired.observations_inserted == repaired.candidates_inserted == 1
+    feed.items = (replace(item, indexed_at=now),)
+    replay = await service.refresh()
+    assert replay.observations_inserted == replay.candidates_inserted == 0
+    (candidate,) = await repo.latest_incident_candidates(since=NOW)
+    assert candidate.first_observed_at == now
+    assert candidate.news_break_at == NOW
+    assert candidate.sources[0].published_at is None

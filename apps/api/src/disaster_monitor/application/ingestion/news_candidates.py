@@ -136,20 +136,40 @@ class NewsCandidateIngestion:
         self, item: NewsFeedItem, now: datetime
     ) -> tuple[NewsObservation, bool]:
         observation = _observation(self._feed.source_id, item, now)
+        saved, inserted = await self._append_or_read(observation)
+        if not inserted and _edition(saved.item) != _edition(item):
+            revision = hashlib.sha256(_edition(item).encode()).hexdigest()[:16]
+            observation = replace(
+                observation, observation_id=f"{observation.observation_id}:{revision}"
+            )
+            saved, inserted = await self._append_or_read(observation)
+        # A missing or future index clock cannot anchor a detection. Retain
+        # the first usable correction once, ignoring subsequent index churn.
+        if (
+            item.published_at is None
+            and item.indexed_at is not None
+            and item.indexed_at <= now
+            and (
+                saved.item.indexed_at is None
+                or saved.item.indexed_at > saved.observed_at
+            )
+        ):
+            return await self._append_or_read(
+                replace(
+                    observation, observation_id=f"{observation.observation_id}:indexed"
+                )
+            )
+        return saved, inserted
+
+    async def _append_or_read(
+        self, observation: NewsObservation
+    ) -> tuple[NewsObservation, bool]:
         if await self._store.append_news_observation(observation):
             return observation, True
         # Promotion may have failed after the first write. Recover its timestamp.
-        saved = await self._store.read_news_observation(observation.observation_id)
-        if _edition(saved.item) == _edition(item):
-            return saved, False
-        # Keep publisher corrections separate from changes in index timestamps.
-        revision = hashlib.sha256(_edition(item).encode()).hexdigest()[:16]
-        revised = replace(
-            observation, observation_id=f"{observation.observation_id}:{revision}"
-        )
-        if await self._store.append_news_observation(revised):
-            return revised, True
-        return await self._store.read_news_observation(revised.observation_id), False
+        return await self._store.read_news_observation(
+            observation.observation_id
+        ), False
 
 
 def _candidate(

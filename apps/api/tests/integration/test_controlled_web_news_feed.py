@@ -67,13 +67,13 @@ async def test_feed_collects_metadata_and_uses_conditional_requests() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        if request.headers.get("if-none-match") == '"feed-v1"':
+        if len(requests) == 2:
             return httpx.Response(304)
-        return httpx.Response(
-            200,
-            content=RSS,
-            headers={"content-type": "application/rss+xml", "etag": '"feed-v1"'},
-        )
+        headers = {"content-type": "application/rss+xml"}
+        if len(requests) == 1:
+            headers["etag"] = '"feed-v1"'
+            headers["last-modified"] = "Thu, 10 Sep 2026 07:30:00 GMT"
+        return httpx.Response(200, content=RSS, headers=headers)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     store = InMemoryOperationalRepository()
@@ -87,13 +87,21 @@ async def test_feed_collects_metadata_and_uses_conditional_requests() -> None:
     second = await feed.fetch_since(
         since=NOW - timedelta(hours=1), now=NOW + timedelta(minutes=1)
     )
+    for minutes in (2, 3):
+        await feed.fetch_since(
+            since=NOW - timedelta(hours=1), now=NOW + timedelta(minutes=minutes)
+        )
     await client.aclose()
 
     assert [item.external_id for item in first] == ["fire-1"]
     assert first[0].publisher == "news.example"
     assert second == ()
     assert requests[0].headers["user-agent"].startswith("DisasterMonitor/")
-    assert requests[1].headers["if-none-match"] == '"feed-v1"'
+    for request in requests[1:3]:
+        assert request.headers["if-none-match"] == '"feed-v1"'
+        assert "if-modified-since" in request.headers
+    assert "if-none-match" not in requests[3].headers
+    assert "if-modified-since" not in requests[3].headers
     assert [
         audit.outcome
         for audit in reversed(
@@ -102,6 +110,8 @@ async def test_feed_collects_metadata_and_uses_conditional_requests() -> None:
     ] == [
         WebFetchOutcome.SUCCESS,
         WebFetchOutcome.NOT_MODIFIED,
+        WebFetchOutcome.SUCCESS,
+        WebFetchOutcome.SUCCESS,
     ]
 
 
@@ -209,13 +219,20 @@ async def test_feed_fails_closed_for_expired_review_and_hostile_xml() -> None:
 
 
 @pytest.mark.asyncio
-async def test_repeated_failures_open_a_source_specific_circuit() -> None:
+@pytest.mark.parametrize("status", [503, 206, 304, None])
+async def test_repeated_failures_open_a_source_specific_circuit(status) -> None:
     requests = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal requests
         requests += 1
-        return httpx.Response(503, headers={"content-type": "application/rss+xml"})
+        if status is None:
+            raise httpx.ReadTimeout("Connection interrupted")
+        return httpx.Response(
+            status,
+            content=RSS if status != 304 else b"",
+            headers={"content-type": "application/rss+xml"},
+        )
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     store = InMemoryOperationalRepository()
@@ -226,7 +243,7 @@ async def test_repeated_failures_open_a_source_specific_circuit() -> None:
     )
 
     for minute in range(3):
-        with pytest.raises(ValueError, match="unsuccessful response"):
+        with pytest.raises(httpx.ReadTimeout if status is None else ValueError):
             await feed.fetch_since(
                 since=NOW - timedelta(hours=1), now=NOW + timedelta(minutes=minute)
             )
@@ -240,6 +257,8 @@ async def test_repeated_failures_open_a_source_specific_circuit() -> None:
     state = await store.read_web_fetch_state("approved-test-news")
     assert state is not None
     assert state.circuit_open_until == NOW + timedelta(minutes=32)
+    audits = await store.web_fetch_audits(source_id="approved-test-news")
+    assert [a.outcome for a in audits] == [WebFetchOutcome.UPSTREAM_ERROR] * 3
 
 
 @pytest.mark.asyncio

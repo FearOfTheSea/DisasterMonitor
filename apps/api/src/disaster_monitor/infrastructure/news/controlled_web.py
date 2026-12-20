@@ -135,7 +135,9 @@ class BoundedWebFetcher:
                         )
                     url = urljoin(url, location)
                     continue
-                if response.status_code == 304:
+                if response.status_code == 304 and (
+                    "If-None-Match" in headers or "If-Modified-Since" in headers
+                ):
                     return FetchedWebDocument(
                         requested_url,
                         url,
@@ -153,7 +155,7 @@ class BoundedWebFetcher:
                         error_code="upstream_rate_limited",
                         status_code=429,
                     )
-                if response.status_code >= 400:
+                if response.status_code != 200:
                     raise WebFetchFailure(
                         "Web source returned an unsuccessful response.",
                         outcome=WebFetchOutcome.UPSTREAM_ERROR,
@@ -280,10 +282,20 @@ class ControlledWebNewsFeed:
         except WebFetchFailure as error:
             await self._record_failure(now, error, state)
             raise
-        if document.status_code == 304:
-            await self._record_success(
-                now, document, state, WebFetchOutcome.NOT_MODIFIED
+        except (httpx.RequestError, OSError):
+            # Preserve transport exceptions for the worker's retry policy.
+            await self._record_failure(
+                now,
+                WebFetchFailure(
+                    "Web feed request interrupted.",
+                    outcome=WebFetchOutcome.UPSTREAM_ERROR,
+                    error_code="transport_failed",
+                ),
+                state,
             )
+            raise
+        if document.status_code == 304:
+            await self._record_success(now, document, WebFetchOutcome.NOT_MODIFIED)
             return ()
         try:
             items = parse_web_metadata(
@@ -299,21 +311,20 @@ class ControlledWebNewsFeed:
             )
             await self._record_failure(now, failure, state, document.body)
             raise
-        await self._record_success(now, document, state, WebFetchOutcome.SUCCESS)
+        await self._record_success(now, document, WebFetchOutcome.SUCCESS)
         return items
 
     async def _record_success(
         self,
         now: datetime,
         document: FetchedWebDocument,
-        state: WebFetchState,
         outcome: WebFetchOutcome,
     ) -> None:
         await self._store.save_web_fetch_state(
             WebFetchState(
                 source_id=self.source_id,
-                etag=document.etag or state.etag,
-                last_modified=document.last_modified or state.last_modified,
+                etag=document.etag,
+                last_modified=document.last_modified,
                 last_attempt_at=now,
                 last_success_at=now,
             )
