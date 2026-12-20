@@ -1,7 +1,8 @@
 """Consumer-owned ports for breaking-news sensing and candidate persistence."""
 
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from disaster_monitor.domain.news import (
     IncidentCandidate,
@@ -16,6 +17,15 @@ class BreakingNewsFeed(Protocol):
     async def fetch_since(
         self, *, since: datetime, now: datetime
     ) -> tuple[NewsFeedItem, ...]: ...
+
+
+@runtime_checkable
+class AcknowledgedNewsFeed(BreakingNewsFeed, Protocol):
+    """Commit conditional request headers only after the consumer succeeds."""
+
+    def open_batch(
+        self, *, since: datetime, now: datetime
+    ) -> AbstractAsyncContextManager[tuple[NewsFeedItem, ...]]: ...
 
 
 class NewsCandidateStore(Protocol):

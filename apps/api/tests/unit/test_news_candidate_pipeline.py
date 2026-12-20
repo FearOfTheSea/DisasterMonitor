@@ -396,3 +396,44 @@ async def test_later_edits_preserve_original_index_detection(story):
     assert latest.news_break_at == latest.first_observed_at == NOW
     assert latest.event_time == dated.published_at
     assert latest.sources[0].updated_at == now
+
+
+@pytest.mark.parametrize("published", [None, NOW])
+async def test_precautionary_evacuations_and_denials_remain_observations(
+    story, published
+):
+    repo = InMemoryOperationalRepository()
+    titles = (
+        "Major flooding expected tomorrow, thousands evacuated in Riverton",
+        "Major wildfire feared as families evacuated near Riverton",
+        "Residents evacuated before expected major cyclone near Riverton",
+        "Major flooding did not occur despite reports of deaths in Riverton",
+        "What happens if a major flood destroys homes in Riverton?",
+        "What to do when a major wildfire burns homes nearby",
+        "What if a major quake strikes and thousands are displaced?",
+    )
+    feed = BatchFeed(
+        *(
+            replace(story, title=title, published_at=published, indexed_at=NOW)
+            for title in titles
+        )
+    )
+    result = await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
+    assert result.observations_inserted == len(titles)
+    assert result.candidates_inserted == 0
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Major flood destroys homes in Riverton",
+        "Major wildfire burns homes in Riverton",
+        "Three feared dead after major earthquake struck Riverton",
+        "Three died when a major earthquake struck Riverton",
+    ],
+)
+async def test_indexed_headline_reports_physical_impact(story, title):
+    repo = InMemoryOperationalRepository()
+    feed = BatchFeed(replace(story, title=title, published_at=None, indexed_at=NOW))
+    result = await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
+    assert result.candidates_inserted == 1

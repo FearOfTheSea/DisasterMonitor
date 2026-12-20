@@ -3,6 +3,9 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
+from disaster_monitor.application.ingestion.news_candidates import (
+    NewsCandidateIngestion,
+)
 from disaster_monitor.domain.web_collection import (
     ApprovedWebSource,
     WebAcquisitionMode,
@@ -343,3 +346,50 @@ def test_unusable_update_clock_does_not_override_valid_publication(updated):
     )
     assert item.published_at == NOW - timedelta(minutes=30)
     assert item.updated_at is None
+
+
+@pytest.mark.parametrize(
+    "operation", ["append_news_observation", "append_incident_candidate"]
+)
+async def test_failed_write_retries_before_using_feed_validators(
+    make_feed, monkeypatch, operation
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if "if-none-match" in request.headers or "if-modified-since" in request.headers:
+            return httpx.Response(304)
+        return httpx.Response(
+            200,
+            content=RSS,
+            headers={
+                "content-type": "application/rss+xml",
+                "etag": '"one"',
+                "last-modified": "Thu, 10 Sep 2026 07:30:00 GMT",
+            },
+        )
+
+    async def interrupted(candidate):
+        raise RuntimeError("interrupted")
+
+    feed, store = make_feed(handler)
+    now = NOW
+    service = NewsCandidateIngestion(
+        feed, store, clock=lambda: now, lookback=timedelta(hours=1)
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(store, operation, interrupted)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await service.refresh()
+    now += timedelta(minutes=1)
+    retry = await service.refresh()
+    assert retry.observations_inserted == int(operation == "append_news_observation")
+    assert retry.candidates_inserted == 1
+    (candidate,) = await store.latest_incident_candidates(
+        since=NOW - timedelta(hours=1)
+    )
+    assert candidate.first_observed_at == (now if retry.observations_inserted else NOW)
+    now += timedelta(minutes=1)
+    assert (await service.refresh()).observations_seen == 0
+    assert requests[-1].headers["if-none-match"] == '"one"'

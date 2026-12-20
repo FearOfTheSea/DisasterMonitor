@@ -7,7 +7,8 @@ import hashlib
 import inspect
 import ipaddress
 import socket
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from urllib.parse import urljoin, urlsplit
@@ -252,6 +253,13 @@ class ControlledWebNewsFeed:
     async def fetch_since(
         self, *, since: datetime, now: datetime
     ) -> tuple[NewsFeedItem, ...]:
+        async with self.open_batch(since=since, now=now) as items:
+            return items
+
+    @asynccontextmanager
+    async def open_batch(
+        self, *, since: datetime, now: datetime
+    ) -> AsyncIterator[tuple[NewsFeedItem, ...]]:
         if since.tzinfo is None or now.tzinfo is None or since > now:
             raise ValueError("Web feed windows require ordered timezone-aware times.")
         state = await self._store.read_web_fetch_state(self.source_id) or WebFetchState(
@@ -296,7 +304,8 @@ class ControlledWebNewsFeed:
             raise
         if document.status_code == 304:
             await self._record_success(now, document, WebFetchOutcome.NOT_MODIFIED)
-            return ()
+            yield ()
+            return
         try:
             items = parse_web_metadata(
                 self._source, document.body, since=since, now=now
@@ -311,24 +320,37 @@ class ControlledWebNewsFeed:
             )
             await self._record_failure(now, failure, state, document.body)
             raise
-        await self._record_success(now, document, WebFetchOutcome.SUCCESS)
-        return items
+        pending = await self._record_success(
+            now, document, WebFetchOutcome.SUCCESS, defer_headers=bool(items)
+        )
+        yield items
+        # A failed consumer must be able to download the unchanged feed again.
+        if (
+            items
+            and (document.etag or document.last_modified)
+            and await self._store.read_web_fetch_state(self.source_id) == pending
+        ):
+            ready = replace(
+                pending, etag=document.etag, last_modified=document.last_modified
+            )
+            await self._store.save_web_fetch_state(ready)
 
     async def _record_success(
         self,
         now: datetime,
         document: FetchedWebDocument,
         outcome: WebFetchOutcome,
-    ) -> None:
-        await self._store.save_web_fetch_state(
-            WebFetchState(
-                source_id=self.source_id,
-                etag=document.etag,
-                last_modified=document.last_modified,
-                last_attempt_at=now,
-                last_success_at=now,
-            )
+        *,
+        defer_headers: bool = False,
+    ) -> WebFetchState:
+        state = WebFetchState(
+            source_id=self.source_id,
+            etag=None if defer_headers else document.etag,
+            last_modified=None if defer_headers else document.last_modified,
+            last_attempt_at=now,
+            last_success_at=now,
         )
+        await self._store.save_web_fetch_state(state)
         await self._store.append_web_fetch_audit(
             _audit(
                 self._source,
@@ -338,6 +360,7 @@ class ControlledWebNewsFeed:
                 body=document.body,
             )
         )
+        return state
 
     async def _record_failure(
         self,

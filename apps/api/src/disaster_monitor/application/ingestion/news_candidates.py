@@ -10,7 +10,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
-from disaster_monitor.application.ports.news import BreakingNewsFeed, NewsCandidateStore
+from disaster_monitor.application.ports.news import (
+    AcknowledgedNewsFeed,
+    BreakingNewsFeed,
+    NewsCandidateStore,
+)
 from disaster_monitor.domain.disaster import Disaster, SourceAuthority, SourceReference
 from disaster_monitor.domain.hazards.news_classification import (
     classify_major_disaster_headline,
@@ -31,14 +35,24 @@ class NewsIngestionResult:
     candidates_inserted: int
 
 
+_HAZARD = (
+    r"(?:floods?|flooding|wildfires?|forest fires?|earthquakes?|quakes?|"
+    r"landslides?|mudslides?|hurricanes?|typhoons?|cyclones?|tropical storms?|"
+    r"eruptions?|droughts?)"
+)
 _CAUTION = re.compile(
     r"\b(?:warnings?|alerts?|watches|watch|advisories|advisory|risks?|threats?|"
     r"forecasts?|drills?|exercises?|possible|potential|may(?!\s+\d)|might|would|will|"
-    r"anniversary|years? ago)\b",
+    r"anniversary|years? ago|"
+    rf"{_HAZARD} (?:(?:is|are) )?(?:expected|feared|anticipated)|"
+    rf"(?:expected|feared|anticipated|if|what to do when) (?:an? )?"
+    rf"(?:major |powerful |severe )?{_HAZARD}|"
+    r"(?:did not|didn’t|didn't) (?:occur|happen|strike|hit))\b",
     re.I,
 )
 _INDEX_IMPACT = re.compile(
     r"\b(?:kills?|dead|deaths?|evacuated|displaced|missing|"
+    rf"{_HAZARD} (?:burns|destroys|damages) (?:homes|houses|buildings)|"
     r"(?:forces?|forced|prompts?|prompted|triggers?|triggered) "
     r"(?:mass )?evacuations?)\b",
     re.I,
@@ -100,7 +114,17 @@ class NewsCandidateIngestion:
 
     async def refresh(self) -> NewsIngestionResult:
         now = self._clock()
-        items = await self._feed.fetch_since(since=now - self._lookback, now=now)
+        since = now - self._lookback
+        if isinstance(self._feed, AcknowledgedNewsFeed):
+            async with self._feed.open_batch(since=since, now=now) as items:
+                return await self._ingest(items, now)
+        return await self._ingest(
+            await self._feed.fetch_since(since=since, now=now), now
+        )
+
+    async def _ingest(
+        self, items: tuple[NewsFeedItem, ...], now: datetime
+    ) -> NewsIngestionResult:
         observations_inserted = 0
         pending = []
         earliest = now
