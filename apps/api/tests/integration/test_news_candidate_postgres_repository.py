@@ -221,3 +221,9 @@ async def test_simultaneous_revisions_prefer_dated_evidence_over_opaque_id(store
     await store.append_incident_candidate(lead)
     await store.append_incident_candidate(dated)
     assert dated in await store.latest_incident_candidates(since=dated.news_break_at)
+    second = replace(lead.sources[0], canonical_url="https://daily.example/second")
+    broader = replace(
+        lead, revision_id=dated.revision_id + "0", sources=(*lead.sources, second)
+    )
+    await store.append_incident_candidate(broader)
+    assert broader in await store.latest_incident_candidates(since=dated.news_break_at)

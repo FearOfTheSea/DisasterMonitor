@@ -89,8 +89,8 @@ class ProviderNewsMemoryPort(MemoryState):
                 item.candidate_created_at,
                 item.rejected_at is not None,
                 item.verified_at is not None,
-                sum(s.published_at is not None for s in item.sources),
                 len(item.sources),
+                sum(s.published_at is not None for s in item.sources),
                 item.revision_id,
             )
 

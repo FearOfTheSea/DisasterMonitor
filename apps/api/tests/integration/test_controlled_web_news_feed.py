@@ -59,8 +59,23 @@ def _source(**overrides: object) -> ApprovedWebSource:
     return ApprovedWebSource(**values)  # type: ignore[arg-type]
 
 
-@pytest.mark.asyncio
-async def test_feed_collects_metadata_and_uses_conditional_requests() -> None:
+@pytest.fixture
+async def make_feed():
+    clients = []
+
+    def build(handler, *, address="93.184.216.34", **overrides):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        clients.append(client)
+        store = InMemoryOperationalRepository()
+        fetcher = BoundedWebFetcher(client=client, resolver=lambda host: (address,))
+        return ControlledWebNewsFeed(_source(**overrides), fetcher, store), store
+
+    yield build
+    for client in clients:
+        await client.aclose()
+
+
+async def test_feed_collects_metadata_and_uses_conditional_requests(make_feed):
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -73,13 +88,7 @@ async def test_feed_collects_metadata_and_uses_conditional_requests() -> None:
             headers["last-modified"] = "Thu, 10 Sep 2026 07:30:00 GMT"
         return httpx.Response(200, content=RSS, headers=headers)
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    store = InMemoryOperationalRepository()
-    feed = ControlledWebNewsFeed(
-        _source(crawl_delay_seconds=0),
-        BoundedWebFetcher(client=client, resolver=lambda host: ("93.184.216.34",)),
-        store,
-    )
+    feed, store = make_feed(handler, crawl_delay_seconds=0)
 
     first = await feed.fetch_since(since=NOW - timedelta(hours=1), now=NOW)
     second = await feed.fetch_since(
@@ -89,7 +98,6 @@ async def test_feed_collects_metadata_and_uses_conditional_requests() -> None:
         await feed.fetch_since(
             since=NOW - timedelta(hours=1), now=NOW + timedelta(minutes=minutes)
         )
-    await client.aclose()
 
     assert [item.external_id for item in first] == ["fire-1"]
     assert first[0].publisher == "news.example"
@@ -113,8 +121,7 @@ async def test_feed_collects_metadata_and_uses_conditional_requests() -> None:
     ]
 
 
-@pytest.mark.asyncio
-async def test_fetcher_rejects_private_destinations_before_request() -> None:
+async def test_fetcher_rejects_private_destinations_before_request(make_feed):
     request_count = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -122,43 +129,25 @@ async def test_fetcher_rejects_private_destinations_before_request() -> None:
         request_count += 1
         return httpx.Response(200, content=RSS)
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    feed = ControlledWebNewsFeed(
-        _source(),
-        BoundedWebFetcher(client=client, resolver=lambda host: ("127.0.0.1",)),
-        InMemoryOperationalRepository(),
-    )
+    feed, _ = make_feed(handler, address="127.0.0.1")
 
     with pytest.raises(ValueError, match="public destination"):
         await feed.fetch_since(since=NOW - timedelta(hours=1), now=NOW)
 
-    await client.aclose()
     assert request_count == 0
 
 
-@pytest.mark.asyncio
-async def test_feed_rejects_redirects_outside_the_admitted_boundary() -> None:
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(
-                302, headers={"location": "https://other.example/feed.xml"}
-            )
+async def test_feed_rejects_redirects_outside_the_admitted_boundary(make_feed):
+    feed, _ = make_feed(
+        lambda request: httpx.Response(
+            302, headers={"location": "https://other.example/feed.xml"}
         )
     )
-    feed = ControlledWebNewsFeed(
-        _source(),
-        BoundedWebFetcher(client=client, resolver=lambda host: ("93.184.216.34",)),
-        InMemoryOperationalRepository(),
-    )
-
     with pytest.raises(ValueError, match="admitted URL"):
         await feed.fetch_since(since=NOW - timedelta(hours=1), now=NOW)
 
-    await client.aclose()
 
-
-@pytest.mark.asyncio
-async def test_redirects_cannot_exceed_the_per_run_request_budget() -> None:
+async def test_redirects_cannot_exceed_the_per_run_request_budget(make_feed):
     requests = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -168,57 +157,33 @@ async def test_redirects_cannot_exceed_the_per_run_request_budget() -> None:
             302, headers={"location": "https://news.example/disasters-v2.xml"}
         )
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    feed = ControlledWebNewsFeed(
-        _source(request_limit_per_run=1),
-        BoundedWebFetcher(client=client, resolver=lambda host: ("93.184.216.34",)),
-        InMemoryOperationalRepository(),
-    )
+    feed, _ = make_feed(handler)
 
     with pytest.raises(ValueError, match="request budget"):
         await feed.fetch_since(since=NOW - timedelta(hours=1), now=NOW)
 
-    await client.aclose()
     assert requests == 1
 
 
-@pytest.mark.asyncio
-async def test_feed_fails_closed_for_expired_review_and_hostile_xml() -> None:
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(
-                200,
-                content=b'<!DOCTYPE rss [<!ENTITY x "boom">]><rss>&x;</rss>',
-                headers={"content-type": "application/rss+xml"},
-            )
+async def test_feed_fails_closed_for_expired_review_and_hostile_xml(make_feed):
+    def handler(request):
+        return httpx.Response(
+            200,
+            content=b'<!DOCTYPE rss [<!ENTITY x "boom">]><rss>&x;</rss>',
+            headers={"content-type": "application/rss+xml"},
         )
-    )
 
-    def resolver(host: str) -> tuple[str, ...]:
-        return ("93.184.216.34",)
-
-    expired = ControlledWebNewsFeed(
-        _source(review_expires_at=NOW),
-        BoundedWebFetcher(client=client, resolver=resolver),
-        InMemoryOperationalRepository(),
-    )
+    expired, _ = make_feed(handler, review_expires_at=NOW)
     with pytest.raises(ValueError, match="not currently admitted"):
         await expired.fetch_since(since=NOW - timedelta(hours=1), now=NOW)
 
-    hostile = ControlledWebNewsFeed(
-        _source(),
-        BoundedWebFetcher(client=client, resolver=resolver),
-        InMemoryOperationalRepository(),
-    )
+    hostile, _ = make_feed(handler)
     with pytest.raises(ValueError, match="unsafe XML"):
         await hostile.fetch_since(since=NOW - timedelta(hours=1), now=NOW)
 
-    await client.aclose()
 
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [503, 206, 304, None])
-async def test_repeated_failures_open_a_source_specific_circuit(status) -> None:
+async def test_repeated_failures_open_a_source_specific_circuit(make_feed, status):
     requests = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -232,13 +197,7 @@ async def test_repeated_failures_open_a_source_specific_circuit(status) -> None:
             headers={"content-type": "application/rss+xml"},
         )
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    store = InMemoryOperationalRepository()
-    feed = ControlledWebNewsFeed(
-        _source(crawl_delay_seconds=0),
-        BoundedWebFetcher(client=client, resolver=lambda host: ("93.184.216.34",)),
-        store,
-    )
+    feed, store = make_feed(handler, crawl_delay_seconds=0)
 
     for minute in range(3):
         with pytest.raises(httpx.ReadTimeout if status is None else ValueError):
@@ -250,7 +209,6 @@ async def test_repeated_failures_open_a_source_specific_circuit(status) -> None:
             since=NOW - timedelta(hours=1), now=NOW + timedelta(minutes=3)
         )
 
-    await client.aclose()
     assert requests == 3
     state = await store.read_web_fetch_state("approved-test-news")
     assert state is not None
@@ -259,8 +217,7 @@ async def test_repeated_failures_open_a_source_specific_circuit(status) -> None:
     assert [a.outcome for a in audits] == [WebFetchOutcome.UPSTREAM_ERROR] * 3
 
 
-@pytest.mark.asyncio
-async def test_news_sitemap_extracts_only_admitted_timestamped_metadata() -> None:
+async def test_news_sitemap_extracts_only_admitted_timestamped_metadata(make_feed):
     sitemap = b"""<?xml version="1.0" encoding="UTF-8"?>
     <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
       xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
@@ -274,24 +231,14 @@ async def test_news_sitemap_extracts_only_admitted_timestamped_metadata() -> Non
         <news:title>Major flood outside the boundary</news:title>
       </news:news></url>
     </urlset>"""
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(
-                200,
-                content=sitemap,
-                headers={"content-type": "application/xml"},
-            )
-        )
+    feed, _ = make_feed(
+        lambda request: httpx.Response(
+            200, content=sitemap, headers={"content-type": "application/xml"}
+        ),
+        acquisition_mode=WebAcquisitionMode.NEWS_SITEMAP,
     )
-    feed = ControlledWebNewsFeed(
-        _source(acquisition_mode=WebAcquisitionMode.NEWS_SITEMAP),
-        BoundedWebFetcher(client=client, resolver=lambda host: ("93.184.216.34",)),
-        InMemoryOperationalRepository(),
-    )
-
     items = await feed.fetch_since(since=NOW - timedelta(hours=1), now=NOW)
 
-    await client.aclose()
     assert items[0].title == "Major flood forces evacuations in Test Region"
     assert [item.canonical_url for item in items] == [
         "https://news.example/articles/flood-1"
@@ -320,12 +267,24 @@ def test_known_nasa_namespace_spacing_defect_is_repaired_without_accepting_unsaf
         )
 
 
-def test_atom_entry_uses_its_own_title_and_identity():
-    body = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '<link href="https://outside.example/story"/>',
+        '<media:link xmlns:media="urn:media" href="https://news.example/articles/photo"/>',
+        '<link type="application/json" href="https://news.example/articles/data"/>',
+    ],
+)
+def test_atom_entry_uses_its_own_title_and_identity(extra):
+    body = (
+        b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
     <source><title>Original feed</title><id>feed-id</id></source>
     <title>Floods struck Riverton</title><id>entry-id</id>
-    <link href="HTTPS://news.example/articles/story"/>
+    """
+        + extra.encode()
+        + b"""<link href="HTTPS://news.example/articles/story"/>
     <published>2026-09-10T07:30:00Z</published></entry></feed>"""
+    )
     (entry,) = parse_web_metadata(
         _source(), body, since=NOW - timedelta(hours=1), now=NOW
     )
@@ -360,3 +319,27 @@ def test_invalid_rss_calendar_does_not_hide_valid_siblings(date):
         _source(), body, since=NOW - timedelta(hours=1), now=NOW
     )
     assert valid.external_id == "fire-1"
+
+
+def test_atom_xhtml_title_keeps_inline_text():
+    body = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+    <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
+        Floods <b>struck</b> Riverton</div></title>
+    <link href="https://news.example/articles/story"/>
+    <published>2026-09-10T07:30:00Z</published></entry></feed>"""
+    (entry,) = parse_web_metadata(
+        _source(), body, since=NOW - timedelta(hours=1), now=NOW
+    )
+    assert entry.title == "Floods struck Riverton"
+
+
+@pytest.mark.parametrize(
+    "updated", ["0001-01-01T00:00:00+01:00", "2026-09-10T09:00:00Z"]
+)
+def test_unusable_update_clock_does_not_override_valid_publication(updated):
+    body = RSS.replace(b"</item>", f"<updated>{updated}</updated></item>".encode())
+    (item,) = parse_web_metadata(
+        _source(), body, since=NOW - timedelta(hours=1), now=NOW
+    )
+    assert item.published_at == NOW - timedelta(minutes=30)
+    assert item.updated_at is None

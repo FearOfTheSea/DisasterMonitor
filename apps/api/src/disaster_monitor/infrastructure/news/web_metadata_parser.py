@@ -48,12 +48,12 @@ def parse_web_metadata(
                 continue
             title = _child_text(news, "title")
             published = _child_text(news, "publication_date")
-            link = _child_text(entry, "loc")
+            link = _admitted_link(source, _child_text(entry, "loc"))
             identity = None
             updated = None
         else:
             title = _child_text(entry, "title")
-            link = _entry_link(entry)
+            link = _entry_link(source, entry)
             identity = _child_text(entry, "guid") or _child_text(entry, "id")
             published = _child_text(entry, "pubDate") or _child_text(entry, "published")
             updated = _publication_time(_child_text(entry, "updated"))
@@ -65,9 +65,6 @@ def parse_web_metadata(
             or not since <= published_at <= now
         ):
             continue
-        if not link.lower().startswith("https://") or not source.allows_url(link):
-            continue
-        link = "https:" + link.partition(":")[2]
         records.append(
             NewsFeedItem(
                 external_id=identity or link,
@@ -75,31 +72,48 @@ def parse_web_metadata(
                 title=title,
                 canonical_url=link,
                 published_at=published_at,
-                updated_at=updated,
+                updated_at=updated
+                if updated and published_at <= updated <= now
+                else None,
             )
         )
     return tuple(records)
 
 
+def _child_tag(element: Element, name: str) -> str:
+    prefix, separator, _ = element.tag.rpartition("}")
+    return prefix + separator + name
+
+
 def _child_text(element: Element, name: str) -> str | None:
     # A nested Atom source or media caption describes a different resource.
-    prefix, separator, _ = element.tag.rpartition("}")
-    return (element.findtext(prefix + separator + name) or "").strip() or None
+    child = element.find(_child_tag(element, name))
+    if child is None:
+        return None
+    if name == "title" and child.get("type") == "xhtml":
+        return "".join(child.itertext()).strip() or None
+    return (child.text or "").strip() or None
 
 
-def _entry_link(element: Element) -> str | None:
-    for child in element:
-        if _local_name(child.tag) != "link":
+def _admitted_link(source: ApprovedWebSource, url: str | None) -> str | None:
+    if not url or not url.lower().startswith("https://") or not source.allows_url(url):
+        return None
+    return "https:" + url.partition(":")[2]
+
+
+def _entry_link(source: ApprovedWebSource, element: Element) -> str | None:
+    fallback = None
+    for child in element.iterfind(_child_tag(element, "link")):
+        if child.get("rel") not in {None, "alternate"}:
             continue
-        relation = child.attrib.get("rel")
-        if relation not in {None, "alternate"}:
+        url = _admitted_link(source, (child.get("href") or child.text or "").strip())
+        if not url:
             continue
-        href = child.attrib.get("href")
-        if href:
-            return href.strip()
-        if child.text and child.text.strip():
-            return child.text.strip()
-    return None
+        media = child.get("type", "").partition(";")[0].strip().lower()
+        if media in {"", "text/html", "application/xhtml+xml"}:
+            return url
+        fallback = fallback or url
+    return fallback
 
 
 def _publication_time(value: str | None) -> datetime | None:
