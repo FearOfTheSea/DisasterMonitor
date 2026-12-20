@@ -260,3 +260,29 @@ def test_unknown_precision_never_supplies_a_news_occurrence_clock():
     response = active_incident_response(incident)
     assert response.event_time is None
     assert response.detection.news_break_at is None
+
+
+def test_mixed_legacy_candidate_uses_the_dated_source_for_reconciliation():
+    now = datetime.now(UTC)
+    dated = wildfire_candidate(now)
+    old = now - timedelta(days=5)
+    placeholder = replace(
+        dated.sources[0],
+        canonical_url="https://daily.example/old",
+        published_at=old,
+        publication_precision="unknown",
+    )
+    mixed = replace(
+        dated, sources=(placeholder, *dated.sources), event_time=old, news_break_at=old
+    )
+    (projected,) = merge_news_candidates((), (mixed,), visible_at=now)
+    assert projected.event_time == dated.event_time
+    assert projected.source == dated.sources[0]
+    provider = replace(
+        projected,
+        event_id="provider",
+        news_candidate_id=None,
+        event_time=old,
+        verification_status=IncidentCandidateStatus.SOURCE_BACKED,
+    )
+    assert len(merge_news_candidates((provider,), (mixed,), visible_at=now)) == 2

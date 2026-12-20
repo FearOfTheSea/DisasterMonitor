@@ -17,6 +17,7 @@ from disaster_monitor.domain.news import (
     IncidentCandidate,
     IncidentCandidateStatus,
     IncidentDetectionTimeline,
+    earliest_publication,
 )
 
 
@@ -62,19 +63,12 @@ def merge_news_candidates(
             continue
         # A location and time shared by multiple provider events cannot
         # identify which one the report corroborates.
-        published = min(
-            (
-                value
-                for s in candidate.sources
-                if (value := s.known_publication) is not None
-            ),
-            default=None,
-        )
+        published = earliest_publication(candidate.sources)
         matches = [
             index
             for index, incident in enumerate(incidents)
             if published is not None
-            and _candidate_matches_incident(candidate, incident)
+            and _candidate_matches_incident(candidate, incident, published)
         ]
         pending.append(
             (candidate, published, matches[0] if len(matches) == 1 else None)
@@ -122,16 +116,14 @@ def merge_news_candidates(
                 news_candidate_id=candidate.candidate_id,
             )
             continue
-        source = next(
-            (s for s in candidate.sources if s.known_publication), candidate.sources[0]
-        )
+        source = next(s for s in candidate.sources if s.known_publication == published)
         merged.append(
             ActiveIncident(
                 event_id=candidate.candidate_id,
                 disaster=candidate.disaster,
                 country=None,
                 location=candidate.location,
-                event_time=candidate.event_time,
+                event_time=published or candidate.event_time,
                 observation_kind=ObservationKind.PHYSICAL_EVENT
                 if published is not None
                 else ObservationKind.ACQUISITION,
@@ -194,11 +186,11 @@ def coverage_with_news_candidates(
 
 
 def _candidate_matches_incident(
-    candidate: IncidentCandidate, incident: ActiveIncident
+    candidate: IncidentCandidate, incident: ActiveIncident, published: datetime
 ) -> bool:
     if candidate.disaster is not incident.disaster:
         return False
-    if abs((candidate.event_time - incident.event_time).total_seconds()) > 72 * 3600:
+    if abs((published - incident.event_time).total_seconds()) > 72 * 3600:
         return False
     # Shared administrative terms cannot resolve contradictory place names.
     # Allow a provider to add context around the complete reported place.

@@ -31,6 +31,7 @@ from disaster_monitor.domain.news import (
     IncidentCandidateStatus,
     NewsFeedItem,
     NewsObservation,
+    earliest_publication,
 )
 
 
@@ -318,13 +319,13 @@ def _candidate(
         prior.source_id == source.source_id
         and prior.canonical_url == source.canonical_url
         and (
-            _edition(prior) == _edition(source)
+            _source_edition(prior) == _source_edition(source)
             or prior.retrieved_at > source.retrieved_at
             or (
-                (prior.published_at is not None or source.published_at is None)
+                (prior.known_publication is not None or source.published_at is None)
                 and _superseded(observation, _valid_update(prior, prior.retrieved_at))
             )
-            or (prior.published_at is not None and source.published_at is None)
+            or (prior.known_publication is not None and source.published_at is None)
         )
         for prior in existing.sources
     ):
@@ -336,7 +337,7 @@ def _candidate(
                 (entry.source_id, entry.canonical_url): entry for entry in candidates
             }.values(),
             key=lambda entry: (
-                entry.published_at or entry.retrieved_at,
+                entry.known_publication or entry.retrieved_at,
                 entry.source_id,
                 entry.canonical_url,
             ),
@@ -344,11 +345,11 @@ def _candidate(
     )
     # Retain the earliest index signal across revisions, even if a publisher
     # report arrives later. Only dated reports can supply a reporting time.
-    published = min((s.published_at for s in sources if s.published_at), default=None)
+    published = earliest_publication(sources)
     news_break_at = min(clock, published or clock)
     if existing and (
         existing.news_break_at < existing.event_time
-        or any(s.published_at is None for s in existing.sources)
+        or any(s.known_publication is None for s in existing.sources)
     ):
         news_break_at = min(news_break_at, existing.news_break_at)
     first_observed_at = min(source_item.retrieved_at for source_item in sources)
@@ -358,7 +359,7 @@ def _candidate(
         first_observed_at = min(first_observed_at, existing.first_observed_at)
         news_break_at = min(news_break_at, first_observed_at)
     revision_material = json.dumps(
-        [(s.source_id, s.canonical_url, _edition(s)) for s in sources]
+        [(s.source_id, s.canonical_url, _source_edition(s)) for s in sources]
     )
     return IncidentCandidate(
         candidate_id=candidate_id,
@@ -376,6 +377,12 @@ def _candidate(
         first_observed_at=first_observed_at,
         candidate_created_at=now,
     )
+
+
+def _source_edition(source: SourceReference) -> tuple[str, str]:
+    # A newly confirmed publication date is a new edition even if its digits
+    # match a placeholder. Keep the feed observation identity unchanged.
+    return _edition(source), source.publication_precision
 
 
 def _edition(item: NewsFeedItem | SourceReference) -> str:

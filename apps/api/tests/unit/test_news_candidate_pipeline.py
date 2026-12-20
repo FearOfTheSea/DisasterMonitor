@@ -622,3 +622,35 @@ async def test_corrected_publication_after_detection_keeps_first_observation(sto
     assert latest.news_break_at == NOW
     assert latest.event_time == latest.sources[0].published_at == published
     assert (await service.refresh()).candidates_inserted == 0
+
+
+@pytest.mark.parametrize("same_story", [True, False])
+async def test_placeholder_cannot_block_enrichment_or_date_a_sibling(story, same_story):
+    seed = InMemoryOperationalRepository()
+    await NewsCandidateIngestion(BatchFeed(story), seed, clock=lambda: NOW).refresh()
+    (initial,) = await seed.latest_incident_candidates(since=story.published_at)
+    legacy = replace(initial.sources[0], publication_precision="unknown")
+    repo = InMemoryOperationalRepository()
+    await repo.append_incident_candidate(
+        replace(initial, revision_id="legacy", sources=(legacy,))
+    )
+    current = (
+        story
+        if same_story
+        else replace(
+            story,
+            canonical_url="https://daily.example/second",
+            external_id="second",
+            published_at=NOW - timedelta(minutes=30),
+        )
+    )
+    service = NewsCandidateIngestion(
+        BatchFeed(current), repo, clock=lambda: NOW + timedelta(minutes=5)
+    )
+    assert (await service.refresh()).candidates_inserted == 1
+    (latest,) = await repo.latest_incident_candidates(since=story.published_at)
+    assert latest.event_time == current.published_at
+    assert [s.known_publication for s in latest.sources if s.known_publication] == [
+        current.published_at
+    ]
+    assert (await service.refresh()).candidates_inserted == 0

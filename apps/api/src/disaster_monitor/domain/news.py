@@ -92,6 +92,12 @@ class NewsObservation:
         return indexed if indexed is not None and indexed <= self.observed_at else None
 
 
+def earliest_publication(sources: tuple[SourceReference, ...]) -> datetime | None:
+    """Use the same publisher evidence for candidate revisions and projections."""
+    dates = (source.known_publication for source in sources)
+    return min((date for date in dates if date is not None), default=None)
+
+
 @dataclass(frozen=True, slots=True)
 class IncidentCandidate:
     """One immutable revision of a source-attributed disaster candidate."""
