@@ -448,7 +448,9 @@ async def test_work_deferral_does_not_cool_down_other_queries(tmp_path):
     assert resumed.partition == first.partition and resumed.policy_deferrals == 1
 
 
-@pytest.mark.parametrize("damage", ["capture", "link", "page", "missing_page"])
+@pytest.mark.parametrize(
+    "damage", ["capture", "link", "page", "missing_page", "missing_attempt_and_page"]
+)
 async def test_damaged_journal_evidence_preserves_usable_reports_and_discloses_gap(
     tmp_path, damage
 ):
@@ -464,7 +466,9 @@ async def test_damaged_journal_evidence_preserves_usable_reports_and_discloses_g
     with sqlite3.connect(path) as db:
         if damage == "page":
             db.execute("UPDATE pages SET page=?", (b'{"articles":[null]}',))
-        elif damage == "missing_page":
+        elif damage.endswith("page"):
+            if damage == "missing_attempt_and_page":
+                db.execute("DELETE FROM attempts")
             db.execute("DELETE FROM pages")
         elif damage == "capture":
             db.execute(
@@ -630,3 +634,28 @@ async def test_final_expired_lease_releases_ownership_without_another_attempt(tm
             None,
         )
         assert db.execute("SELECT count(finished) FROM attempts").fetchone() == (4,)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DELETE FROM work",
+        "UPDATE work SET kind='invalid'",
+        "UPDATE work SET state='invalid'",
+    ],
+)
+async def test_damaged_work_cannot_hide_behind_a_completed_sibling(tmp_path, damage):
+    path = tmp_path / "jobs.sqlite"
+    store = SQLiteCollectionJournal(path)
+    scan = run()
+    await store.attach(scan, (partition(), partition("other")), now=NOW, budget=2)
+    for _ in range(2):
+        work = await store.claim("search", "worker", now=NOW)
+        await store.commit_page(work, CollectionPage(), now=NOW)
+    await store.finish_pass(now=NOW)
+    with sqlite3.connect(path) as db:
+        db.execute(damage + " WHERE provider='other'")
+    progress = (await store.snapshot(scan.scan_id, now=NOW)).progress
+    assert progress.searches_completed == 1
+    assert progress.state == "partial"
+    assert any("unreadable" in notice for notice in progress.notices)

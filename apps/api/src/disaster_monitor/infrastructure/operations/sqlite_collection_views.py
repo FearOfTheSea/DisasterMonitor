@@ -76,11 +76,25 @@ class SQLiteCollectionViews:
             raise LookupError("Scan has no collection journal.")
         run = self._decode(row)
         capacity_stopped = DISCOVERY_CAPACITY_NOTICE in run.issues
-        work = db.execute(
-            "SELECT w.*,c.until_time FROM work w JOIN scan_work sw ON sw.work=w.id "
-            "LEFT JOIN cooldowns c ON c.provider=w.provider WHERE sw.scan=?",
+        work = []
+        damaged = False
+        for entry in db.execute(
+            "SELECT w.* FROM scan_work sw LEFT JOIN work w ON sw.work=w.id "
+            "WHERE sw.scan=?",
             (scan_id,),
-        ).fetchall()
+        ):
+            if entry["kind"] not in ("search", "retrieve") or entry["state"] not in (
+                "pending",
+                "leased",
+                "capacity",
+                "done",
+                "saturated",
+                "failed",
+                "refused",
+            ):
+                damaged = True
+                continue
+            work.append(entry)
         # Index pages repeat lead metadata available from the retrieval
         # payloads below. Retain only their projection context, one page at a time.
         # A successful attempt and its page are committed together. Missing
@@ -95,7 +109,11 @@ class SQLiteCollectionViews:
                 (scan_id,),
             )
         }
-        damaged = bool(saturated_work)
+        searches = [w for w in work if w["kind"] == "search"]
+        # If both the final page and its attempt disappeared, earlier cursor
+        # pages still cannot substantiate a completed search.
+        missing_final = {w["id"] for w in searches if w["state"] == "done"}
+        damaged |= bool(saturated_work)
         pages_acquired = 0
         page_notices: dict[str, None] = {}
         supplemental: list[DiscoveryArticle] = []
@@ -112,11 +130,15 @@ class SQLiteCollectionViews:
                 continue
             # A later successful page cannot restore coverage lost on an
             # earlier page of the same search, including across restarts.
+            if page.next_cursor is None:
+                missing_final.discard(saved_page[1])
             if page.saturated:
                 saturated_work.add(saved_page[1])
             pages_acquired += 1
             page_notices.update(dict.fromkeys(page.notices))
             supplemental.extend(page.supplemental)
+        damaged |= bool(missing_final)
+        saturated_work.update(missing_final)
         # The global URL index keeps the first hint ever seen. Use this
         # scan's retrieval payloads, which can gain richer metadata on rediscovery.
         retrievals = [w for w in work if w["kind"] == "retrieve"]
@@ -165,7 +187,6 @@ class SQLiteCollectionViews:
                 (scan_id,),
             )
         )
-        searches = [w for w in work if w["kind"] == "search"]
 
         def pending(w: sqlite3.Row) -> bool:
             return w["state"] in ("pending", "leased", "capacity") or (
