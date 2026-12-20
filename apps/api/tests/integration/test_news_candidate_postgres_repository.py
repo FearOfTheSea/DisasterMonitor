@@ -224,14 +224,19 @@ async def test_gdelt_index_only_impact_is_provisional_and_replay_safe(store):
     assert response.detection.news_break_at is None
 
 
-async def test_simultaneous_revisions_prefer_dated_evidence_over_opaque_id(store):
+@pytest.mark.parametrize("placeholder", [True, False])
+async def test_simultaneous_revisions_prefer_dated_evidence_over_opaque_id(
+    store, placeholder
+):
     dated = wildfire_candidate(datetime.now(UTC))
     lead = replace(
         dated,
         revision_id=dated.revision_id + "z",
         sources=(
             replace(
-                dated.sources[0], published_at=None, publication_precision="unknown"
+                dated.sources[0],
+                published_at=dated.news_break_at if placeholder else None,
+                publication_precision="unknown",
             ),
         ),
     )
@@ -244,3 +249,14 @@ async def test_simultaneous_revisions_prefer_dated_evidence_over_opaque_id(store
     )
     await store.append_incident_candidate(broader)
     assert broader in await store.latest_incident_candidates(since=dated.news_break_at)
+
+
+def test_unknown_precision_never_supplies_a_news_occurrence_clock():
+    now = datetime.now(UTC)
+    dated = wildfire_candidate(now)
+    source = replace(dated.sources[0], publication_precision="unknown")
+    lead = replace(dated, sources=(source,))
+    (incident,) = merge_news_candidates((), (lead,), visible_at=now)
+    response = active_incident_response(incident)
+    assert response.event_time is None
+    assert response.detection.news_break_at is None

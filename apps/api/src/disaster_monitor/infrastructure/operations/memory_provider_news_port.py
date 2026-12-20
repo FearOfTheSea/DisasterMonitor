@@ -107,7 +107,7 @@ class ProviderNewsMemoryPort(MemoryState):
                 item.rejected_at is not None,
                 item.verified_at is not None,
                 len(item.sources),
-                sum(s.published_at is not None for s in item.sources),
+                sum(s.known_publication is not None for s in item.sources),
                 item.revision_id,
             )
 

@@ -67,7 +67,7 @@ def active_incident_response(
     event_time: datetime | None = incident.event_time
     if incident.discovery_event:
         event_time = incident.discovery_event.event_time
-    elif incident.is_news_candidate and incident.source.published_at is None:
+    elif incident.is_news_candidate and incident.source.known_publication is None:
         event_time = None
     return project_response(
         ActiveIncidentResponse,

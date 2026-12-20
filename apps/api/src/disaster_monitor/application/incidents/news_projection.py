@@ -63,7 +63,12 @@ def merge_news_candidates(
         # A location and time shared by multiple provider events cannot
         # identify which one the report corroborates.
         published = min(
-            (s.published_at for s in candidate.sources if s.published_at), default=None
+            (
+                value
+                for s in candidate.sources
+                if (value := s.known_publication) is not None
+            ),
+            default=None,
         )
         matches = [
             index
@@ -115,7 +120,7 @@ def merge_news_candidates(
             )
             continue
         source = next(
-            (s for s in candidate.sources if s.published_at), candidate.sources[0]
+            (s for s in candidate.sources if s.known_publication), candidate.sources[0]
         )
         merged.append(
             ActiveIncident(

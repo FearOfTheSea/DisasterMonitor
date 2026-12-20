@@ -360,7 +360,8 @@ async def test_distinct_news_candidates_cannot_verify_each_other_or_mask_outage(
 @pytest.mark.parametrize(
     "index_only,count,reported,observed,stories",
     [
-        (True, 1, "Antalya, Turkey", "Antalya, Turkey", 1),
+        ("missing", 1, "Antalya, Turkey", "Antalya, Turkey", 1),
+        ("placeholder", 1, "Antalya, Turkey", "Antalya, Turkey", 1),
         (False, 1, "Antalya, Turkey", "Antalya, Turkey", 2),
         (False, 2, "Antalya, Turkey", "Antalya, Turkey", 1),
         (False, 1, "Orange County, California", "Orange County, Florida", 1),
@@ -375,7 +376,9 @@ async def test_news_needs_a_publisher_date_and_unique_provider_match(
     candidate = replace(wildfire_candidate(), location=reported)
     if index_only:
         source = replace(
-            candidate.sources[0], published_at=None, publication_precision="unknown"
+            candidate.sources[0],
+            published_at=None if index_only == "missing" else candidate.news_break_at,
+            publication_precision="unknown",
         )
         candidate = replace(candidate, sources=(source,))
     await repository.append_incident_candidate(candidate)

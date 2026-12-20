@@ -96,6 +96,11 @@ class SourceReference:
             raise ValueError("A source snapshot ID must not be empty.")
 
     @property
+    def known_publication(self) -> datetime | None:
+        """Ignore legacy timestamp placeholders with unknown precision."""
+        return None if self.publication_precision == "unknown" else self.published_at
+
+    @property
     def effective_at(self) -> datetime:
         """Return the best timestamp for freshness and conflict handling."""
         return self.updated_at or self.published_at or self.retrieved_at

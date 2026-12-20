@@ -241,7 +241,7 @@ def _matches_query(
         return start <= effective <= reference
     if query.view is IncidentView.HISTORICAL:
         # An index sighting is useful for recency, never an occurrence date.
-        if incident.is_news_candidate and incident.source.published_at is None:
+        if incident.is_news_candidate and incident.source.known_publication is None:
             return False
         historical_start = query.occurrence_start or start
         historical_end = query.occurrence_end or reference
