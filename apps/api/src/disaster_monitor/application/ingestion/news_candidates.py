@@ -18,6 +18,7 @@ from disaster_monitor.application.ports.news import (
 from disaster_monitor.domain.disaster import Disaster, SourceAuthority, SourceReference
 from disaster_monitor.domain.hazards.news_classification import (
     classify_major_disaster_headline,
+    regional_headline_impact,
 )
 from disaster_monitor.domain.mention_occurrence import occurrence_role
 from disaster_monitor.domain.news import (
@@ -59,16 +60,20 @@ _INDEX_IMPACT = re.compile(
 )
 
 
-def _candidate_clock(item: NewsFeedItem) -> datetime | None:
-    if _CAUTION.search(item.title):
+def _candidate_clock(item: NewsFeedItem, title: str) -> datetime | None:
+    if _CAUTION.search(title):
         return None
-    role = occurrence_role(item.title)
+    role = occurrence_role(title)
     if role == "forecast":
         return None
     if item.published_at is not None:
         return item.published_at
     # Only an observed impact or occurrence can qualify an index-only lead.
-    if role in ("reported", "ongoing") or _INDEX_IMPACT.search(item.title):
+    if (
+        role in ("reported", "ongoing")
+        or _INDEX_IMPACT.search(title)
+        or regional_headline_impact(title)
+    ):
         return item.indexed_at
     return None
 
@@ -136,11 +141,12 @@ class NewsCandidateIngestion:
             ):
                 key = (item.external_id, item.canonical_url)
                 updates[key] = max(item.updated_at, updates.get(key, item.updated_at))
-            disaster = classify_major_disaster_headline(item.title)
+            title = unicodedata.normalize("NFC", item.title)
+            disaster = classify_major_disaster_headline(title)
             if disaster is None:
                 continue
             # A repeat index sighting must not move the original detection day.
-            clock = _candidate_clock(observation.item)
+            clock = _candidate_clock(observation.item, title)
             if clock is not None and clock <= observation.observed_at:
                 earliest = min(earliest, clock, origin.observed_at)
                 pending.append((observation, disaster, clock, origin))

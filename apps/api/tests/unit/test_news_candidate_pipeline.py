@@ -404,6 +404,12 @@ async def test_precautionary_evacuations_and_denials_remain_observations(
         "Major wildfire feared as families evacuated near Riverton",
         "Residents evacuated before expected major cyclone near Riverton",
         "Major flooding did not occur despite reports of deaths in Riverton",
+        "Cảnh báo lũ quét có thể khiến 30 người mất tích",
+        "Động đất giả định khiến 20 người thiệt mạng",
+        "Banjir diperkirakan meluas, 300 warga dievakuasi",
+        "Risque d’inondations : 200 personnes évacuées",
+        "Inundaciones: 0 personas evacuadas",
+        "Cháy rừng: 0 người thiệt mạng",
         "What happens if a major flood destroys homes in Riverton?",
         "What to do when a major wildfire burns homes nearby",
         "What if a major quake strikes and thousands are displaced?",
@@ -456,3 +462,44 @@ async def test_same_batch_preserves_latest_publisher_edit(
     assert [item.sources[0].title for item in latest] == (
         [] if "warning" in correction else [correction]
     )
+
+
+@pytest.mark.parametrize(
+    "title, hazard, caution",
+    [
+        ("Lũ quét khiến 3 người thiệt mạng tại Lào Cai", Disaster.FLOOD, "Dự báo"),
+        ("Cháy rừng, 200 người được sơ tán", Disaster.WILDFIRE, "Kịch bản"),
+        ("Động đất khiến 7 người tử vong", Disaster.EARTHQUAKE, "Giả định"),
+        ("Inundación obligó a evacuar a 120 personas", Disaster.FLOOD, "Alerta"),
+        (
+            "Sạt lở đất khiến 5 người mất tích tại Đà Nẵng",
+            Disaster.LANDSLIDE,
+            "Diễn tập",
+        ),
+        (
+            "Inundaciones obligan a evacuar a 300 personas en Valencia",
+            Disaster.FLOOD,
+            "Simulacro",
+        ),
+        ("Inondations à Lyon : 200 personnes évacuées", Disaster.FLOOD, "Exercice"),
+        ("Banjir di Bandung, 500 warga dievakuasi", Disaster.FLOOD, "Simulasi"),
+    ],
+)
+async def test_regional_impact_and_forecast_are_retained_separately(
+    story, title, hazard, caution
+):
+    repo = InMemoryOperationalRepository()
+    item = replace(story, title=title, published_at=None, indexed_at=NOW)
+    forecast = replace(
+        item,
+        title=f"{caution}: {title}",
+        canonical_url="https://daily.example/forecast",
+    )
+    feed = BatchFeed(item, forecast)
+    result = await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
+    assert result.observations_inserted == 2
+    (candidate,) = await repo.latest_incident_candidates(since=NOW)
+    assert candidate.disaster is hazard
+    assert candidate.status is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
+    (source,) = candidate.sources
+    assert source.title == title and source.published_at is None

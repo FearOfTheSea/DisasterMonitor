@@ -56,12 +56,13 @@ SPANISH_RIVER_RISE = (
 
 REGIONAL_HAZARDS = {
     Disaster.EARTHQUAKE: re.compile(
-        r"\b(?:terremotos?|sismos?|s[eé]ismes?|gempa(?: bumi)?|"
+        r"\b(?:terremotos?|sismos?|s[eé]ismes?|động đất|gempa(?: bumi)?|"
         rf"deprem(?:ler)?{TURKISH_EARTHQUAKE_ENDING})\b",
         re.I,
     ),
     Disaster.FLOOD: re.compile(
         r"\b(?:inundaci[oó]n(?:es)?|riadas?|inondations?|banjir|"
+        r"lũ quét|lũ lụt|ngập lụt|"
         rf"{SPANISH_RIVER_RISE}|{GERMAN_FLOOD}|"
         r"enchentes?|enxurradas?|inundaç(?:ão|ões)|alagamentos?|"
         r"transbordamento\s+(?:de|do|da)\s+(?:(?:um|uma)\s+)?"
@@ -71,7 +72,7 @@ REGIONAL_HAZARDS = {
         re.I,
     ),
     Disaster.WILDFIRE: re.compile(
-        r"\b(?:incendios? forestal(?:es)?|"
+        r"\b(?:cháy rừng|incendios? forestal(?:es)?|"
         r"incendies? (?:de (?:la )?for[eê]t|forestiers?)|"
         r"kebakaran (?:hutan(?: dan lahan)?|lahan)|karhutla|"
         rf"{PORTUGUESE_VEGETATION_FIRE})\b",
@@ -80,7 +81,7 @@ REGIONAL_HAZARDS = {
     Disaster.LANDSLIDE: re.compile(
         r"\b(?:deslizamientos? de (?:tierra|ladera)|deslaves?|"
         r"colapsos? de (?:una?|la|el) (?:montañas?|laderas?|taludes?)|"
-        r"glissements? de terrain|coul[eé]es? de boue|"
+        r"sạt lở đất|glissements? de terrain|coul[eé]es? de boue|"
         r"(?:tanah )?longsor|deslizamentos?(?: de (?:terra|solo))?|"
         rf"desmoronamentos? de (?:terra|solo)|{GERMAN_SOIL_SLIDE}|{FRENCH_SOIL_SLIDE}|"
         rf"{FRENCH_MINE_SLIDE}|{TURKISH_SOIL_SLIDE})\b",

@@ -76,11 +76,28 @@ _MAJOR_IMPACT = re.compile(
 )
 
 
+# Require a positive human count and reported outcome. An evacuation is
+# evidence for a provisional lead, not a physical onset or a fatality count.
+_REGIONAL_IMPACT = re.compile(
+    r"\b(?:[1-9]\d* người (?:thiệt mạng|tử vong|mất tích|được sơ tán)|"
+    r"oblig(?:an?|aron|ó) a evacuar a [1-9]\d* personas|"
+    r"[1-9]\d* personnes (?:ont été )?évacuées|"
+    r"[1-9]\d* (?:warga|orang) (?:telah )?dievakuasi)\b",
+    re.I,
+)
+
+
+def regional_headline_impact(title: str) -> bool:
+    return _REGIONAL_IMPACT.search(title) is not None
+
+
 def classify_major_disaster_headline(title: str) -> Disaster | None:
     """Return one unambiguous supported hazard with major-impact language."""
     regional = regional_fatality_account(title)
-    if not _MAJOR_IMPACT.search(title) and (
-        regional is None or regional.value in ("0", "Unknown")
+    if (
+        not _MAJOR_IMPACT.search(title)
+        and not regional_headline_impact(title)
+        and (regional is None or regional.value in ("0", "Unknown"))
     ):
         return None
     return classify_disaster_text(title)
