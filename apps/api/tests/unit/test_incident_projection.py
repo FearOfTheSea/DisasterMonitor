@@ -209,7 +209,7 @@ async def test_reconciliation_preserves_counts_and_detection_clocks() -> None:
         Disaster.WILDFIRE,
         "wildfire-1",
         candidate.news_break_at,
-        location=candidate.location,
+        location="Near Antalya – Turkey",
     )
     provider = FakeWorldwideProvider("authoritative-source", ProviderBatch((event,)))
 
@@ -349,27 +349,53 @@ async def test_distinct_news_candidates_cannot_verify_each_other_or_mask_outage(
         assert "partial" in coverage.detail
 
 
-@pytest.mark.parametrize("index_only", [True, False])
-async def test_news_needs_a_publisher_date_and_unique_provider_match(index_only):
+@pytest.mark.parametrize(
+    "index_only,count,reported,observed,stories",
+    [
+        (True, 1, "Antalya, Turkey", "Antalya, Turkey", 1),
+        (False, 1, "Antalya, Turkey", "Antalya, Turkey", 2),
+        (False, 2, "Antalya, Turkey", "Antalya, Turkey", 1),
+        (False, 1, "Orange County, California", "Orange County, Florida", 1),
+        (False, 1, "Bay County, Florida", "Lake County, Florida", 1),
+        (False, 1, "South Australia", "New South Wales, Australia", 1),
+    ],
+)
+async def test_news_needs_a_publisher_date_and_unique_provider_match(
+    index_only, count, reported, observed, stories
+):
     repository = InMemoryOperationalRepository()
-    candidate = wildfire_candidate()
+    candidate = replace(wildfire_candidate(), location=reported)
     if index_only:
         source = replace(
             candidate.sources[0], published_at=None, publication_precision="unknown"
         )
         candidate = replace(candidate, sources=(source,))
     await repository.append_incident_candidate(candidate)
+    if stories == 2:
+        other = wildfire_candidate(published=NOW - timedelta(days=1))
+        await repository.append_incident_candidate(
+            replace(
+                other,
+                candidate_id="independent",
+                revision_id="independent:1",
+                sources=(
+                    replace(
+                        other.sources[0], canonical_url="https://daily.example/fire"
+                    ),
+                ),
+            )
+        )
     events = tuple(
         _event(
             "wildfires",
             Disaster.WILDFIRE,
             f"fire-{index}",
             NOW - timedelta(days=index),
-            location=candidate.location,
+            location=observed,
             latitude=36.0 + index,
             longitude=30.0,
         )
-        for index in range(1 if index_only else 2)
+        for index in range(count)
     )
     provider = FakeWorldwideProvider("wildfires", ProviderBatch(events))
     service = ActiveIncidentsService(
@@ -379,7 +405,7 @@ async def test_news_needs_a_publisher_date_and_unique_provider_match(index_only)
         candidate_store=repository,
     )
     snapshot = await service.refresh()
-    assert len(snapshot.incidents) == len(events) + 1
+    assert len(snapshot.incidents) == len(events) + stories
     assert all(item.detection.verified_at is None for item in snapshot.incidents)
     if index_only:
         historical = await service.execute(

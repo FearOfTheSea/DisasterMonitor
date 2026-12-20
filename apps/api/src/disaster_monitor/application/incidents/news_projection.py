@@ -1,5 +1,7 @@
 """Project and reconcile eligible news candidates into incident snapshots."""
 
+import re
+import unicodedata
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime
@@ -54,6 +56,7 @@ def merge_news_candidates(
         for item in previous_incidents
         if item.news_candidate_id or item.is_news_candidate
     }
+    pending = []
     for candidate in candidates:
         if candidate.status is IncidentCandidateStatus.REJECTED:
             continue
@@ -68,7 +71,16 @@ def merge_news_candidates(
             if published is not None
             and _candidate_matches_incident(candidate, incident)
         ]
-        match_index = matches[0] if len(matches) == 1 else None
+        pending.append(
+            (candidate, published, matches[0] if len(matches) == 1 else None)
+        )
+
+    # Each provider row carries one candidate ID and detection timeline.
+    # Competing reports must not overwrite one another in iteration order.
+    claims = Counter(index for _, _, index in pending if index is not None)
+    for candidate, published, match_index in pending:
+        if match_index is not None and claims[match_index] > 1:
+            match_index = None
         previous = previous_by_id.get(
             (candidate.disaster, candidate.candidate_id), IncidentDetectionTimeline()
         )
@@ -85,14 +97,10 @@ def merge_news_candidates(
             assistant_ready_at=previous.assistant_ready_at or visible_at,
         )
         if match_index is not None:
-            incident = merged[match_index]
-            provider_sources = incidents[match_index].evidence_sources
+            incident = incidents[match_index]
+            provider_sources = incident.evidence_sources
             evidence = {
-                (item.source_id, item.canonical_url): item
-                for item in (
-                    *incident.evidence_sources[len(provider_sources) :],
-                    *candidate.sources,
-                )
+                (item.source_id, item.canonical_url): item for item in candidate.sources
             }
             for source in provider_sources:
                 evidence.pop((source.source_id, source.canonical_url), None)
@@ -180,13 +188,15 @@ def _candidate_matches_incident(
         return False
     if abs((candidate.event_time - incident.event_time).total_seconds()) > 72 * 3600:
         return False
-    return (
-        len(_identity_tokens(candidate.location) & _identity_tokens(incident.location))
-        >= 2
+    # Shared administrative terms cannot resolve contradictory place names.
+    # Allow a provider to add context around the complete reported place.
+    short, long = sorted(
+        (_place_words(candidate.location), _place_words(incident.location)), key=len
     )
+    if len({word for word in short if len(word) >= 4}) < 2:
+        return False
+    return f" {' '.join(short)} " in f" {' '.join(long)} "
 
 
-def _identity_tokens(value: str) -> set[str]:
-    return {
-        token for token in value.casefold().replace(",", " ").split() if len(token) >= 4
-    }
+def _place_words(value: str) -> list[str]:
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFC", value.casefold()))
