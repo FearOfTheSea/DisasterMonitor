@@ -85,26 +85,28 @@ async def test_article_boundary_rejects_redirects_non_html_and_oversize(kind):
             await reader.read("https://publisher.example/report")
 
 
-@pytest.mark.parametrize("budget", [0, 2, 7])
-async def test_article_budget_limits_reads_across_all_categories(budget):
+@pytest.mark.parametrize(
+    "budget, sparse",
+    [(0, False), (2, False), (7, False), (8, False), (13, False), (7, True)],
+)
+async def test_article_budget_limits_reads_across_all_categories(budget, sparse):
     queries = []
 
     def respond(request):
         query = request.url.params["query"]
         queries.append(query)
-        return httpx.Response(
-            200,
-            json={
-                "articles": [
-                    {
-                        "url": f"https://publisher.example/{len(queries)}",
-                        "title": f"{query} report",
-                        "domain": "publisher.example",
-                        "seendate": "20261017T100000Z",
-                    }
-                ]
-            },
-        )
+        # In the sparse case only the last category has candidates.
+        count = (7 if "volcano" in query else 0) if sparse else 1
+        rows = [
+            {
+                "url": f"https://publisher.example/{len(queries)}/{i}",
+                "title": f"{query} report",
+                "domain": "publisher.example",
+                "seendate": "20261017T100000Z",
+            }
+            for i in range(count)
+        ]
+        return httpx.Response(200, json={"articles": rows})
 
     class Reader:
         async def read(self, url):
@@ -117,7 +119,7 @@ async def test_article_budget_limits_reads_across_all_categories(budget):
         feed = GdeltDiscoveryFeed(
             client=client,
             reader=Reader(),
-            maximum_records=1,
+            maximum_records=10 if sparse else 1,
             maximum_articles=budget,
             minimum_request_interval=0,
         )
@@ -128,9 +130,12 @@ async def test_article_budget_limits_reads_across_all_categories(budget):
             )
         ]
     assert len(set(queries)) == 7
+    assert len(queries) == max(7, budget)
+    if budget >= 7 and not sparse:
+        assert all(batch.articles for batch in batches[:7])
     assert sum(len(batch.articles) for batch in batches) == budget
     assert sum(a.article_attempts for b in batches for a in b.acquisition) == budget
-    assert any(batch.truncated for batch in batches)
+    assert any(batch.truncated for batch in batches) is not sparse
 
 
 def test_article_dates_body_and_event_metadata_are_distinct():

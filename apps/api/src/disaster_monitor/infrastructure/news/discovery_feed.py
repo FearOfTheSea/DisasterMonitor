@@ -92,8 +92,10 @@ class GdeltDiscoveryFeed:
         seen: set[str] = set()
         category_counts = dict.fromkeys(_QUERIES, 0)
         remaining_reads = max(0, self._maximum_articles)
-        category_limit = max(1, self._maximum_articles // len(_QUERIES))
+        share = remaining_reads // len(_QUERIES)
         while pending and calls < self._maximum_queries:
+            if not remaining_reads and calls >= len(_QUERIES):
+                break
             query, start, end = pending.pop(0)
             calls += 1
             try:
@@ -115,18 +117,19 @@ class GdeltDiscoveryFeed:
                         candidates.setdefault(lead.canonical_url, lead)
                 invalid_leads = received - overflow - len(leads)
                 duplicates = len(leads) - len(candidates)
-                allowance = min(
-                    remaining_reads, category_limit - category_counts[query]
+                # Reserve a fair share only for categories still in the queue.
+                # Remainders and unused shares can fund actual publisher reads.
+                waiting = {entry[0] for entry in pending} - {query}
+                reserved = sum(max(0, share - category_counts[q]) for q in waiting)
+                allowance = (
+                    remaining_reads - reserved if share else min(1, remaining_reads)
                 )
                 items = list(candidates.values())[:allowance]
                 excluded = len(candidates) - len(items)
                 seen.update(item.canonical_url for item in items)
                 remaining_reads -= len(items)
                 category_counts[query] += len(items)
-                exhausted = (
-                    remaining_reads == 0 or category_counts[query] >= category_limit
-                )
-                budget_truncated = exhausted and any(
+                budget_truncated = len(items) == allowance and any(
                     entry[0] == query for entry in pending
                 )
                 if budget_truncated:
@@ -228,9 +231,10 @@ class GdeltDiscoveryFeed:
                     ),
                 )
         if pending:
+            budget = "query" if remaining_reads else "article"
             yield DiscoveryBatch(
                 truncated=True,
-                issues=("GDELT query budget reached; capped partitions remain.",),
+                issues=(f"GDELT {budget} budget reached; partitions remain.",),
             )
 
     async def _article(self, item: NewsFeedItem) -> DiscoveryArticle:
