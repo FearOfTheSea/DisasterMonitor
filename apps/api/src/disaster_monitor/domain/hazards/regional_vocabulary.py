@@ -56,9 +56,10 @@ SPANISH_RIVER_RISE = (
 
 # Keep a watercourse or road next to the reported effect. An overflowing
 # venue or a generic instruction to stay indoors is not flood evidence.
+_OVERFLOW = r"(?:es desborda|s['’]ha desbordat)"
 REGIONAL_FLOOD_IMPACT = (
     r"(?:riu|barranc|rambla)(?:\s+[\w’'-]+){0,5}\s+"
-    r"(?:es desborda|s['’]ha desbordat)|"
+    rf"{_OVERFLOW}|{_OVERFLOW} (?:el (?:riu|barranc)|la rambla)|"
     r"(?:carreteres|vies) inundades|carrers inundats|"
     r"inund(?:a|en|at) (?:les |diverses )?(?:carreteres|vies|carrers)|"
     r"sông(?:\s+[\w'-]+){0,4}\s+(?:đã )?tràn bờ|"

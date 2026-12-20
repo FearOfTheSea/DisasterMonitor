@@ -183,6 +183,8 @@ async def test_scheduled_flood_headlines_require_observed_impact():
     observed = (
         "El barranc del Poio es desborda i inunda carreteres a Paiporta",
         "El riu Magre s’ha desbordat a Algemesí",
+        "Es desborda el barranc del Poio a Paiporta",
+        "S'ha desbordat el riu Magre a Algemesí",
         "Carreteres inundades a l’Horta Sud després de les pluges",
         "Nước sông Hồng tràn bờ, nhiều tuyến đường ở Hà Nội ngập sâu",
         "Nhiều tuyến đường ở Huế bị ngập sâu sau mưa lớn",
@@ -208,6 +210,11 @@ async def test_scheduled_flood_headlines_require_observed_impact():
         "Không có tuyến đường nào bị ngập sâu ở Huế",
         "No hi ha carreteres inundades a València",
         "El riu Magre no s’ha desbordat",
+        "Si el riu Magre es desborda, què fer?",
+        "Què fer si es desborda el barranc del Poio?",
+        "El riu Magre es desborda cada any",
+        "No es desborda el barranc del Poio",
+        "Es desborda el teatre de València",
         "Preveuen carreteres inundades si continua plovent",
         "Simulació de carreteres inundades a Alzira",
         "Simulació de carreteres inundades i dos morts a Alzira",
@@ -216,6 +223,8 @@ async def test_scheduled_flood_headlines_require_observed_impact():
         "Nguy cơ nhiều tuyến đường bị ngập ở Đà Nẵng",
         "Nhiều tuyến đường hết ngập sâu sau mưa",
         "Nước sông Hồng chưa tràn bờ",
+        "Nước sông Hồng chưa từng tràn bờ",
+        "Nhiều tuyến đường không còn bị ngập",
         "Người dân được khuyến cáo ở nhà",
     )
     rows = [
@@ -242,11 +251,12 @@ async def test_scheduled_flood_headlines_require_observed_impact():
     assert len(queue.news_observations) == len(rows)
     indexed = NOW - timedelta(minutes=15)
     candidates = await queue.latest_incident_candidates(since=indexed)
-    assert {c.sources[0].title for c in candidates} == set(observed)
+    sources = [source for c in candidates for source in c.sources]
+    assert sorted(s.title for s in sources) == sorted(observed)
+    for source in sources:
+        assert source.published_at is None and source.publication_precision == "unknown"
     for candidate in candidates:
         assert candidate.disaster is Disaster.FLOOD
         assert candidate.status is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
         assert candidate.news_break_at == indexed
         assert candidate.first_observed_at == NOW
-        (source,) = candidate.sources
-        assert source.published_at is None and source.publication_precision == "unknown"
