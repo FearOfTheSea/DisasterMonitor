@@ -120,12 +120,22 @@ class NewsCandidateIngestion:
     ) -> NewsIngestionResult:
         observations_inserted = 0
         pending = []
+        updates: dict[tuple[str, str], datetime] = {}
         earliest = now
         for item in items:
             if item.published_at is not None and item.published_at > now:
                 continue
             observation, inserted, origin = await self._retain(item, now)
             observations_inserted += int(inserted)
+            # Keep every observation, but do not let feed order or revision
+            # hashes select a superseded publisher edit within the same poll.
+            if (
+                item.updated_at
+                and item.published_at
+                and item.published_at <= item.updated_at <= now
+            ):
+                key = (item.external_id, item.canonical_url)
+                updates[key] = max(item.updated_at, updates.get(key, item.updated_at))
             disaster = classify_major_disaster_headline(item.title)
             if disaster is None:
                 continue
@@ -151,6 +161,14 @@ class NewsCandidateIngestion:
         }
         candidates_inserted = 0
         for observation, disaster, clock, origin in pending:
+            item = observation.item
+            updated = updates.get((item.external_id, item.canonical_url))
+            if (
+                updated
+                and item.published_at
+                and (item.updated_at or item.published_at) < updated
+            ):
+                continue
             candidate = _candidate(observation, disaster, clock, now, latest, origin)
             if candidate and await self._store.append_incident_candidate(candidate):
                 latest[candidate.candidate_id] = candidate
@@ -241,6 +259,11 @@ def _candidate(
         and (
             _edition(prior) == _edition(source)
             or prior.retrieved_at > source.retrieved_at
+            or (
+                prior.updated_at is not None
+                and source.updated_at is not None
+                and prior.updated_at > source.updated_at
+            )
             or (prior.published_at is not None and source.published_at is None)
         )
         for prior in existing.sources
