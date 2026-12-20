@@ -205,3 +205,19 @@ async def test_gdelt_index_only_impact_is_provisional_and_replay_safe(store):
     response = active_incident_response(incident)
     assert response.event_time is None and response.event_time_basis == "unknown"
     assert response.detection.news_break_at is None
+
+
+async def test_simultaneous_revisions_prefer_dated_evidence_over_opaque_id(store):
+    dated = wildfire_candidate(datetime.now(UTC))
+    lead = replace(
+        dated,
+        revision_id=dated.revision_id + "z",
+        sources=(
+            replace(
+                dated.sources[0], published_at=None, publication_precision="unknown"
+            ),
+        ),
+    )
+    await store.append_incident_candidate(lead)
+    await store.append_incident_candidate(dated)
+    assert dated in await store.latest_incident_candidates(since=dated.news_break_at)

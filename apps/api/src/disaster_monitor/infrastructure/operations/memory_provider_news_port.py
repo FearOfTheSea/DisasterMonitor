@@ -82,11 +82,14 @@ class ProviderNewsMemoryPort(MemoryState):
     ) -> tuple[IncidentCandidate, ...]:
         # A single poll can create multiple revisions at the same instant.
         # Prefer explicit decisions, then more evidence, before the opaque ID.
-        def order(item: IncidentCandidate) -> tuple[datetime, bool, bool, int, str]:
+        def order(
+            item: IncidentCandidate,
+        ) -> tuple[datetime, bool, bool, int, int, str]:
             return (
                 item.candidate_created_at,
                 item.rejected_at is not None,
                 item.verified_at is not None,
+                sum(s.published_at is not None for s in item.sources),
                 len(item.sources),
                 item.revision_id,
             )

@@ -100,7 +100,10 @@ class PostgresNewsRepository(PostgresRepositoryBase):
                 FROM incident_candidate_revision
                 ORDER BY candidate_id, candidate_created_at DESC,
                     (rejected_at IS NOT NULL) DESC, (verified_at IS NOT NULL) DESC,
-                    jsonb_array_length(sources) DESC, revision_id DESC
+                    jsonb_array_length(sources) DESC,
+                    jsonb_array_length(jsonb_path_query_array(
+                        sources, '$[*].published_at ? (@ != null)'
+                    )) DESC, revision_id DESC
             ) AS latest
             WHERE (CASE WHEN %s THEN first_observed_at ELSE news_break_at END) >= %s
             """,

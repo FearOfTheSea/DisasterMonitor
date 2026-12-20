@@ -115,7 +115,7 @@ class NewsCandidateIngestion:
             # A repeat index sighting must not move the original detection day.
             clock = _candidate_clock(observation.item)
             if clock is not None and clock <= observation.observed_at:
-                earliest = min(earliest, clock)
+                earliest = min(earliest, clock, origin.observed_at)
                 pending.append((observation, disaster, clock, origin))
 
         if not pending:
@@ -204,8 +204,8 @@ def _candidate(
     candidate_id = _candidate_id(disaster, location, clock)
     # The original observation is keyed by source, external ID and URL.
     # Only carry its identity across days if that story was actually promoted.
-    anchor = _index_time(origin)
-    if item.published_at is not None and anchor is not None:
+    anchor = origin.item.published_at or _index_time(origin)
+    if observation != origin and anchor is not None:
         prior_id = _candidate_id(disaster, _location(origin.item.title), anchor)
         prior = latest.get(prior_id)
         if prior and any(
@@ -232,6 +232,7 @@ def _candidate(
         and (
             _edition(prior) == _edition(source)
             or prior.retrieved_at > source.retrieved_at
+            or (prior.published_at is not None and source.published_at is None)
         )
         for prior in existing.sources
     ):
@@ -253,7 +254,10 @@ def _candidate(
     # report arrives later. Only dated reports can supply a reporting time.
     published = min((s.published_at for s in sources if s.published_at), default=None)
     news_break_at = min(clock, published or clock)
-    if existing and any(s.published_at is None for s in existing.sources):
+    if existing and (
+        existing.news_break_at < existing.event_time
+        or any(s.published_at is None for s in existing.sources)
+    ):
         news_break_at = min(news_break_at, existing.news_break_at)
     first_observed_at = min(source_item.retrieved_at for source_item in sources)
     if existing and existing.first_observed_at >= news_break_at:

@@ -355,3 +355,44 @@ async def test_independent_stories_do_not_bridge_evidence_days(story, different)
     await service.refresh()
     candidates = await repo.latest_incident_candidates(since=now - timedelta(days=1))
     assert len(candidates) == 2
+
+
+@pytest.mark.parametrize("minute", [-2, 1])
+async def test_index_refresh_cannot_erase_a_known_publication(story, minute):
+    midnight = NOW.replace(hour=0)
+    now = midnight + timedelta(minutes=5)
+    story = replace(story, published_at=midnight + timedelta(minutes=minute))
+    repo = InMemoryOperationalRepository()
+    feed = BatchFeed(story)
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    await service.refresh()
+    now += timedelta(minutes=5)
+    feed.items = (replace(story, published_at=None, indexed_at=now),)
+    result = await service.refresh()
+    assert result.observations_inserted == 1
+    assert result.candidates_inserted == 0
+    (latest,) = await repo.latest_incident_candidates(
+        since=midnight - timedelta(days=1)
+    )
+    assert latest.sources[0].published_at == story.published_at
+    assert latest.first_observed_at == midnight + timedelta(minutes=5)
+
+
+async def test_later_edits_preserve_original_index_detection(story):
+    repo = InMemoryOperationalRepository()
+    now = NOW
+    lead = replace(story, published_at=None, indexed_at=now)
+    feed = BatchFeed(lead)
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    await service.refresh()
+    now += timedelta(minutes=5)
+    dated = replace(story, published_at=now)
+    feed.items = (dated,)
+    await service.refresh()
+    now += timedelta(minutes=5)
+    feed.items = (replace(dated, updated_at=now),)
+    await service.refresh()
+    (latest,) = await repo.latest_incident_candidates(since=NOW)
+    assert latest.news_break_at == latest.first_observed_at == NOW
+    assert latest.event_time == dated.published_at
+    assert latest.sources[0].updated_at == now
