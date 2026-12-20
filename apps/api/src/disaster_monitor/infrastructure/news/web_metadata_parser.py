@@ -28,84 +28,63 @@ def parse_web_metadata(
         body = re.sub(rb"([\x22\x27])(?=xmlns(?::[A-Za-z][\w.-]*)?=)", rb"\1 ", body)
     try:
         root = ElementTree.fromstring(body)
-    except ElementTree.ParseError as error:
-        raise ValueError("Web source returned malformed XML.") from error
-    if source.acquisition_mode is WebAcquisitionMode.RSS_ATOM:
-        return _parse_rss_atom(source, root, since=since, now=now)
-    return _parse_news_sitemap(source, root, since=since, now=now)
+    except (ElementTree.ParseError, LookupError, ValueError) as error:
+        raise ValueError("Web feed returned malformed XML.") from error
+    sitemap = source.acquisition_mode is WebAcquisitionMode.NEWS_SITEMAP
+    paths = (
+        {"urlset": "{*}url"}
+        if sitemap
+        else {"feed": "{*}entry", "rss": "{*}channel/{*}item", "RDF": "{*}item"}
+    )
+    path = paths.get(_local_name(root.tag))
+    if not path:
+        raise ValueError("Web source returned an unexpected feed format.")
 
-
-def _parse_rss_atom(
-    source: ApprovedWebSource,
-    root: Element,
-    *,
-    since: datetime,
-    now: datetime,
-) -> tuple[NewsFeedItem, ...]:
     records = []
-    for element in root.iter():
-        if _local_name(element.tag) not in {"item", "entry"}:
+    for entry in root.iterfind(path):
+        if sitemap:
+            news = entry.find("{*}news")
+            if news is None:
+                continue
+            title = _child_text(news, "title")
+            published = _child_text(news, "publication_date")
+            link = _child_text(entry, "loc")
+            identity = None
+            updated = None
+        else:
+            title = _child_text(entry, "title")
+            link = _entry_link(entry)
+            identity = _child_text(entry, "guid") or _child_text(entry, "id")
+            published = _child_text(entry, "pubDate") or _child_text(entry, "published")
+            updated = _publication_time(_child_text(entry, "updated"))
+        published_at = _publication_time(published)
+        if (
+            not title
+            or not link
+            or published_at is None
+            or not since <= published_at <= now
+        ):
             continue
-        title = _child_text(element, "title")
-        link = _entry_link(element)
-        identity = _child_text(element, "guid") or _child_text(element, "id") or link
-        published_text = _child_text(element, "pubDate") or _child_text(
-            element, "published"
-        )
-        published_at = _publication_time(published_text)
-        if not title or not link or not identity or published_at is None:
+        if not link.lower().startswith("https://") or not source.allows_url(link):
             continue
-        if not source.allows_url(link) or not since <= published_at <= now:
-            continue
+        link = "https:" + link.partition(":")[2]
         records.append(
             NewsFeedItem(
-                external_id=identity,
+                external_id=identity or link,
                 publisher=source.publisher_name,
                 title=title,
                 canonical_url=link,
                 published_at=published_at,
-                updated_at=_publication_time(_child_text(element, "updated")),
-            )
-        )
-    return tuple(records)
-
-
-def _parse_news_sitemap(
-    source: ApprovedWebSource,
-    root: Element,
-    *,
-    since: datetime,
-    now: datetime,
-) -> tuple[NewsFeedItem, ...]:
-    records = []
-    for element in root.iter():
-        if _local_name(element.tag) != "url":
-            continue
-        link = _child_text(element, "loc")
-        title = _child_text(element, "title")
-        published_at = _publication_time(_child_text(element, "publication_date"))
-        if not link or not title or published_at is None:
-            continue
-        if not source.allows_url(link) or not since <= published_at <= now:
-            continue
-        records.append(
-            NewsFeedItem(
-                external_id=link,
-                publisher=source.publisher_name,
-                title=title,
-                canonical_url=link,
-                published_at=published_at,
-                updated_at=None,
+                updated_at=updated,
             )
         )
     return tuple(records)
 
 
 def _child_text(element: Element, name: str) -> str | None:
-    for child in element.iter():
-        if _local_name(child.tag) == name and child.text and child.text.strip():
-            return child.text.strip()
-    return None
+    # A nested Atom source or media caption describes a different resource.
+    prefix, separator, _ = element.tag.rpartition("}")
+    return (element.findtext(prefix + separator + name) or "").strip() or None
 
 
 def _entry_link(element: Element) -> str | None:
@@ -128,7 +107,7 @@ def _publication_time(value: str | None) -> datetime | None:
         return None
     try:
         parsed = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:

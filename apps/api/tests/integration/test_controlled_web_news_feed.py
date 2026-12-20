@@ -12,6 +12,7 @@ from disaster_monitor.infrastructure.news.controlled_web import (
     BoundedWebFetcher,
     ControlledWebNewsFeed,
 )
+from disaster_monitor.infrastructure.news.web_metadata_parser import parse_web_metadata
 from disaster_monitor.infrastructure.operations.memory_repository import (
     InMemoryOperationalRepository,
 )
@@ -25,13 +26,10 @@ RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
 </item></channel></rss>"""
 
 
-def test_atom_update_time_does_not_substitute_for_publication():
-    from disaster_monitor.infrastructure.news.web_metadata_parser import (
-        parse_web_metadata,
-    )
-
+def test_atom_update_and_source_dates_cannot_substitute_for_entry_publication():
     body = b"""<feed><entry><id>story</id><title>Major flood</title>
     <link href="https://news.example/articles/story" />
+    <source><published>2026-09-10T07:00:00Z</published></source>
     <updated>2026-09-10T07:30:00Z</updated></entry></feed>"""
     assert (
         parse_web_metadata(_source(), body, since=NOW - timedelta(days=1), now=NOW)
@@ -266,7 +264,8 @@ async def test_news_sitemap_extracts_only_admitted_timestamped_metadata() -> Non
     sitemap = b"""<?xml version="1.0" encoding="UTF-8"?>
     <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
       xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
-      <url><loc>https://news.example/articles/flood-1</loc><news:news>
+      <url><loc>https://news.example/articles/flood-1</loc>
+        <image><title>Photo caption</title></image><news:news>
         <news:publication_date>2026-09-10T07:45:00Z</news:publication_date>
         <news:title>Major flood forces evacuations in Test Region</news:title>
       </news:news></url>
@@ -293,16 +292,13 @@ async def test_news_sitemap_extracts_only_admitted_timestamped_metadata() -> Non
     items = await feed.fetch_since(since=NOW - timedelta(hours=1), now=NOW)
 
     await client.aclose()
+    assert items[0].title == "Major flood forces evacuations in Test Region"
     assert [item.canonical_url for item in items] == [
         "https://news.example/articles/flood-1"
     ]
 
 
 def test_known_nasa_namespace_spacing_defect_is_repaired_without_accepting_unsafe_xml():
-    from disaster_monitor.infrastructure.news.web_metadata_parser import (
-        parse_web_metadata,
-    )
-
     nasa = _source(source_id="nasa-earth-observatory-natural-events")
     malformed = RSS.replace(
         b'<rss version="2.0">',
@@ -322,3 +318,45 @@ def test_known_nasa_namespace_spacing_defect_is_repaired_without_accepting_unsaf
         parse_web_metadata(
             _source(), malformed, since=NOW - timedelta(hours=1), now=NOW
         )
+
+
+def test_atom_entry_uses_its_own_title_and_identity():
+    body = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+    <source><title>Original feed</title><id>feed-id</id></source>
+    <title>Floods struck Riverton</title><id>entry-id</id>
+    <link href="HTTPS://news.example/articles/story"/>
+    <published>2026-09-10T07:30:00Z</published></entry></feed>"""
+    (entry,) = parse_web_metadata(
+        _source(), body, since=NOW - timedelta(hours=1), now=NOW
+    )
+    assert entry.title == "Floods struck Riverton"
+    assert entry.external_id == "entry-id"
+    assert entry.canonical_url == "https://news.example/articles/story"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"<html/>",
+        b"<error>Unavailable</error>",
+        b'<?xml version="1.0" encoding="UNKNOWN"?><feed/>',
+    ],
+)
+def test_non_feed_xml_is_not_a_successful_empty_feed(body):
+    with pytest.raises(ValueError, match="feed"):
+        parse_web_metadata(_source(), body, since=NOW - timedelta(hours=1), now=NOW)
+
+
+@pytest.mark.parametrize(
+    "date",
+    ["10 Sep 999999999999 07:30:00 GMT", "10 Sep 2026 07:30:00 +999999999999999"],
+)
+def test_invalid_rss_calendar_does_not_hide_valid_siblings(date):
+    malformed = (
+        f"<item><title>Invalid date</title><pubDate>{date}</pubDate></item>".encode()
+    )
+    body = RSS.replace(b"<item>", malformed + b"<item>")
+    (valid,) = parse_web_metadata(
+        _source(), body, since=NOW - timedelta(hours=1), now=NOW
+    )
+    assert valid.external_id == "fire-1"
