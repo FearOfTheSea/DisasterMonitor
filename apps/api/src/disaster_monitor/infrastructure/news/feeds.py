@@ -24,7 +24,8 @@ _DISASTER_QUERY = (
     "(earthquake OR flood OR wildfire OR landslide OR drought "
     "OR hurricane OR typhoon OR cyclone "
     'OR "volcanic eruption") '
-    "(major OR emergency OR evacuation OR killed OR deaths OR missing OR thousands)"
+    "(major OR emergency OR evacuation OR killed OR deaths OR missing OR thousands "
+    "OR kills OR died OR drown OR drowned OR displaced)"
 )
 
 

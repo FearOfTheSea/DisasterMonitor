@@ -25,6 +25,12 @@ NOW = datetime(2026, 9, 9, 12, tzinfo=UTC)
 async def test_gdelt_feed_keeps_indexing_distinct_from_unknown_publication() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.params["mode"] == "artlist"
+        impact_terms = (
+            request.url.params["query"].rsplit("(", 1)[1].rstrip(")").split(" OR ")
+        )
+        assert {"killed", "kills", "died", "drown", "drowned", "displaced"} <= set(
+            impact_terms
+        )
         assert request.url.params["startdatetime"] == "20260909113000"
         return httpx.Response(
             200,
@@ -187,6 +193,8 @@ async def test_scheduled_flood_headlines_require_observed_impact():
         "Sông Cầu tràn bờ, không có thiệt hại về người",
         "Carreteres inundades a Gandia sense víctimes",
         "Major flood destroys homes in Riverton",
+        "Three people died in floods near Lakeside",
+        "Two children drowned in flash floods near Hilltown",
     )
     controls = (
         "Avís per risc de desbordament del barranc del Poio",
@@ -195,6 +203,7 @@ async def test_scheduled_flood_headlines_require_observed_impact():
         "Cảnh báo nước sông Hồng tràn bờ, nhiều tuyến đường ngập sâu",
         "Dự báo nhiều tuyến đường ở Huế có thể bị ngập sâu",
         "Major flood warning in Riverton",
+        "No one died in floods near Hilltown",
         "La Generalitat demana a la població que es quede a casa",
         "Không có tuyến đường nào bị ngập sâu ở Huế",
         "No hi ha carreteres inundades a València",

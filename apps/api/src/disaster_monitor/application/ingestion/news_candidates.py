@@ -22,6 +22,7 @@ from disaster_monitor.domain.discovery_claim_scope import (
 )
 from disaster_monitor.domain.hazards.news_classification import (
     HEADLINE_HAZARD,
+    HEADLINE_PEOPLE,
     classify_major_disaster_headline,
     reported_headline_impact,
 )
@@ -33,6 +34,7 @@ from disaster_monitor.domain.news import (
     NewsObservation,
     earliest_publication,
 )
+from disaster_monitor.domain.reported_number_wording import REPORTED_NUMBER
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +48,10 @@ _CAUTION = re.compile(
     r"\b(?:warnings?|alerts?|watches|watch|advisories|advisory|risks?|threats?|"
     r"forecasts?|drills?|exercises?|possible|potential|may(?!\s+\d)|might|would|could|will|"
     r"anniversary|years? ago|scenarios?|simulations?|models? (?:shows?|predicts?)|"
+    rf"if (?:at least )?{REPORTED_NUMBER}|what if|last year|"
     r"before (?:it|they) (?:strikes?|hits?)|"
+    r"(?:deny|denies|denied) (?:reports?|claims?)(?: that| of)|"
+    r"no evidence (?:that|of)|"
     rf"no (?:major |powerful |severe )?(?:flash )?{HEADLINE_HAZARD}|"
     r"(?:reports?|claims?) of (?:missing people|deaths?) (?:were )?denied|"
     rf"{HEADLINE_HAZARD} (?:(?:is|are) )?(?:expected|feared|anticipated)|"
@@ -58,13 +63,14 @@ _CAUTION = re.compile(
 # Remove only the denied outcome so independent observed effects can still
 # qualify. The retained headline and publisher attribution stay unchanged.
 _DENIED_IMPACT = re.compile(
-    r"\b(?:(?:no(?: one)?|nobody|none|zero|0+|without)"
+    r"\b(?:(?:no(?: one)?|not one|nobody|none|zero|0+|without)"
     rf"(?: reports? of)?(?: (?P<hazard>{HEADLINE_HAZARD}))?"
-    r"(?: (?:people|persons?|residents|were|was|are|is|have|has|been|"
+    rf"(?: (?:{HEADLINE_PEOPLE}|were|was|are|is|have|has|been|"
     r"reported|confirmed|known|forced|emergency|mass)){0,4} "
-    r"(?:deaths?|dead|killed|missing|evacuat(?:ed|ions?)|displaced)|"
+    r"(?:deaths?|dead|die[ds]?|drown(?:s|ed)?|killed|missing|"
+    r"evacuat(?:ed|ions?)|displaced)|"
     r"(?:did not|didn['’]t|does not|doesn['’]t) kill|"
-    r"kill(?:s|ed)? (?:no one|nobody|zero|0+))\b",
+    rf"kill(?:s|ed)? (?:no (?:one|{HEADLINE_PEOPLE})|nobody|zero|0+))\b",
     re.I,
 )
 _INDEX_IMPACT = re.compile(

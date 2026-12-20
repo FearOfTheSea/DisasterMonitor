@@ -13,6 +13,7 @@ from disaster_monitor.domain.hazards.regional_vocabulary import (
     UNSEGMENTED_HAZARDS,
 )
 from disaster_monitor.domain.regional_accounts import regional_fatality_account
+from disaster_monitor.domain.reported_number_wording import REPORTED_NUMBER
 
 _NAMED_MOUNTAIN = r"(?-i:(?:Mount|Mt\.?)\s+[A-Z][\w’'-]*(?:\s+[A-Z][\w’'-]*){0,2})"
 _VOLCANIC_CONTEXT = r"(?:volcano(?:es|s)?|volcanic|lava|pyroclastic)"
@@ -74,6 +75,10 @@ HEADLINE_HAZARD = (
     r"landslides?|mudslides?|hurricanes?|typhoons?|cyclones?|tropical storms?|"
     r"eruptions?|droughts?)"
 )
+HEADLINE_PEOPLE = (
+    r"(?:people|persons?|children|child|women|woman|men|man|firefighters?|"
+    r"residents?|workers?|rescuers?)"
+)
 _MAJOR_IMPACT = re.compile(
     r"\b(?:major|catastrophic|deadly|powerful|widespread|emergency|"
     r"evacuat(?:e|es|ed|ion|ions)|kill(?:s|ed)?|dead|deaths?|missing|"
@@ -91,6 +96,10 @@ _REPORTED_IMPACT = re.compile(
     rf"{_COUNT} (?:homes|houses|buildings)|"
     rf"(?:displaces?|displaced) {_COUNT} (?:people|families|residents)|"
     rf"(?:leaves?|left) {_COUNT} (?:people )?(?:homeless|injured|displaced))|"
+    rf"(?!zero\b|0+\b){REPORTED_NUMBER} "
+    rf"(?:{HEADLINE_PEOPLE} )?(?:(?:have|has) )?"
+    r"(?:die[ds]?|drown(?:s|ed)?) (?:in|during|after|as|when|battling) "
+    rf"(?:(?:a|an|the) )?(?:flash )?{HEADLINE_HAZARD}|"
     rf"(?:thousands|hundreds) flee (?:a |the )?{HEADLINE_HAZARD}|"
     rf"{_COUNT} người (?:mất tích|được sơ tán)|"
     rf"oblig(?:an?|aron|ó) a evacuar a {_COUNT} personas|"
