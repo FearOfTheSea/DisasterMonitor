@@ -169,11 +169,15 @@ def coverage_with_news_candidates(
                 " Source retrieval times are unchanged.",
             )
         if item.disaster in news:
+            # News supplies rows but cannot repair a missing provider scan.
+            state = item.state
+            if state is IncidentCoverageState.UNAVAILABLE:
+                state = IncidentCoverageState.DEGRADED
+            elif state is IncidentCoverageState.NO_MATCHING_RECORDS:
+                state = IncidentCoverageState.EVENTS_FOUND
             item = replace(
                 item,
-                state=item.state
-                if item.state is IncidentCoverageState.DEGRADED
-                else IncidentCoverageState.EVENTS_FOUND,
+                state=state,
                 providers=tuple(dict.fromkeys((*item.providers, "Major-news sensing"))),
                 detail=f"{item.detail} Includes source-attributed news candidates.",
             )

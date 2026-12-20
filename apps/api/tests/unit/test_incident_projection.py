@@ -162,6 +162,10 @@ async def test_projection_publishes_news_candidate_with_complete_detection_clock
     incident = snapshot.incidents[0]
     coverage = next(c for c in snapshot.coverage if c.disaster is Disaster.WILDFIRE)
     assert coverage.incident_count == 1
+    assert coverage.state is IncidentCoverageState.DEGRADED
+    assert not coverage.scan_complete
+    assert "No configured" in coverage.detail
+    assert "Major-news sensing" in coverage.providers
     assert incident.event_id == "news-candidate:antalya"
     assert (
         incident.verification_status
@@ -182,6 +186,7 @@ async def test_projection_publishes_news_candidate_with_complete_detection_clock
     )
     restored = await reader.execute()
     assert restored.incidents[0].detection == incident.detection
+    assert coverage in restored.coverage
 
     later_writer = ActiveIncidentsService(
         ProviderRegistry(()),
@@ -347,6 +352,9 @@ async def test_distinct_news_candidates_cannot_verify_each_other_or_mask_outage(
     if failed:
         assert coverage.state is IncidentCoverageState.DEGRADED and coverage.truncated
         assert "partial" in coverage.detail
+    else:
+        assert coverage.state is IncidentCoverageState.EVENTS_FOUND
+        assert coverage.scan_complete
 
 
 @pytest.mark.parametrize(
