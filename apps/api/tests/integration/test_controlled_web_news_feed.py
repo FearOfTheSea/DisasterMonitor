@@ -6,6 +6,8 @@ import pytest
 from disaster_monitor.application.ingestion.news_candidates import (
     NewsCandidateIngestion,
 )
+from disaster_monitor.application.ingestion.news_jobs import NewsFeedScheduler
+from disaster_monitor.application.ingestion.watch_jobs import IncidentWatchWorker
 from disaster_monitor.domain.web_collection import (
     ApprovedWebSource,
     WebAcquisitionMode,
@@ -393,3 +395,53 @@ async def test_failed_write_retries_before_using_feed_validators(
     now += timedelta(minutes=1)
     assert (await service.refresh()).observations_seen == 0
     assert requests[-1].headers["if-none-match"] == '"one"'
+
+
+@pytest.mark.parametrize(
+    "status,header,delay",
+    [
+        (None, None, 60),
+        (503, None, 60),
+        (429, "120", 120),
+        (503, "Thu, 10 Sep 2026 08:03:00 GMT", 180),
+    ],
+)
+async def test_scheduled_retry_waits_for_feed_and_server_delays(
+    make_feed, status, header, delay
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            if status is None:
+                raise httpx.ReadTimeout("interrupted")
+            headers = {"Retry-After": header} if header else {}
+            return httpx.Response(status, headers=headers)
+        return httpx.Response(
+            200, content=RSS, headers={"content-type": "application/rss+xml"}
+        )
+
+    feed, store = make_feed(handler)
+    now = NOW
+    ingestion = NewsCandidateIngestion(
+        feed, store, clock=lambda: now, lookback=timedelta(hours=1)
+    )
+    worker = IncidentWatchWorker(
+        store, None, news_refreshers={feed.source_id: ingestion}, clock=lambda: now
+    )
+    await NewsFeedScheduler(store, (feed.source_id,)).enqueue_due(now=now)
+    assert await worker.run_once("news")
+    if header:
+        state = await store.read_web_fetch_state(feed.source_id)
+        assert state.circuit_open_until == NOW + timedelta(seconds=delay)
+    if status is None:
+        now += timedelta(seconds=2)
+        assert await worker.run_once("news")
+    now = NOW + timedelta(seconds=delay - 1)
+    assert await worker.run_once("news") is None
+    assert len(requests) == 1
+    now += timedelta(seconds=1)
+    assert await worker.run_once("news")
+    assert len(requests) == 2
+    assert await store.latest_incident_candidates(since=NOW - timedelta(hours=1))

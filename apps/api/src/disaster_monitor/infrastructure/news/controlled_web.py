@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from disaster_monitor.application.ports.news import NewsFeedDeferred
 from disaster_monitor.application.ports.web_collection import WebCollectionStore
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.domain.web_collection import (
@@ -23,6 +24,7 @@ from disaster_monitor.domain.web_collection import (
     WebFetchOutcome,
     WebFetchState,
 )
+from disaster_monitor.infrastructure.disaster.http_backoff import retry_after_seconds
 from disaster_monitor.infrastructure.news.web_metadata_parser import parse_web_metadata
 
 AddressResolver = Callable[[str], tuple[str, ...] | Awaitable[tuple[str, ...]]]
@@ -48,12 +50,14 @@ class WebFetchFailure(ValueError):
         error_code: str,
         status_code: int | None = None,
         bytes_received: int = 0,
+        retry_after: str | None = None,
     ) -> None:
         super().__init__(message)
         self.outcome = outcome
         self.error_code = error_code
         self.status_code = status_code
         self.bytes_received = bytes_received
+        self.retry_after = retry_after
 
 
 class BoundedWebFetcher:
@@ -155,12 +159,14 @@ class BoundedWebFetcher:
                         outcome=WebFetchOutcome.RATE_LIMITED,
                         error_code="upstream_rate_limited",
                         status_code=429,
+                        retry_after=response.headers.get("Retry-After"),
                     )
                 if response.status_code != 200:
                     raise WebFetchFailure(
                         "Web source returned an unsuccessful response.",
                         outcome=WebFetchOutcome.UPSTREAM_ERROR,
                         error_code="upstream_http_error",
+                        retry_after=response.headers.get("Retry-After"),
                         status_code=response.status_code,
                     )
                 declared_length = response.headers.get("content-length")
@@ -278,17 +284,20 @@ class ControlledWebNewsFeed:
             raise ValueError("Web source is not currently admitted.")
         if state.circuit_open_until is not None and now < state.circuit_open_until:
             raise ValueError("Web source circuit is open.")
-        if (
-            state.last_attempt_at is not None
-            and now
-            < state.last_attempt_at
-            + timedelta(seconds=self._source.crawl_delay_seconds)
-        ):
-            raise ValueError("Web source crawl delay has not elapsed.")
+        crawl_delay = timedelta(seconds=self._source.crawl_delay_seconds)
+        if state.last_attempt_at is not None:
+            ready = state.last_attempt_at + crawl_delay
+            if now < ready:
+                raise NewsFeedDeferred("Web source crawl delay has not elapsed.", ready)
         try:
             document = await self._fetcher.fetch(self._source, state)
         except WebFetchFailure as error:
-            await self._record_failure(now, error, state)
+            until = await self._record_failure(now, error, state)
+            if error.status_code in (408, 429) or 500 <= (error.status_code or 0) < 600:
+                ready = now + crawl_delay
+                raise NewsFeedDeferred(
+                    str(error), max(ready, until or ready)
+                ) from error
             raise
         except (httpx.RequestError, OSError):
             # Preserve transport exceptions for the worker's retry policy.
@@ -330,10 +339,10 @@ class ControlledWebNewsFeed:
             and (document.etag or document.last_modified)
             and await self._store.read_web_fetch_state(self.source_id) == pending
         ):
-            ready = replace(
+            committed = replace(
                 pending, etag=document.etag, last_modified=document.last_modified
             )
-            await self._store.save_web_fetch_state(ready)
+            await self._store.save_web_fetch_state(committed)
 
     async def _record_success(
         self,
@@ -368,18 +377,18 @@ class ControlledWebNewsFeed:
         error: WebFetchFailure,
         state: WebFetchState,
         body: bytes = b"",
-    ) -> None:
+    ) -> datetime | None:
         failures = state.consecutive_failures + 1
+        delay = retry_after_seconds(error.retry_after, now=now) or 0
+        if failures >= self.failure_threshold:
+            delay = max(delay, self.circuit_duration.total_seconds())
+        until = now + timedelta(seconds=delay) if delay else state.circuit_open_until
         await self._store.save_web_fetch_state(
             replace(
                 state,
                 last_attempt_at=now,
                 consecutive_failures=failures,
-                circuit_open_until=(
-                    now + self.circuit_duration
-                    if failures >= self.failure_threshold
-                    else state.circuit_open_until
-                ),
+                circuit_open_until=until,
             )
         )
         await self._store.append_web_fetch_audit(
@@ -393,6 +402,7 @@ class ControlledWebNewsFeed:
                 error_code=error.error_code,
             )
         )
+        return until
 
 
 def _audit(

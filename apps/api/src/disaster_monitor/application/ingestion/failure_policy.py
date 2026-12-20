@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from disaster_monitor.application.ports.news import NewsFeedDeferred
+
 MAX_RETRY_DELAY_SECONDS = 300
 SOURCE_NOT_REGISTERED_ERROR_CODE = "source_not_registered"
 SCHEDULED_REQUEST_NOT_REGISTERED_ERROR_CODE = "scheduled_request_not_registered"
@@ -44,6 +46,12 @@ def classify_ingestion_failure(
     if isinstance(error, TimeoutError):
         return IngestionFailureDecision(
             "timeout", True, failed_at + bounded_retry_delay(attempt_count)
+        )
+    if isinstance(error, NewsFeedDeferred):
+        return IngestionFailureDecision(
+            "news_feed_deferred",
+            True,
+            max(error.retry_at, failed_at + bounded_retry_delay(attempt_count)),
         )
     if isinstance(error, ValueError):
         return IngestionFailureDecision("invalid_payload", False, None)

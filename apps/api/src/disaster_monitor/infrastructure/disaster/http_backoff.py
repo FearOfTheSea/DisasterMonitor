@@ -27,11 +27,13 @@ def check_cooldown(client: httpx.AsyncClient, url: str) -> None:
             )
 
 
-def retry_after_seconds(value: str | None) -> float | None:
+def retry_after_seconds(
+    value: str | None, *, now: datetime | None = None
+) -> float | None:
     """Ignore invalid delays that cannot be scheduled on a UTC clock."""
     if not value:
         return None
-    now = datetime.now(UTC)
+    now = (now or datetime.now(UTC)).astimezone(UTC)
     try:
         seconds = float(value)
     except ValueError:

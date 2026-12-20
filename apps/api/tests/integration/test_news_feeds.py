@@ -94,3 +94,22 @@ async def test_invalid_storage_text_does_not_poison_other_gdelt_rows(field):
         feed = GdeltDocNewsFeed(client=client, maximum_records=3)
         items = await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
     assert [item.canonical_url for item in items] == [valid["url"]]
+
+
+async def test_scheduled_gdelt_rejects_stale_and_future_index_rows():
+    times = ("112959", "113000", "120000", "120001")
+    rows = [
+        {
+            "url": f"https://daily.example/{clock}",
+            "title": "Major flood forces evacuations in Riverton",
+            "seendate": f"20260909T{clock}Z",
+        }
+        for clock in times
+    ]
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"articles": rows})
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        feed = GdeltDocNewsFeed(client=client)
+        items = await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
+    assert [item.indexed_at for item in items] == [NOW - timedelta(minutes=30), NOW]

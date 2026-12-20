@@ -11,6 +11,12 @@ from disaster_monitor.domain.news import (
 )
 
 
+class NewsFeedDeferred(ValueError):
+    def __init__(self, message: str, retry_at: datetime) -> None:
+        super().__init__(message)
+        self.retry_at = retry_at
+
+
 class BreakingNewsFeed(Protocol):
     source_id: str
 

@@ -72,7 +72,11 @@ class GdeltDocNewsFeed(HttpAdapter):
             _, items, _ = gdelt_articles(json.loads(body), limit=self._maximum_records)
         except RecursionError as error:
             raise ValueError("Invalid GDELT JSON.") from error
-        return items
+        return tuple(
+            item
+            for item in items
+            if item.indexed_at is not None and since <= item.indexed_at <= now
+        )
 
 
 def gdelt_parameters(
