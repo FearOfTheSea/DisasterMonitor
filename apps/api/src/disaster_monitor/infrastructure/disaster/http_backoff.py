@@ -17,14 +17,26 @@ _COOLDOWNS: WeakKeyDictionary[
 ] = WeakKeyDictionary()
 
 
-def check_cooldown(client: httpx.AsyncClient, url: str) -> None:
+def active_cooldown(
+    client: httpx.AsyncClient, url: str
+) -> tuple[float, ProviderFailure] | None:
+    """Return the longest active delay and its cause for this request."""
+    entries = _COOLDOWNS.get(client, {})
+    now = monotonic()
+    active = None
     for key in ("host:" + httpx.URL(url).host, _request_key(url)):
-        blocked = _COOLDOWNS.get(client, {}).get(key)
-        if blocked and blocked[0] > monotonic():
-            raise DisasterProviderError(
-                "The provider is in backoff after a failed request. Retry later.",
-                failure=blocked[1],
-            )
+        blocked = entries.get(key)
+        if blocked and blocked[0] > now and (active is None or blocked[0] > active[0]):
+            active = blocked
+    return (active[0] - now, active[1]) if active else None
+
+
+def check_cooldown(client: httpx.AsyncClient, url: str) -> None:
+    if blocked := active_cooldown(client, url):
+        raise DisasterProviderError(
+            "The provider is in backoff after a failed request. Retry later.",
+            failure=blocked[1],
+        )
 
 
 def retry_after_seconds(
@@ -52,8 +64,9 @@ def record_failure(
     failure: ProviderFailure,
     *,
     final_attempt: bool,
+    now: datetime | None = None,
 ) -> bool:
-    delay = retry_after_seconds(response.headers.get("Retry-After"))
+    delay = retry_after_seconds(response.headers.get("Retry-After"), now=now)
     defer = delay is not None and delay > 0
     if failure.retryable and (final_attempt or defer):
         _set_cooldown(

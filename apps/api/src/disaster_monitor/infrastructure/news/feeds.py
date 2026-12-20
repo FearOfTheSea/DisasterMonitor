@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
+from disaster_monitor.application.ports.news import NewsFeedDeferred
 from disaster_monitor.application.ports.provider_text import has_unstorable_text
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.disaster.errors import ProviderFailure
 from disaster_monitor.infrastructure.disaster.http_backoff import (
-    check_cooldown,
+    active_cooldown,
     record_failure,
 )
 from disaster_monitor.infrastructure.http_adapter import HttpAdapter, read_bounded
@@ -51,9 +52,9 @@ class GdeltDocNewsFeed(HttpAdapter):
         _validate_window(since, now)
         params = gdelt_parameters(_DISASTER_QUERY, since, now, self._maximum_records)
         url = self._client.build_request("GET", self.endpoint, params=params).url
-        check_cooldown(self._client, str(url))
+        self._check_backoff(str(url), now)
         async with self._client.stream("GET", self.endpoint, params=params) as response:
-            if response.status_code == 429 or response.status_code >= 500:
+            if response.status_code in (408, 429) or response.status_code >= 500:
                 record_failure(
                     self._client,
                     response,
@@ -65,18 +66,32 @@ class GdeltDocNewsFeed(HttpAdapter):
                         http_status=response.status_code,
                     ),
                     final_attempt=True,
+                    now=now,
                 )
+                self._check_backoff(str(response.url), now)
             response.raise_for_status()
+            if response.status_code != 200:
+                raise ValueError("GDELT returned an incomplete response.")
             body = await read_bounded(response, self._maximum_response_bytes)
         try:
-            _, items, _ = gdelt_articles(json.loads(body), limit=self._maximum_records)
+            received, items, _ = gdelt_articles(
+                json.loads(body), limit=self._maximum_records
+            )
         except RecursionError as error:
             raise ValueError("Invalid GDELT JSON.") from error
+        if received and not items:
+            raise ValueError("GDELT returned no usable article metadata.")
         return tuple(
             item
             for item in items
             if item.indexed_at is not None and since <= item.indexed_at <= now
         )
+
+    def _check_backoff(self, url: str, now: datetime) -> None:
+        if blocked := active_cooldown(self._client, url):
+            raise NewsFeedDeferred(
+                "GDELT request deferred.", now + timedelta(seconds=blocked[0])
+            )
 
 
 def gdelt_parameters(

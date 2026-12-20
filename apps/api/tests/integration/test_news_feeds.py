@@ -4,9 +4,17 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from disaster_monitor.infrastructure.disaster.errors import DisasterProviderError
+from disaster_monitor.application.ingestion.news_candidates import (
+    NewsCandidateIngestion,
+)
+from disaster_monitor.application.ingestion.news_jobs import NewsFeedScheduler
+from disaster_monitor.application.ingestion.watch_jobs import IncidentWatchWorker
+from disaster_monitor.application.ports.news import NewsFeedDeferred
 from disaster_monitor.infrastructure.news.feeds import (
     GdeltDocNewsFeed,
+)
+from disaster_monitor.infrastructure.operations.memory_repository import (
+    InMemoryOperationalRepository,
 )
 
 NOW = datetime(2026, 9, 9, 12, tzinfo=UTC)
@@ -61,7 +69,7 @@ async def test_gdelt_failure_defers_followup_network_requests(status, headers):
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         feed = GdeltDocNewsFeed(client=client)
         for _ in range(2):
-            with pytest.raises((httpx.HTTPStatusError, DisasterProviderError)):
+            with pytest.raises(NewsFeedDeferred):
                 await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
         assert len(calls) == 1
 
@@ -113,3 +121,51 @@ async def test_scheduled_gdelt_rejects_stale_and_future_index_rows():
         feed = GdeltDocNewsFeed(client=client)
         items = await feed.fetch_since(since=NOW - timedelta(minutes=30), now=NOW)
     assert [item.indexed_at for item in items] == [NOW - timedelta(minutes=30), NOW]
+
+
+@pytest.mark.parametrize("status,rows", [(206, []), (200, [None, {"title": "Flood"}])])
+async def test_unusable_gdelt_batch_cannot_report_an_empty_success(status, rows):
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(status, json={"articles": rows})
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(ValueError, match="GDELT"):
+            await GdeltDocNewsFeed(client=client).fetch_since(since=NOW, now=NOW)
+
+
+@pytest.mark.parametrize(
+    "status,retry", [(429, "120"), (503, "Wed, 09 Sep 2026 12:02:00 GMT")]
+)
+async def test_gdelt_worker_does_not_spend_attempts_during_backoff(
+    status, retry, monkeypatch
+):
+    monkeypatch.setattr(
+        "disaster_monitor.infrastructure.disaster.http_backoff.monotonic",
+        lambda: now.timestamp(),
+    )
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(status, headers={"Retry-After": retry})
+        return httpx.Response(200, json={"articles": []})
+
+    now = NOW
+    queue = InMemoryOperationalRepository()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        feed = GdeltDocNewsFeed(client=client)
+        service = NewsCandidateIngestion(feed, queue, clock=lambda: now)
+        worker = IncidentWatchWorker(
+            queue, None, news_refreshers={feed.source_id: service}, clock=lambda: now
+        )
+        await NewsFeedScheduler(queue, (feed.source_id,)).enqueue_due(now=now)
+        job = await worker.run_once("news")
+        assert queue.jobs[job.job_id].scheduled_for == now + timedelta(seconds=120)
+        now += timedelta(seconds=119)
+        assert await worker.run_once("news") is None
+        assert len(calls) == 1
+        now += timedelta(seconds=1)
+        assert await worker.run_once("news")
+        assert queue.jobs[job.job_id].status.value == "succeeded"
+        assert len(calls) == 2
