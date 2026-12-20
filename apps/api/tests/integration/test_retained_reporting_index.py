@@ -163,12 +163,23 @@ async def test_undated_retained_candidates_keep_observation_and_publication_sepa
         indexed_at=NOW + timedelta(hours=1),
         text="An observation after the cutoff.",
     )
-    await store_articles(journal, (recent, stale, future))
+    indexed = replace(
+        future, indexed_at=NOW - timedelta(days=1), text="Indexed at start."
+    )
+    retrieved = replace(recent, indexed_at=future.indexed_at, text="Retrieved at end.")
+    outside = replace(
+        stale, indexed_at=future.indexed_at, text="Neither clock in range."
+    )
+    await store_articles(journal, (recent, stale, future, indexed, retrieved, outside))
     current = DiscoveryRun("new", ReportingInterval.at_start(1, NOW))
     await journal.attach(current, (), now=NOW, budget=1)
     snapshot = await journal.snapshot(current.scan_id, now=NOW)
-    assert snapshot.articles == (recent,)
-    assert snapshot.articles[0].source.published_at is None
+    assert set(snapshot.articles) == {recent, indexed, retrieved}
+    for item in snapshot.articles:
+        assert item.source.published_at is None
+        assert (
+            assess_article(item, current.interval).eligibility == "unknown_publication"
+        )
 
 
 async def test_existing_journal_reuses_versions_after_restart_without_new_acquisition(

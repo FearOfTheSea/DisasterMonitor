@@ -60,11 +60,12 @@ class ReportingInterval:
         """Admit possible reporting; an observation never supplies publication time."""
         bounds = publication_bounds(article.source)
         if bounds is None:
-            observed = max(
-                article.source.retrieved_at,
-                article.indexed_at or article.source.retrieved_at,
+            # A later capture or a skewed index clock must not hide an
+            # independent observation inside the reporting window.
+            return self.start <= article.source.retrieved_at <= self.end or (
+                article.indexed_at is not None
+                and self.start <= article.indexed_at <= self.end
             )
-            return self.start <= observed <= self.end
         lower, upper = bounds
         return lower <= self.end and (
             upper > self.start
