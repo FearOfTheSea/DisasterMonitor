@@ -101,3 +101,33 @@ def test_routes_have_word_bounds_and_do_not_expand_recursively_or_across_provide
     assert not plan_alternate_reports(
         replace(task, alternate_depth=1), providers, observed_at=NOW
     )
+
+
+def test_native_queries_preserve_vowels_and_tone_marks():
+    title = "ดินถล่มในภาคเหนือทำให้มีผู้เสียชีวิต"
+    task = work("Article title unavailable", search_title=title)
+    (part,) = plan_alternate_reports(task, (SearchProvider(),), observed_at=NOW)
+    assert part.query == title
+
+
+def test_unusable_search_text_does_not_displace_real_headline():
+    task = work("Earthquake in Eastbrook", hint="...", search_title="---")
+    parts = plan_alternate_reports(task, (SearchProvider(),), observed_at=NOW)
+    assert parts[0].query == task.lead.title
+    assert all("Eastbrook" in part.query for part in parts)
+    assert not plan_alternate_reports(
+        work("Article title unavailable"), (SearchProvider(),), observed_at=NOW
+    )
+
+
+def test_document_search_accepts_a_specific_unsegmented_headline():
+    task = work("PDF", search_title="台風による洪水で千世帯が避難")
+    lead = replace(task.lead, referring_document_url="https://daily.example/story")
+    (part,) = plan_alternate_reports(
+        replace(task, lead=lead),
+        (SearchProvider(supports_time_filter=True),),
+        observed_at=NOW,
+        publisher_unavailable=True,
+    )
+    assert part.query == lead.search_title
+    assert part.publisher_document_alternate

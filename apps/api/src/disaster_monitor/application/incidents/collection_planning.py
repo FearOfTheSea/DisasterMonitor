@@ -22,6 +22,8 @@ from disaster_monitor.domain.discovery import DiscoveryArticle, ReportingInterva
 from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.hazards.news_classification import disasters_in_text
 from disaster_monitor.domain.mention_extraction import extract_mentions
+from disaster_monitor.domain.news import NewsFeedItem
+from disaster_monitor.domain.news_search import search_words, specific_caption
 
 PLAN_VERSION = "collection-v125"
 # A 30-day scan can include five earlier aligned weeks. Give them each one
@@ -110,6 +112,29 @@ def plan_collection(
     return tuple(result)
 
 
+def _context_query(lead: NewsFeedItem, observed_at: datetime) -> str:
+    hint = lead.discovery_hint or lead.title
+    source = SourceReference(
+        "acquired-lead",
+        lead.publisher,
+        lead.title,
+        lead.canonical_url,
+        None,
+        None,
+        observed_at,
+    )
+    mentions = extract_mentions(hint, source)
+    anchored = next(
+        (m for m in mentions if m.place and m.place.precision == "named_place"), None
+    )
+    if anchored and anchored.place:
+        words = search_words(anchored.place.wording)
+        if words:
+            hazard = anchored.disaster.value.replace("_", " ")
+            return hazard + ' "' + " ".join(words) + '"'
+    return " ".join(search_words(hint)[:12])
+
+
 def plan_alternate_reports(
     work: ClaimedCollectionWork,
     providers: tuple[CollectionProvider, ...],
@@ -135,9 +160,9 @@ def plan_alternate_reports(
     if lead.referring_document_url is not None:
         if not publisher_unavailable or not lead.search_title:
             return ()
-        words = re.findall(r"[\w'-]+", lead.search_title)[:16]
+        words = search_words(lead.search_title)[:16]
         # A generic caption cannot locate an independently published edition.
-        if len(words) < 4:
+        if not specific_caption(words):
             return ()
         provider = next(
             (p for p in providers if p.supports_alternates and p.supports_time_filter),
@@ -161,40 +186,11 @@ def plan_alternate_reports(
         )
     if article is not None and not fatality_hint_needs_followup(lead, article):
         return ()
-    hint = lead.discovery_hint or lead.title
-    source = SourceReference(
-        "acquired-lead",
-        lead.publisher,
-        lead.title,
-        lead.canonical_url,
-        None,
-        None,
-        observed_at,
-    )
-    mentions = extract_mentions(hint, source)
-    anchored = next(
-        (m for m in mentions if m.place and m.place.precision == "named_place"), None
-    )
-    if lead.search_title:
-        # The index's native headline can find a different publisher when its
-        # citation URL fails. It never supplies article facts or publication.
-        query = " ".join(re.findall(r"[\w'-]+", lead.search_title)[:16])
-    elif anchored and anchored.place:
-        words = re.findall(r"[\w'-]+", anchored.place.wording)
-        query = anchored.disaster.value.replace("_", " ") + ' "' + " ".join(words) + '"'
-    else:
-        # An acquired headline is a search hint, never verified event evidence.
-        query = " ".join(re.findall(r"[\w'-]+", hint)[:12])
-    if not query:
-        return ()
-    queries: tuple[str, ...] = (query,)
-    if not lead.search_title and lead.title.casefold() != "article title unavailable":
-        # A dateline or a broad place extracted from the summary can lose the
-        # actual reporting headline. Keep that context route as well: headline
-        # search can itself miss a useful alternative. Neither route is evidence.
-        headline = " ".join(re.findall(r"[\w'-]+", lead.title)[:32])
-        queries = tuple(dict.fromkeys(q for q in (headline, query) if q))
-    if lead.search_title:
+    native = search_words(lead.search_title or "")
+    if native and lead.search_title:
+        # The native headline can locate a different publisher. It never
+        # supplies article facts or publication time.
+        queries: tuple[str, ...] = (" ".join(native[:16]),)
         subject = re.match(
             r"^([\wÀ-ž’'-]+(?:\s+[\wÀ-ž’'-]+){0,4})\s+"
             r"(?:marks?|recalls?|remembers?)\b",
@@ -206,6 +202,14 @@ def plan_alternate_reports(
             # The grammatical subject is a raw search hint, not event geography.
             context = hazards[0].value.replace("_", " ") + ' "' + subject[1] + '"'
             queries = tuple(dict.fromkeys((*queries, context)))
+    else:
+        # A generic dateline can obscure the headline, and the headline
+        # can omit the place. Retain both distinct search routes.
+        headline = " ".join(search_words(lead.title)[:32])
+        context = _context_query(lead, observed_at)
+        queries = tuple(dict.fromkeys(q for q in (headline, context) if q))
+    if not queries:
+        return ()
     alternatives = tuple(p for p in providers if p.supports_alternates)
     # Index timestamps are hints. A sentinel cannot be allowed to break the
     # publisher transaction or move the search into a future window.

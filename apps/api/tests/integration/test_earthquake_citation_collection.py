@@ -108,6 +108,17 @@ async def test_annual_quake_index_resolves_only_recent_dated_row_references():
         ),
         ("Archived from the original on October 3", None),
         ("Local Daily", None),
+        (
+            "台湾東部で強い地震が発生し住民が避難",
+            "台湾東部で強い地震が発生し住民が避難",
+        ),
+        (
+            'Local</a><a class="external text" href="https://local.example/story">'
+            "Earthquake rocks the Highland district",
+            "Earthquake rocks the Highland district",
+        ),
+        ("地震速報", None),
+        ("- - - -", None),
     ],
 )
 def test_citation_headline_is_a_search_hint_without_promoting_index_facts(
@@ -126,7 +137,7 @@ def test_citation_headline_is_a_search_hint_without_promoting_index_facts(
         latest=date(2026, 10, 20),
         revision=12345,
     )
-    lead = next(
+    (lead,) = (
         item for item in leads if item.canonical_url == "https://local.example/story"
     )
     assert lead.search_title == expected

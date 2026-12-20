@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from hashlib import sha256
 from html.parser import HTMLParser
@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from disaster_monitor.domain.hazards.news_classification import disasters_in_text
 from disaster_monitor.domain.news import NewsFeedItem
+from disaster_monitor.domain.news_search import search_words, specific_caption
 from disaster_monitor.infrastructure.news.public_documents import public_document_host
 
 MONTHS = (
@@ -67,19 +68,21 @@ class _CitationLeads:
         ):
             self.invalid_links += 1
             return
+        title = _search_title(search_title)
+        if existing := self.leads.get(url):
+            if title and not existing.search_title:
+                self.leads[url] = replace(existing, search_title=title)
+            return
         citation = sha256(url.encode()).hexdigest()[:16]
-        self.leads.setdefault(
+        self.leads[url] = NewsFeedItem(
+            f"https://en.wikipedia.org/w/index.php?oldid={self.revision}#{indexed_day.isoformat()}:{citation}",
+            host,
+            "Article title unavailable",
             url,
-            NewsFeedItem(
-                f"https://en.wikipedia.org/w/index.php?oldid={self.revision}#{indexed_day.isoformat()}:{citation}",
-                host,
-                "Article title unavailable",
-                url,
-                None,
-                None,
-                discovery_hint=context,
-                search_title=_search_title(search_title),
-            ),
+            None,
+            None,
+            discovery_hint=context,
+            search_title=title,
         )
         if len(self.leads) > self.maximum:
             raise CitationCapacityError(
@@ -89,7 +92,7 @@ class _CitationLeads:
 
 def _search_title(text: str) -> str | None:
     text = " ".join(text.split())[:300]
-    if len(re.findall(r"[\w'-]+", text)) < 4 or re.match(
+    if not specific_caption(search_words(text)) or re.match(
         r"^(?:archived?\b|original\b|full text\b|retrieved\b)", text, re.I
     ):
         return None
