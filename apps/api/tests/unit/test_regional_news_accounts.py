@@ -1,5 +1,6 @@
 """Literal regional source accounts retain uncertainty and attribution."""
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -300,3 +301,37 @@ def test_unsupported_compound_counts_never_supply_a_partial_number(sentence):
     ]
     assert claim.fact.value in {"Unknown", "Reported; count unknown"}
     assert claim.excerpt == sentence
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Lũ quét khiến 3 người thiệt mạng tại Lào Cai.",
+        "Les inondations ont fait quatre morts.",
+        "Las inundaciones dejaron cuatro personas muertas.",
+        "Banjir menewaskan 3 orang di Bandung.",
+        "Duas pessoas morreram no deslizamento de terra.",
+    ],
+)
+def test_scoped_regional_fatalities_are_visible_in_report_evidence(sentence):
+    report = assess_article(
+        DiscoveryArticle(SOURCE, sentence), ReportingInterval.at_start(1, NOW)
+    )
+    assert report.fatality_evidence == (sentence,)
+    assert replace(report, fatality_evidence=()).has_fatality_evidence
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dự báo lũ quét có thể khiến 3 người thiệt mạng.",
+        "No deaths reported in the flood.",
+        "The flood killed three cattle.",
+        "Cholera caused 17 deaths.",
+    ],
+)
+def test_obsolete_excerpts_cannot_inflate_summary_coverage(text):
+    report = assess_article(
+        DiscoveryArticle(SOURCE, text), ReportingInterval.at_start(1, NOW)
+    )
+    assert not replace(report, fatality_evidence=(text,)).has_fatality_evidence

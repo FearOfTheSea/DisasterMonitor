@@ -130,7 +130,7 @@ def scan_response(
                 not report.article.text.strip() for report in run.reports
             ),
             "reports_with_fatality_evidence": sum(
-                bool(report.fatality_evidence) for report in run.reports
+                report.has_fatality_evidence for report in run.reports
             ),
             "associated_events": identities["associated"],
             "event_candidates": identities["candidate"],

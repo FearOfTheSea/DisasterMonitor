@@ -288,6 +288,7 @@ async def test_multitopic_report_only_projects_hazard_linked_impact_sentences(tm
         result = (await client.get(f"/api/v1/discovery-scans/{identifier}")).json()
     report = result["snapshot"]["incidents"][0]["discovery_reports"][0]
     assert report["fatality_evidence"] == []
+    assert result["assessment_counts"]["reports_with_fatality_evidence"] == 0
     assert [(claim["category"], claim["value"]) for claim in report["claims"]] == [
         ("displacement", "200")
     ]

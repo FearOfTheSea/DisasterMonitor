@@ -6,7 +6,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from disaster_monitor.domain.disaster_types import Disaster
-from disaster_monitor.domain.discovery_claim_scope import scoped_disaster_text
+from disaster_monitor.domain.discovery_claim_scope import (
+    has_competing_cause,
+    scoped_disaster_text,
+)
 from disaster_monitor.domain.event_identifiers import (
     EventIdentifierRole,
     event_identifier_role,
@@ -17,6 +20,7 @@ from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.hazards.news_classification import classify_disaster_text
 from disaster_monitor.domain.mention_occurrence import occurrence_role
 from disaster_monitor.domain.news import NewsFeedItem
+from disaster_monitor.domain.regional_accounts import regional_fatality_account
 from disaster_monitor.domain.reported_impacts import (
     fatality_analysis_text,
     nonhuman_fatality_sentences,
@@ -185,6 +189,22 @@ class AssessedReport:
     # Physical occurrence mentions in the article, excluding response/forecast context.
     mention_count: int = 0
 
+    @property
+    def has_fatality_evidence(self) -> bool:
+        # Older scans can contain obsolete excerpts or only a scoped regional
+        # claim. Inspect the retained evidence without parsing whole articles.
+        return any(
+            not has_competing_cause(line) and _affirmative_fatality(line)
+            for line in self.fatality_evidence
+        ) or any(
+            claim.fact.category == "fatalities"
+            and _positive_count(claim.fact.value)
+            and not has_competing_cause(claim.excerpt)
+            for mention in self.mentions
+            if mention.role in ("reported", "ongoing")
+            for claim in mention.claims
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class DiscoveryEvent:
@@ -338,6 +358,25 @@ def assess_article(
     )
 
 
+def _positive_count(value: str) -> bool:
+    return value.isdecimal() and bool(value.strip("0"))
+
+
+def _affirmative_fatality(
+    sentence: str, nonhuman_sentences: frozenset[str] = frozenset()
+) -> bool:
+    text = fatality_analysis_text(sentence, nonhuman_sentences=nonhuman_sentences)
+    if not _FATALITY.search(text) or _NEGATED.search(sentence):
+        account = regional_fatality_account(text)
+        if not account or not _positive_count(account.value):
+            return False
+    return (
+        sentence.strip() not in nonhuman_sentences
+        and not only_nonhuman_deaths(sentence)
+        and occurrence_role(sentence) != "forecast"
+    )
+
+
 def fatality_accounts(
     article: DiscoveryArticle, disaster: Disaster | None
 ) -> tuple[str, ...]:
@@ -349,13 +388,7 @@ def fatality_accounts(
             r"(?<=[.!?])\s+",
             scoped_disaster_text(article.text, article.source.title, disaster),
         )
-        if _FATALITY.search(
-            fatality_analysis_text(sentence, nonhuman_sentences=nonhuman_sentences)
-        )
-        and not _NEGATED.search(sentence)
-        and not only_nonhuman_deaths(sentence)
-        and sentence.strip() not in nonhuman_sentences
-        and occurrence_role(sentence) != "forecast"
+        if _affirmative_fatality(sentence, nonhuman_sentences)
     )[:10]
 
 
