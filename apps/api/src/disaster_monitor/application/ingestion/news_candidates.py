@@ -16,9 +16,14 @@ from disaster_monitor.application.ports.news import (
     NewsCandidateStore,
 )
 from disaster_monitor.domain.disaster import Disaster, SourceAuthority, SourceReference
+from disaster_monitor.domain.discovery_claim_scope import (
+    has_competing_cause,
+    scoped_disaster_text,
+)
 from disaster_monitor.domain.hazards.news_classification import (
+    HEADLINE_HAZARD,
     classify_major_disaster_headline,
-    regional_headline_impact,
+    reported_headline_impact,
 )
 from disaster_monitor.domain.mention_occurrence import occurrence_role
 from disaster_monitor.domain.news import (
@@ -36,24 +41,20 @@ class NewsIngestionResult:
     candidates_inserted: int
 
 
-_HAZARD = (
-    r"(?:floods?|flooding|wildfires?|forest fires?|earthquakes?|quakes?|"
-    r"landslides?|mudslides?|hurricanes?|typhoons?|cyclones?|tropical storms?|"
-    r"eruptions?|droughts?)"
-)
 _CAUTION = re.compile(
     r"\b(?:warnings?|alerts?|watches|watch|advisories|advisory|risks?|threats?|"
-    r"forecasts?|drills?|exercises?|possible|potential|may(?!\s+\d)|might|would|will|"
-    r"anniversary|years? ago|"
-    rf"{_HAZARD} (?:(?:is|are) )?(?:expected|feared|anticipated)|"
+    r"forecasts?|drills?|exercises?|possible|potential|may(?!\s+\d)|might|would|could|will|"
+    r"anniversary|years? ago|scenarios?|simulations?|models? (?:shows?|predicts?)|"
+    r"before (?:it|they) (?:strikes?|hits?)|"
+    rf"{HEADLINE_HAZARD} (?:(?:is|are) )?(?:expected|feared|anticipated)|"
     rf"(?:expected|feared|anticipated|if|what to do when) (?:an? )?"
-    rf"(?:major |powerful |severe )?{_HAZARD}|"
+    rf"(?:major |powerful |severe )?(?:flash )?{HEADLINE_HAZARD}|"
     r"(?:did not|didn’t|didn't) (?:occur|happen|strike|hit))\b",
     re.I,
 )
 _INDEX_IMPACT = re.compile(
     r"\b(?:kills?|dead|deaths?|evacuated|displaced|missing|"
-    rf"{_HAZARD} (?:burns|destroys|damages) (?:homes|houses|buildings)|"
+    rf"{HEADLINE_HAZARD} (?:burns|destroys|damages) (?:homes|houses|buildings)|"
     r"(?:forces?|forced|prompts?|prompted|triggers?|triggered) "
     r"(?:mass )?evacuations?)\b",
     re.I,
@@ -72,7 +73,7 @@ def _candidate_clock(item: NewsFeedItem, title: str) -> datetime | None:
     if (
         role in ("reported", "ongoing")
         or _INDEX_IMPACT.search(title)
-        or regional_headline_impact(title)
+        or reported_headline_impact(title)
     ):
         return item.indexed_at
     return None
@@ -145,6 +146,11 @@ class NewsCandidateIngestion:
             disaster = classify_major_disaster_headline(title)
             if disaster is None:
                 continue
+            if has_competing_cause(title):
+                # An unrelated toll cannot supply the headline's major impact.
+                title = scoped_disaster_text(title, title, disaster)
+                if classify_major_disaster_headline(title) != disaster:
+                    continue
             # A repeat index sighting must not move the original detection day.
             clock = _candidate_clock(observation.item, title)
             if clock is not None and clock <= observation.observed_at:

@@ -68,6 +68,11 @@ _HAZARD_PATTERNS = (
         ),
     ),
 )
+HEADLINE_HAZARD = (
+    r"(?:floods?|flooding|wildfires?|forest fires?|earthquakes?|quakes?|"
+    r"landslides?|mudslides?|hurricanes?|typhoons?|cyclones?|tropical storms?|"
+    r"eruptions?|droughts?)"
+)
 _MAJOR_IMPACT = re.compile(
     r"\b(?:major|catastrophic|deadly|powerful|widespread|emergency|"
     r"evacuat(?:e|es|ed|ion|ions)|kill(?:s|ed)?|dead|deaths?|missing|"
@@ -76,19 +81,26 @@ _MAJOR_IMPACT = re.compile(
 )
 
 
-# Require a positive human count and reported outcome. An evacuation is
+# Require an explicit outcome for these additional signals. An evacuation is
 # evidence for a provisional lead, not a physical onset or a fatality count.
-_REGIONAL_IMPACT = re.compile(
-    r"\b(?:[1-9]\d* người (?:mất tích|được sơ tán)|"
-    r"oblig(?:an?|aron|ó) a evacuar a [1-9]\d* personas|"
-    r"[1-9]\d* personnes (?:ont été )?évacuées|"
-    r"[1-9]\d* (?:warga|orang) (?:telah )?dievakuasi)\b",
+_COUNT = r"[1-9]\d*(?:,\d{3})*"
+_REPORTED_IMPACT = re.compile(
+    rf"\b(?:{HEADLINE_HAZARD} (?:"
+    r"(?:burns?|destroys?|damages?|destroyed|damaged|burned) "
+    rf"{_COUNT} (?:homes|houses|buildings)|"
+    rf"(?:displaces?|displaced) {_COUNT} (?:people|families|residents)|"
+    rf"(?:leaves?|left) {_COUNT} (?:people )?(?:homeless|injured|displaced))|"
+    rf"(?:thousands|hundreds) flee (?:a |the )?{HEADLINE_HAZARD}|"
+    rf"{_COUNT} người (?:mất tích|được sơ tán)|"
+    rf"oblig(?:an?|aron|ó) a evacuar a {_COUNT} personas|"
+    rf"{_COUNT} personnes (?:ont été )?évacuées|"
+    rf"{_COUNT} (?:warga|orang) (?:telah )?dievakuasi)\b",
     re.I,
 )
 
 
-def regional_headline_impact(title: str) -> bool:
-    return _REGIONAL_IMPACT.search(title) is not None
+def reported_headline_impact(title: str) -> bool:
+    return _REPORTED_IMPACT.search(title) is not None
 
 
 def classify_major_disaster_headline(title: str) -> Disaster | None:
@@ -96,7 +108,7 @@ def classify_major_disaster_headline(title: str) -> Disaster | None:
     regional = regional_fatality_account(title)
     if (
         not _MAJOR_IMPACT.search(title)
-        and not regional_headline_impact(title)
+        and not reported_headline_impact(title)
         and (regional is None or regional.value in ("0", "Unknown"))
     ):
         return None
