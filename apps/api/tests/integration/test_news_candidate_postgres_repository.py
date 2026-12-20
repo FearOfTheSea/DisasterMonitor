@@ -71,12 +71,8 @@ async def test_postgres_news_candidate_survives_repository_recreation(
     )
 
 
-@pytest.mark.postgres
-async def test_postgres_persists_unknown_publication_and_distinct_indexing(
-    postgres_dsn,
-):
-    repository = PostgresOperationalRepository(postgres_dsn)
-    await repository.migrate()
+async def test_unknown_publication_and_distinct_indexing(store):
+    repository = store
     now = datetime.now(UTC)
     identity = uuid4().hex
     observation = NewsObservation(
@@ -93,7 +89,16 @@ async def test_postgres_persists_unknown_publication_and_distinct_indexing(
         ),
         now,
     )
+    for suffix, item in (
+        ("future", replace(observation.item, indexed_at=now + timedelta(minutes=1))),
+        ("other", replace(observation.item, external_id="other")),
+    ):
+        assert await repository.append_news_observation(
+            replace(observation, observation_id=identity + suffix, item=item)
+        )
+    assert await repository.first_timed_news_observation(observation) is None
     assert await repository.append_news_observation(observation)
+    assert await repository.first_timed_news_observation(observation) == observation
     assert await repository.read_news_observation(identity) == observation
 
 

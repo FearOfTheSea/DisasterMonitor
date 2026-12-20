@@ -59,13 +59,6 @@ _INDEX_IMPACT = re.compile(
 )
 
 
-def _index_time(observation: NewsObservation) -> datetime | None:
-    item = observation.item
-    if item.published_at is not None or item.indexed_at is None:
-        return None
-    return item.indexed_at if item.indexed_at <= observation.observed_at else None
-
-
 def _candidate_clock(item: NewsFeedItem) -> datetime | None:
     if _CAUTION.search(item.title):
         return None
@@ -173,17 +166,6 @@ class NewsCandidateIngestion:
         saved, inserted = await self._append_or_read(observation)
         origin = saved
         if not inserted and _edition(saved.item) != _edition(item):
-            if (
-                item.published_at is not None
-                and origin.item.published_at is None
-                and _index_time(origin) is None
-            ):
-                try:
-                    origin = await self._store.read_news_observation(
-                        f"{origin.observation_id}:indexed"
-                    )
-                except KeyError:
-                    pass
             revision = hashlib.sha256(_edition(item).encode()).hexdigest()[:16]
             observation = replace(
                 observation, observation_id=f"{observation.observation_id}:{revision}"
@@ -191,17 +173,20 @@ class NewsCandidateIngestion:
             saved, inserted = await self._append_or_read(observation)
         # A missing or future index clock cannot anchor a detection. Retain
         # the first usable correction once, ignoring subsequent index churn.
-        if (
-            item.published_at is None
-            and item.indexed_at is not None
-            and item.indexed_at <= now
-            and _index_time(saved) is None
-        ):
+        if observation.evidence_time is not None and saved.evidence_time is None:
             saved, inserted = await self._append_or_read(
                 replace(
                     observation, observation_id=f"{observation.observation_id}:indexed"
                 )
             )
+        # A corrected headline may have its own edition ID. Anchor subsequent
+        # edits to the first usable timestamp, regardless of which edition had it.
+        if (
+            saved != origin
+            and origin.evidence_time is None
+            and saved.evidence_time is not None
+        ):
+            origin = await self._store.first_timed_news_observation(origin) or saved
         return saved, inserted, origin
 
     async def _append_or_read(
@@ -228,7 +213,7 @@ def _candidate(
     candidate_id = _candidate_id(disaster, location, clock)
     # The original observation is keyed by source, external ID and URL.
     # Only carry its identity across days if that story was actually promoted.
-    anchor = origin.item.published_at or _index_time(origin)
+    anchor = origin.evidence_time
     if observation != origin and anchor is not None:
         prior_id = _candidate_id(disaster, _location(origin.item.title), anchor)
         prior = latest.get(prior_id)

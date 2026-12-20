@@ -39,6 +39,10 @@ class NewsCandidateStore(Protocol):
 
     async def read_news_observation(self, observation_id: str) -> NewsObservation: ...
 
+    async def first_timed_news_observation(
+        self, origin: NewsObservation
+    ) -> NewsObservation | None: ...
+
     async def append_incident_candidate(self, candidate: IncidentCandidate) -> bool: ...
 
     async def latest_incident_candidates(

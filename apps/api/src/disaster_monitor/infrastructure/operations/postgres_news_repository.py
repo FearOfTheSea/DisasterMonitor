@@ -61,6 +61,20 @@ class PostgresNewsRepository(PostgresRepositoryBase):
             observation_id, source_id, NewsFeedItem(**row), observed_at
         )
 
+    async def first_timed_news_observation(
+        self, origin: NewsObservation
+    ) -> NewsObservation | None:
+        row = await self._fetchone(
+            """
+            SELECT observation_id FROM news_observation
+            WHERE source_id=%s AND external_id=%s AND canonical_url=%s
+              AND (published_at IS NOT NULL OR indexed_at <= observed_at)
+            ORDER BY observed_at, observation_id LIMIT 1
+            """,
+            (origin.source_id, origin.item.external_id, origin.item.canonical_url),
+        )
+        return await self.read_news_observation(row["observation_id"]) if row else None
+
     async def append_incident_candidate(self, candidate: IncidentCandidate) -> bool:
         return await self._insert(
             """

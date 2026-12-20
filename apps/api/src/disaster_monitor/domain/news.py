@@ -83,6 +83,14 @@ class NewsObservation:
         ):
             raise ValueError("A news observation cannot precede publication.")
 
+    @property
+    def evidence_time(self) -> datetime | None:
+        """Prefer publication, falling back to an index sighting already observed."""
+        if self.item.published_at is not None:
+            return self.item.published_at
+        indexed = self.item.indexed_at
+        return indexed if indexed is not None and indexed <= self.observed_at else None
+
 
 @dataclass(frozen=True, slots=True)
 class IncidentCandidate:

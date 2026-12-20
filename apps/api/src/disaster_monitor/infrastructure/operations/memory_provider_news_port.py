@@ -68,6 +68,22 @@ class ProviderNewsMemoryPort(MemoryState):
     async def read_news_observation(self, observation_id: str) -> NewsObservation:
         return self.news_observations[observation_id]
 
+    async def first_timed_news_observation(
+        self, origin: NewsObservation
+    ) -> NewsObservation | None:
+        return min(
+            (
+                obs
+                for obs in self.news_observations.values()
+                if obs.source_id == origin.source_id
+                and obs.item.external_id == origin.item.external_id
+                and obs.item.canonical_url == origin.item.canonical_url
+                and obs.evidence_time is not None
+            ),
+            key=lambda obs: (obs.observed_at, obs.observation_id),
+            default=None,
+        )
+
     async def append_incident_candidate(self, candidate: IncidentCandidate) -> bool:
         existing = self.incident_candidate_revisions.get(candidate.revision_id)
         if existing is not None:

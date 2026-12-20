@@ -304,7 +304,9 @@ async def test_first_usable_index_time_can_repair_an_undated_observation(
     assert candidate.sources[0].published_at is None
 
 
-@pytest.mark.parametrize("minute, repaired", [(-2, False), (1, False), (-2, True)])
+@pytest.mark.parametrize(
+    "minute, repaired", [(-2, None), (1, None), (-2, "clock"), (-2, "headline")]
+)
 async def test_publisher_enrichment_keeps_indexed_identity_across_midnight(
     story, minute, repaired
 ):
@@ -315,7 +317,10 @@ async def test_publisher_enrichment_keeps_indexed_identity_across_midnight(
     feed = BatchFeed(lead)
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
     if repaired:
-        feed.items = (replace(lead, indexed_at=None),)
+        original = replace(lead, indexed_at=None)
+        if repaired == "headline":
+            original = replace(original, title="Wildfire near Antalya")
+        feed.items = (original,)
         assert (await service.refresh()).candidates_inserted == 0
         feed.items = (lead,)
     await service.refresh()
@@ -357,14 +362,18 @@ async def test_independent_stories_do_not_bridge_evidence_days(story, different)
     assert len(candidates) == 2
 
 
-@pytest.mark.parametrize("minute", [-2, 1])
-async def test_index_refresh_cannot_erase_a_known_publication(story, minute):
+@pytest.mark.parametrize("minute, undated", [(-2, False), (1, False), (-2, True)])
+async def test_index_refresh_cannot_erase_a_known_publication(story, minute, undated):
     midnight = NOW.replace(hour=0)
     now = midnight + timedelta(minutes=5)
     story = replace(story, published_at=midnight + timedelta(minutes=minute))
     repo = InMemoryOperationalRepository()
     feed = BatchFeed(story)
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    if undated:
+        feed.items = (replace(story, published_at=None),)
+        assert (await service.refresh()).candidates_inserted == 0
+        feed.items = (story,)
     await service.refresh()
     now += timedelta(minutes=5)
     feed.items = (replace(story, published_at=None, indexed_at=now),)
