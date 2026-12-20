@@ -93,6 +93,8 @@ def test_fatality_accounts_keep_the_original_sentence_and_publisher(sentence, ex
         "Diễn tập động đất với kịch bản 2 người tử vong.",
         "Se prevén inundaciones que podrían causar cuatro muertes.",
         "Une simulation de séisme pourrait faire quatre morts.",
+        "Simulació de carreteres inundades i dos morts a Alzira.",
+        "Preveuen carreteres inundades a València.",
     ],
 )
 def test_forecasts_and_simulations_do_not_acquire_fatality_claims(text):

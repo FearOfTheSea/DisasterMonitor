@@ -27,6 +27,8 @@ _NON_FATAL_NAMES = re.compile(
 )
 _FORECAST = re.compile(
     r"\b(?:se prev[eé]n?|podr[ií]an?|se esperan?|simulacros?|riesgo de|"
+    r"avís|avisos|risc de|previsi[oó]|preveu(?:en)?|podrien|simulacre|simulació|"
+    r"có khả năng|đề phòng|cảnh giác|"
     r"dự báo|cảnh báo|nguy cơ|có thể|diễn tập|giả định|kịch bản|dự kiến|"
     r"alertas?|alertes?|risque de|peringatan|sẽ|nếu|giả sử|"
     r"diperkirakan (?:akan|meluas|terjadi|melanda|menyebabkan|menewaskan)|"

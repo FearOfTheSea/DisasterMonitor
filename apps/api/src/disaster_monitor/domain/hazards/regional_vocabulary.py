@@ -54,6 +54,18 @@ SPANISH_RIVER_RISE = (
     r"creciente(?=[ \t]*(?:\.(?!\.)|[!?;]|$)))"
 )
 
+# Keep a watercourse or road next to the reported effect. An overflowing
+# venue or a generic instruction to stay indoors is not flood evidence.
+REGIONAL_FLOOD_IMPACT = (
+    r"(?:riu|barranc|rambla)(?:\s+[\w’'-]+){0,5}\s+"
+    r"(?:es desborda|s['’]ha desbordat)|"
+    r"(?:carreteres|vies) inundades|carrers inundats|"
+    r"inund(?:a|en|at) (?:les |diverses )?(?:carreteres|vies|carrers)|"
+    r"sông(?:\s+[\w'-]+){0,4}\s+(?:đã )?tràn bờ|"
+    r"gây ngập (?:nhiều |các )?tuyến đường|"
+    r"đường(?:\s+[\w'-]+){0,5}\s+(?:ngập sâu|bị ngập)"
+)
+
 REGIONAL_HAZARDS = {
     Disaster.EARTHQUAKE: re.compile(
         r"\b(?:terremotos?|sismos?|s[eé]ismes?|động đất|gempa(?: bumi)?|"
@@ -63,7 +75,7 @@ REGIONAL_HAZARDS = {
     Disaster.FLOOD: re.compile(
         r"\b(?:inundaci[oó]n(?:es)?|riadas?|inondations?|banjir|"
         r"lũ quét|lũ lụt|ngập lụt|mưa lũ|"
-        rf"{SPANISH_RIVER_RISE}|{GERMAN_FLOOD}|"
+        rf"{REGIONAL_FLOOD_IMPACT}|{SPANISH_RIVER_RISE}|{GERMAN_FLOOD}|"
         r"enchentes?|enxurradas?|inundaç(?:ão|ões)|alagamentos?|"
         r"transbordamento\s+(?:de|do|da)\s+(?:(?:um|uma)\s+)?"
         r"(?:c[oó]rrego|rio|ribeir[aã]o)|"

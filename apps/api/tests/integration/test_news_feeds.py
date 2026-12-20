@@ -10,6 +10,8 @@ from disaster_monitor.application.ingestion.news_candidates import (
 from disaster_monitor.application.ingestion.news_jobs import NewsFeedScheduler
 from disaster_monitor.application.ingestion.watch_jobs import IncidentWatchWorker
 from disaster_monitor.application.ports.news import NewsFeedDeferred
+from disaster_monitor.domain.disaster_types import Disaster
+from disaster_monitor.domain.news import IncidentCandidateStatus
 from disaster_monitor.infrastructure.news.feeds import (
     GdeltDocNewsFeed,
 )
@@ -169,3 +171,73 @@ async def test_gdelt_worker_does_not_spend_attempts_during_backoff(
         assert await worker.run_once("news")
         assert queue.jobs[job.job_id].status.value == "succeeded"
         assert len(calls) == 2
+
+
+async def test_scheduled_flood_headlines_require_observed_impact():
+    observed = (
+        "El barranc del Poio es desborda i inunda carreteres a Paiporta",
+        "El riu Magre s’ha desbordat a Algemesí",
+        "Carreteres inundades a l’Horta Sud després de les pluges",
+        "Nước sông Hồng tràn bờ, nhiều tuyến đường ở Hà Nội ngập sâu",
+        "Nhiều tuyến đường ở Huế bị ngập sâu sau mưa lớn",
+        "Nhiều tuyến đường bị ngập ở Đà Nẵng",
+        "El desbordament del riu Xúquer deixa diverses carreteres inundades",
+        "Sông Bồ tràn bờ ở Huế",
+        "Nước sông dâng cao gây ngập nhiều tuyến đường ở Quảng Trị",
+        "Sông Cầu tràn bờ, không có thiệt hại về người",
+        "Carreteres inundades a Gandia sense víctimes",
+        "Major flood destroys homes in Riverton",
+    )
+    controls = (
+        "Avís per risc de desbordament del barranc del Poio",
+        "Previsió de carreteres inundades a l’Horta Sud",
+        "Alerta: el riu Magre es pot desbordar",
+        "Cảnh báo nước sông Hồng tràn bờ, nhiều tuyến đường ngập sâu",
+        "Dự báo nhiều tuyến đường ở Huế có thể bị ngập sâu",
+        "Major flood warning in Riverton",
+        "La Generalitat demana a la població que es quede a casa",
+        "Không có tuyến đường nào bị ngập sâu ở Huế",
+        "No hi ha carreteres inundades a València",
+        "El riu Magre no s’ha desbordat",
+        "Preveuen carreteres inundades si continua plovent",
+        "Simulació de carreteres inundades a Alzira",
+        "Simulació de carreteres inundades i dos morts a Alzira",
+        "Avís per risc de carreteres inundades i dos morts",
+        "El riu Magre no s’ha desbordat ni ha causat morts",
+        "Nguy cơ nhiều tuyến đường bị ngập ở Đà Nẵng",
+        "Nhiều tuyến đường hết ngập sâu sau mưa",
+        "Nước sông Hồng chưa tràn bờ",
+        "Người dân được khuyến cáo ở nhà",
+    )
+    rows = [
+        {
+            "title": title,
+            "url": f"https://daily.example/{i}",
+            "seendate": "20260909T114500Z",
+        }
+        for i, title in enumerate(observed + controls)
+    ]
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"articles": rows})
+    )
+    queue = InMemoryOperationalRepository()
+    async with httpx.AsyncClient(transport=transport) as client:
+        feed = GdeltDocNewsFeed(client=client)
+        service = NewsCandidateIngestion(feed, queue, clock=lambda: NOW)
+        worker = IncidentWatchWorker(
+            queue, None, news_refreshers={feed.source_id: service}, clock=lambda: NOW
+        )
+        await NewsFeedScheduler(queue, (feed.source_id,)).enqueue_due(now=NOW)
+        job = await worker.run_once("news")
+        assert queue.jobs[job.job_id].status.value == "succeeded"
+    assert len(queue.news_observations) == len(rows)
+    indexed = NOW - timedelta(minutes=15)
+    candidates = await queue.latest_incident_candidates(since=indexed)
+    assert {c.sources[0].title for c in candidates} == set(observed)
+    for candidate in candidates:
+        assert candidate.disaster is Disaster.FLOOD
+        assert candidate.status is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
+        assert candidate.news_break_at == indexed
+        assert candidate.first_observed_at == NOW
+        (source,) = candidate.sources
+        assert source.published_at is None and source.publication_precision == "unknown"

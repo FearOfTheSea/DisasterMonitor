@@ -7,6 +7,7 @@ from disaster_monitor.domain.hazards.nonliteral_hazards import (
     mask_nonliteral_hazard_context,
 )
 from disaster_monitor.domain.hazards.regional_vocabulary import (
+    REGIONAL_FLOOD_IMPACT,
     REGIONAL_HAZARDS,
     TURKISH_LANDSLIDE_ENDING,
     UNSEGMENTED_HAZARDS,
@@ -99,12 +100,23 @@ _REPORTED_IMPACT = re.compile(
 )
 
 
+_FLOOD_EFFECT = re.compile(rf"\b(?:{REGIONAL_FLOOD_IMPACT})\b", re.I)
+_DENIED_FLOOD = re.compile(
+    r"\b(?:no (?:hi ha|s['’]ha|es|inunda)|sense (?:carreteres|vies|carrers)|"
+    r"cap carretera|(?:không|chưa) (?:có (?:tuyến )?đường|(?:bị )?ngập|tràn)|"
+    r"hết ngập)\b",
+    re.I,
+)
+
+
 def reported_headline_impact(title: str) -> bool:
-    return _REPORTED_IMPACT.search(title) is not None
+    return bool(_REPORTED_IMPACT.search(title) or _FLOOD_EFFECT.search(title))
 
 
 def classify_major_disaster_headline(title: str) -> Disaster | None:
     """Return one unambiguous supported hazard with major-impact language."""
+    if _DENIED_FLOOD.search(title) and _FLOOD_EFFECT.search(title):
+        return None
     regional = regional_fatality_account(title)
     if (
         not _MAJOR_IMPACT.search(title)
