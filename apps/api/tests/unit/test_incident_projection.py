@@ -188,6 +188,17 @@ async def test_projection_publishes_news_candidate_with_complete_detection_clock
     assert restored.incidents[0].detection == incident.detection
     assert coverage in restored.coverage
 
+    revised = NOW + timedelta(minutes=2)
+    await repository.append_incident_candidate(
+        replace(
+            candidate,
+            revision_id="revised",
+            candidate_created_at=revised,
+            sources=(
+                replace(candidate.sources[0], updated_at=revised, retrieved_at=revised),
+            ),
+        )
+    )
     later_writer = ActiveIncidentsService(
         ProviderRegistry(()),
         country_catalog=StaticCountryCatalog(),
@@ -196,8 +207,8 @@ async def test_projection_publishes_news_candidate_with_complete_detection_clock
         candidate_store=repository,
     )
     refreshed = await later_writer.refresh()
-    assert refreshed.incidents[0].detection.monitor_visible_at == NOW
-    assert refreshed.incidents[0].detection.assistant_ready_at == NOW
+    assert refreshed.incidents[0].source.updated_at == revised
+    assert refreshed.incidents[0].detection == incident.detection
 
 
 @pytest.mark.asyncio

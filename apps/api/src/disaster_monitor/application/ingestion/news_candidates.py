@@ -352,8 +352,11 @@ def _candidate(
     ):
         news_break_at = min(news_break_at, existing.news_break_at)
     first_observed_at = min(source_item.retrieved_at for source_item in sources)
-    if existing and existing.first_observed_at >= news_break_at:
+    if existing:
+        # A publisher can correct a timestamp past our original observation.
+        # Keep that sighting as the latest possible break, never as publication.
         first_observed_at = min(first_observed_at, existing.first_observed_at)
+        news_break_at = min(news_break_at, first_observed_at)
     revision_material = json.dumps(
         [(s.source_id, s.canonical_url, _edition(s)) for s in sources]
     )

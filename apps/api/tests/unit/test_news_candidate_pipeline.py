@@ -605,3 +605,20 @@ async def test_older_undated_edit_cannot_replace_an_explicit_update(story):
         ),
     )
     assert (await service.refresh()).candidates_inserted == 0
+
+
+async def test_corrected_publication_after_detection_keeps_first_observation(story):
+    repo = InMemoryOperationalRepository()
+    now = NOW
+    feed = BatchFeed(story)
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    await service.refresh()
+    now += timedelta(minutes=15)
+    published = NOW + timedelta(minutes=10)
+    feed.items = (replace(story, published_at=published, updated_at=now),)
+    assert (await service.refresh()).candidates_inserted == 1
+    (latest,) = await repo.latest_incident_candidates(since=story.published_at)
+    assert latest.first_observed_at == NOW
+    assert latest.news_break_at == NOW
+    assert latest.event_time == latest.sources[0].published_at == published
+    assert (await service.refresh()).candidates_inserted == 0

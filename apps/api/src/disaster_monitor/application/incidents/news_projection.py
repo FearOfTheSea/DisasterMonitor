@@ -92,7 +92,10 @@ def merge_news_candidates(
         timeline = IncidentDetectionTimeline(
             news_break_at=published if published == candidate.news_break_at else None,
             first_observed_at=candidate.first_observed_at,
-            candidate_created_at=candidate.candidate_created_at,
+            # Revision creation orders the ledger. The timeline records when
+            # this candidate first existed, even after new publisher edits.
+            candidate_created_at=previous.candidate_created_at
+            or candidate.candidate_created_at,
             verified_at=(
                 previous.verified_at or candidate.verified_at or visible_at
                 if match_index is not None
