@@ -131,3 +131,21 @@ def test_document_search_accepts_a_specific_unsegmented_headline():
     )
     assert part.query == lead.search_title
     assert part.publisher_document_alternate
+
+
+def test_verbose_publisher_hints_fit_the_alternate_provider_request():
+    title = "Flooding " + "neighbourhoods " * 35
+    task = work(title, "道路が洪水で通行止め" * 40)
+    routes = plan_alternate_reports(task, (SearchProvider(),), observed_at=NOW)
+    assert len(routes) == 2
+    assert all(0 < len(route.query) <= 300 for route in routes)
+    assert routes[0].query.endswith("neighbourhoods")
+    assert routes[1].query.startswith("道路が洪水")
+
+
+def test_query_limit_deduplicates_equivalent_unsegmented_routes():
+    title = "洪水で通行止め" * 50
+    routes = plan_alternate_reports(
+        work(title + "速報", title + "続報"), (SearchProvider(),), observed_at=NOW
+    )
+    assert [p.query for p in routes] == [title[:300]]

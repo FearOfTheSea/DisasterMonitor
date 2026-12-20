@@ -22,6 +22,11 @@ from disaster_monitor.domain.collection_retrieval_priority import (
 )
 from disaster_monitor.domain.disaster_types import Country
 from disaster_monitor.domain.news import NewsFeedItem
+from disaster_monitor.domain.news_search import (
+    MAX_QUERY_CHARS,
+    MAX_QUERY_WORDS,
+    search_character,
+)
 from disaster_monitor.infrastructure.news.collection_http import CollectionHttp
 from disaster_monitor.infrastructure.news.google_news_metadata import (
     ARTICLE_PREFIX,
@@ -198,8 +203,9 @@ class GoogleNewsCollectionProvider:
             query = partition.query
             if (
                 not public_document_host(partition.alternate_for)
-                or not re.fullmatch(r"[\w’'\" -]{1,300}", query)
-                or len(query.split()) > 32
+                or len(query) > MAX_QUERY_CHARS
+                or len(query.split()) > MAX_QUERY_WORDS
+                or not all(c in ' ’"' or search_character(c) for c in query)
                 or not any(char.isalnum() for char in query)
             ):
                 raise CollectionProviderError(

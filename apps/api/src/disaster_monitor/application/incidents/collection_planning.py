@@ -23,7 +23,11 @@ from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.hazards.news_classification import disasters_in_text
 from disaster_monitor.domain.mention_extraction import extract_mentions
 from disaster_monitor.domain.news import NewsFeedItem
-from disaster_monitor.domain.news_search import search_words, specific_caption
+from disaster_monitor.domain.news_search import (
+    bounded_query,
+    search_words,
+    specific_caption,
+)
 
 PLAN_VERSION = "collection-v125"
 # A 30-day scan can include five earlier aligned weeks. Give them each one
@@ -201,13 +205,14 @@ def plan_alternate_reports(
         if subject and len(hazards) == 1:
             # The grammatical subject is a raw search hint, not event geography.
             context = hazards[0].value.replace("_", " ") + ' "' + subject[1] + '"'
-            queries = tuple(dict.fromkeys((*queries, context)))
+            queries = (*queries, context)
     else:
         # A generic dateline can obscure the headline, and the headline
         # can omit the place. Retain both distinct search routes.
-        headline = " ".join(search_words(lead.title)[:32])
+        headline = " ".join(search_words(lead.title))
         context = _context_query(lead, observed_at)
-        queries = tuple(dict.fromkeys(q for q in (headline, context) if q))
+        queries = (headline, context)
+    queries = tuple(dict.fromkeys(bounded_query(q) for q in queries if q))
     if not queries:
         return ()
     alternatives = tuple(p for p in providers if p.supports_alternates)

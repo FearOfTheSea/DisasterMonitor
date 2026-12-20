@@ -285,8 +285,12 @@ async def test_missing_conflicting_or_unbounded_public_metadata_fails_closed(mar
     assert len(replies.calls) == 2
 
 
+@pytest.mark.parametrize(
+    "query", ['earthquake "Lakeview"', "ดินถล่มในภาคเหนือทำให้มีผู้เสียชีวิต", "बाढ़ से सड़कें बंद"]
+)
 async def test_dated_alternative_keeps_lineage_and_meters_each_resolution_step(
     tmp_path,
+    query,
 ):
     replies = GoogleReplies()
     async with httpx.AsyncClient(
@@ -298,7 +302,7 @@ async def test_dated_alternative_keeps_lineage_and_meters_each_resolution_step(
         assert provider.supports_alternates
         root = replace(
             partition(provider),
-            query='earthquake "Lakeview"',
+            query=query,
             alternate_for="https://daily.example/inaccessible",
             priority=0,
         )
@@ -312,7 +316,7 @@ async def test_dated_alternative_keeps_lineage_and_meters_each_resolution_step(
         assert len(replies.calls) == 1
         assert (
             replies.calls[0].url.params["q"]
-            == 'earthquake "Lakeview" after:2026-09-07 before:2026-09-16'
+            == f"{query} after:2026-09-07 before:2026-09-16"
         )
         assert all(
             c.alternate_for == root.alternate_for and not c.shared_resource
