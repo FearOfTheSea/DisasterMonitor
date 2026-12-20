@@ -506,10 +506,8 @@ async def test_precautionary_evacuations_and_denials_remain_observations(
         "Flash floods displace 200 families",
         "Flood leaves 200 homeless",
         "Quake leaves 7 injured",
-        "Four people died in flash floods near Riverton",
         "Four die in floods as officials investigate if a dam failed",
         "5 die after earthquake strikes Riverton",
-        "Two children drown in floods in Riverton",
         "At least 12 people have died in the landslide",
         "Three firefighters die battling a wildfire",
         "One woman dies in earthquake in Riverton",
@@ -524,6 +522,36 @@ async def test_indexed_headline_reports_physical_impact(story, title):
     feed = BatchFeed(replace(story, title=title, published_at=None, indexed_at=NOW))
     result = await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
     assert result.candidates_inserted == 1
+
+
+async def test_counted_deaths_keep_places_distinct_from_the_cause(story):
+    titles = (
+        "Four people died in flash floods near Riverton",
+        "Two children drown in floods in Riverton",
+        "Five people died in floods",
+        "Six people died in floods",
+    )
+    repo = InMemoryOperationalRepository()
+    feed = BatchFeed(
+        *(
+            replace(
+                story,
+                title=title,
+                external_id=str(i),
+                published_at=None,
+                indexed_at=NOW,
+                canonical_url=f"https://daily.example/{i}",
+            )
+            for i, title in enumerate(titles)
+        )
+    )
+    await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
+    candidates = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
+    assert {c.location: len(c.sources) for c in candidates} == {
+        "Riverton": 2,
+        titles[2]: 1,
+        titles[3]: 1,
+    }
 
 
 @pytest.mark.parametrize("newest_first", [True, False])

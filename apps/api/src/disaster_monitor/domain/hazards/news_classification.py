@@ -90,16 +90,19 @@ _MAJOR_IMPACT = re.compile(
 # Require an explicit outcome for these additional signals. An evacuation is
 # evidence for a provisional lead, not a physical onset or a fatality count.
 _COUNT = r"[1-9]\d*(?:,\d{3})*"
+COUNTED_DEATHS = re.compile(
+    rf"\b(?!zero\b|0+\b){REPORTED_NUMBER} "
+    rf"(?:{HEADLINE_PEOPLE} )?(?:(?:have|has) )?"
+    r"(?:die[ds]?|drown(?:s|ed)?) (?:in|during|after|as|when|battling) "
+    rf"(?:(?:a|an|the) )?(?:flash )?{HEADLINE_HAZARD}\b",
+    re.I,
+)
 _REPORTED_IMPACT = re.compile(
     rf"\b(?:{HEADLINE_HAZARD} (?:"
     r"(?:burns?|destroys?|damages?|destroyed|damaged|burned) "
     rf"{_COUNT} (?:homes|houses|buildings)|"
     rf"(?:displaces?|displaced) {_COUNT} (?:people|families|residents)|"
     rf"(?:leaves?|left) {_COUNT} (?:people )?(?:homeless|injured|displaced))|"
-    rf"(?!zero\b|0+\b){REPORTED_NUMBER} "
-    rf"(?:{HEADLINE_PEOPLE} )?(?:(?:have|has) )?"
-    r"(?:die[ds]?|drown(?:s|ed)?) (?:in|during|after|as|when|battling) "
-    rf"(?:(?:a|an|the) )?(?:flash )?{HEADLINE_HAZARD}|"
     rf"(?:thousands|hundreds) flee (?:a |the )?{HEADLINE_HAZARD}|"
     rf"{_COUNT} người (?:mất tích|được sơ tán)|"
     rf"oblig(?:an?|aron|ó) a evacuar a {_COUNT} personas|"
@@ -121,7 +124,11 @@ _UNCONFIRMED_FLOOD = re.compile(
 
 
 def reported_headline_impact(title: str) -> bool:
-    return bool(_REPORTED_IMPACT.search(title) or _FLOOD_EFFECT.search(title))
+    return bool(
+        COUNTED_DEATHS.search(title)
+        or _REPORTED_IMPACT.search(title)
+        or _FLOOD_EFFECT.search(title)
+    )
 
 
 def classify_major_disaster_headline(title: str) -> Disaster | None:
