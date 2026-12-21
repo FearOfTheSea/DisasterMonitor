@@ -25,9 +25,17 @@ class BatchFeed:
         self.items = items
         self.requests = []
 
+    async def ingest_into(self, repo):
+        return await NewsCandidateIngestion(self, repo, clock=lambda: NOW).refresh()
+
     async def fetch_since(self, *, since, now):
         self.requests.append((since, now))
         return self.items
+
+
+@pytest.fixture
+def repo():
+    return InMemoryOperationalRepository()
 
 
 @pytest.fixture
@@ -43,11 +51,11 @@ def story():
 
 
 async def test_news_ingestion_persists_observation_and_publishable_candidate(
+    repo,
     story,
 ) -> None:
-    repository = InMemoryOperationalRepository()
     feed = BatchFeed(story)
-    service = NewsCandidateIngestion(feed, repository, clock=lambda: NOW)
+    service = NewsCandidateIngestion(feed, repo, clock=lambda: NOW)
 
     result = await service.refresh()
 
@@ -55,9 +63,7 @@ async def test_news_ingestion_persists_observation_and_publishable_candidate(
     assert result.observations_seen == 1
     assert result.observations_inserted == 1
     assert result.candidates_inserted == 1
-    (candidate,) = await repository.latest_incident_candidates(
-        since=NOW - timedelta(days=1)
-    )
+    (candidate,) = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
     assert candidate.disaster is Disaster.WILDFIRE
     assert candidate.status is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
     assert candidate.news_break_at == NOW - timedelta(hours=2)
@@ -77,7 +83,7 @@ async def test_news_ingestion_persists_observation_and_publishable_candidate(
     ],
 )
 async def test_discovery_from_unfamiliar_publishers_only_promotes_hazards(
-    story, title, promoted
+    repo, story, title, promoted
 ):
     item = replace(
         story,
@@ -85,25 +91,21 @@ async def test_discovery_from_unfamiliar_publishers_only_promotes_hazards(
         publisher="unknown-local.example",
         canonical_url="https://unknown-local.example/report",
     )
-    repository = InMemoryOperationalRepository()
-    result = await NewsCandidateIngestion(
-        BatchFeed(item, source_id="gdelt-news"), repository, clock=lambda: NOW
-    ).refresh()
+    result = await BatchFeed(item, source_id="gdelt-news").ingest_into(repo)
     assert result.observations_inserted == 1
     assert result.candidates_inserted == promoted
     assert (
-        len(await repository.latest_incident_candidates(since=NOW - timedelta(days=1)))
+        len(await repo.latest_incident_candidates(since=NOW - timedelta(days=1)))
         == promoted
     )
 
 
-async def test_news_scheduler_enqueues_each_feed_once_per_interval() -> None:
-    repository = InMemoryOperationalRepository()
-    scheduler = NewsFeedScheduler(repository, ("source-a", "gdelt-news"))
+async def test_news_scheduler_enqueues_each_feed_once_per_interval(repo) -> None:
+    scheduler = NewsFeedScheduler(repo, ("source-a", "gdelt-news"))
 
     assert await scheduler.enqueue_due(now=NOW) == 2
     assert await scheduler.enqueue_due(now=NOW) == 0
-    assert {job.source_id for job in repository.jobs.values()} == {
+    assert {job.source_id for job in repo.jobs.values()} == {
         "source-a",
         "gdelt-news",
     }
@@ -111,9 +113,8 @@ async def test_news_scheduler_enqueues_each_feed_once_per_interval() -> None:
 
 @pytest.mark.parametrize("same_feed", [True, False])
 async def test_reports_for_same_hazard_place_and_day_retain_both_sources(
-    story, same_feed
+    repo, story, same_feed
 ):
-    repository = InMemoryOperationalRepository()
     second = replace(
         story,
         external_id="reuters-1",
@@ -128,11 +129,9 @@ async def test_reports_for_same_hazard_place_and_day_retain_both_sources(
         else (BatchFeed(story), BatchFeed(second, source_id="approved-web-test-feed-b"))
     )
     for feed in feeds:
-        await NewsCandidateIngestion(feed, repository, clock=lambda: NOW).refresh()
+        await feed.ingest_into(repo)
 
-    (candidate,) = await repository.latest_incident_candidates(
-        since=NOW - timedelta(days=1)
-    )
+    (candidate,) = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
     assert {s.publisher for s in candidate.sources} == {"Associated Press", "Reuters"}
     assert {s.source_id for s in candidate.sources} == {
         feed.source_id for feed in feeds
@@ -141,14 +140,11 @@ async def test_reports_for_same_hazard_place_and_day_retain_both_sources(
     assert candidate.news_break_at == NOW - timedelta(hours=2)
 
 
-async def test_future_publication_does_not_drop_a_valid_sibling(story):
+async def test_future_publication_does_not_drop_a_valid_sibling(repo, story):
     future = replace(
         story, external_id="scheduled", published_at=NOW + timedelta(days=1)
     )
-    repo = InMemoryOperationalRepository()
-    result = await NewsCandidateIngestion(
-        BatchFeed(future, story), repo, clock=lambda: NOW
-    ).refresh()
+    result = await BatchFeed(future, story).ingest_into(repo)
     assert result.observations_seen == 2
     assert result.observations_inserted == result.candidates_inserted == 1
 
@@ -176,8 +172,9 @@ async def test_candidate_write_retry_uses_the_saved_first_observation(story):
     assert candidate.candidate_created_at == now
 
 
-async def test_later_publication_metadata_promotes_a_previously_undated_lead(story):
-    repo = InMemoryOperationalRepository()
+async def test_later_publication_metadata_promotes_a_previously_undated_lead(
+    repo, story
+):
     feed = BatchFeed(replace(story, published_at=None))
     service = NewsCandidateIngestion(feed, repo, clock=lambda: NOW)
     assert (await service.refresh()).candidates_inserted == 0
@@ -187,8 +184,7 @@ async def test_later_publication_metadata_promotes_a_previously_undated_lead(sto
     assert (await service.refresh()).observations_inserted == 0
 
 
-async def test_new_report_does_not_reverse_a_review_decision(story):
-    repo = InMemoryOperationalRepository()
+async def test_new_report_does_not_reverse_a_review_decision(repo, story):
     feed = BatchFeed(story)
     now = NOW
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
@@ -215,7 +211,7 @@ async def test_new_report_does_not_reverse_a_review_decision(story):
     assert latest.rejected_at == NOW
 
 
-async def test_distinct_non_latin_places_do_not_merge(story):
+async def test_distinct_non_latin_places_do_not_merge(repo, story):
     items = (
         replace(
             story,
@@ -224,14 +220,14 @@ async def test_distinct_non_latin_places_do_not_merge(story):
         )
         for i, city in enumerate(("東京", "大阪"))
     )
-    repo = InMemoryOperationalRepository()
-    await NewsCandidateIngestion(BatchFeed(*items), repo, clock=lambda: NOW).refresh()
+    await BatchFeed(*items).ingest_into(repo)
     candidates = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
     assert {c.location for c in candidates} == {"東京", "大阪"}
 
 
-async def test_corrected_headline_preserves_first_detection_and_resists_replay(story):
-    repo = InMemoryOperationalRepository()
+async def test_corrected_headline_preserves_first_detection_and_resists_replay(
+    repo, story
+):
     feed = BatchFeed(story)
     now = NOW
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
@@ -251,11 +247,12 @@ async def test_corrected_headline_preserves_first_detection_and_resists_replay(s
     assert latest.sources[0].title == corrected.title
 
 
-async def test_earlier_index_only_detection_survives_later_publisher_report(story):
-    repo = InMemoryOperationalRepository()
+async def test_earlier_index_only_detection_survives_later_publisher_report(
+    repo, story
+):
     indexed = NOW - timedelta(minutes=10)
     item = replace(story, published_at=None, indexed_at=indexed)
-    await NewsCandidateIngestion(BatchFeed(item), repo, clock=lambda: NOW).refresh()
+    await BatchFeed(item).ingest_into(repo)
     later = NOW + timedelta(minutes=15)
     dated = replace(
         story, canonical_url="https://daily.example/fire", published_at=later
@@ -271,9 +268,8 @@ async def test_earlier_index_only_detection_survives_later_publisher_report(stor
 
 @pytest.mark.parametrize("initial", [None, NOW + timedelta(hours=1)])
 async def test_first_usable_index_time_can_repair_an_undated_observation(
-    story, initial
+    repo, story, initial
 ):
-    repo = InMemoryOperationalRepository()
     item = replace(story, published_at=None, indexed_at=initial)
     feed = BatchFeed(item)
     now = NOW
@@ -304,12 +300,11 @@ async def test_first_usable_index_time_can_repair_an_undated_observation(
     ],
 )
 async def test_publisher_enrichment_keeps_indexed_identity_across_midnight(
-    story, minute, repaired
+    repo, story, minute, repaired
 ):
     midnight = NOW.replace(hour=0)
     now = midnight + timedelta(minutes=5)
     lead = replace(story, published_at=None, indexed_at=midnight + timedelta(minutes=2))
-    repo = InMemoryOperationalRepository()
     feed = BatchFeed(lead)
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
     if repaired:
@@ -353,9 +348,8 @@ async def test_publisher_enrichment_keeps_indexed_identity_across_midnight(
 
 
 @pytest.mark.parametrize("different", ["canonical_url", "external_id", "source_id"])
-async def test_independent_stories_do_not_bridge_evidence_days(story, different):
+async def test_independent_stories_do_not_bridge_evidence_days(repo, story, different):
     now = NOW.replace(hour=0, minute=5)
-    repo = InMemoryOperationalRepository()
     feed = BatchFeed(replace(story, published_at=None, indexed_at=now))
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
     await service.refresh()
@@ -371,11 +365,12 @@ async def test_independent_stories_do_not_bridge_evidence_days(story, different)
 
 
 @pytest.mark.parametrize("minute, undated", [(-2, False), (1, False), (-2, True)])
-async def test_index_refresh_cannot_erase_a_known_publication(story, minute, undated):
+async def test_index_refresh_cannot_erase_a_known_publication(
+    repo, story, minute, undated
+):
     midnight = NOW.replace(hour=0)
     now = midnight + timedelta(minutes=5)
     story = replace(story, published_at=midnight + timedelta(minutes=minute))
-    repo = InMemoryOperationalRepository()
     feed = BatchFeed(story)
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
     if undated:
@@ -395,8 +390,7 @@ async def test_index_refresh_cannot_erase_a_known_publication(story, minute, und
     assert latest.first_observed_at == midnight + timedelta(minutes=5)
 
 
-async def test_later_edits_preserve_original_index_detection(story):
-    repo = InMemoryOperationalRepository()
+async def test_later_edits_preserve_original_index_detection(repo, story):
     now = NOW
     lead = replace(story, published_at=None, indexed_at=now)
     feed = BatchFeed(lead)
@@ -417,9 +411,8 @@ async def test_later_edits_preserve_original_index_detection(story):
 
 @pytest.mark.parametrize("published", [None, NOW])
 async def test_precautionary_evacuations_and_denials_remain_observations(
-    story, published
+    repo, story, published
 ):
-    repo = InMemoryOperationalRepository()
     titles = (
         "Major flooding expected tomorrow, thousands evacuated in Riverton",
         "Major wildfire feared as families evacuated near Riverton",
@@ -514,7 +507,7 @@ async def test_precautionary_evacuations_and_denials_remain_observations(
             for title in titles
         )
     )
-    result = await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
+    result = await feed.ingest_into(repo)
     assert result.observations_inserted == len(titles)
     assert result.candidates_inserted == 0
 
@@ -559,14 +552,13 @@ async def test_precautionary_evacuations_and_denials_remain_observations(
         "Three died when a major earthquake struck Riverton",
     ],
 )
-async def test_indexed_headline_reports_physical_impact(story, title):
-    repo = InMemoryOperationalRepository()
+async def test_indexed_headline_reports_physical_impact(repo, story, title):
     feed = BatchFeed(replace(story, title=title, published_at=None, indexed_at=NOW))
-    result = await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
+    result = await feed.ingest_into(repo)
     assert result.candidates_inserted == 1
 
 
-async def test_counted_impacts_keep_places_distinct_from_the_cause(story):
+async def test_counted_impacts_keep_places_distinct_from_the_cause(repo, story):
     titles = (
         "Four people died in flash floods near Riverton",
         "Two children drown in floods in Riverton",
@@ -582,7 +574,6 @@ async def test_counted_impacts_keep_places_distinct_from_the_cause(story):
         "Flash floods in San José kill 4 people",
         "Floods in The Hague kill at least 10",
     )
-    repo = InMemoryOperationalRepository()
     feed = BatchFeed(
         *(
             replace(
@@ -596,7 +587,7 @@ async def test_counted_impacts_keep_places_distinct_from_the_cause(story):
             for i, title in enumerate(titles)
         )
     )
-    await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
+    await feed.ingest_into(repo)
     candidates = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
     assert {c.location: len(c.sources) for c in candidates} == {
         "Riverton": 6,
@@ -620,7 +611,7 @@ async def test_counted_impacts_keep_places_distinct_from_the_cause(story):
     ],
 )
 async def test_same_batch_preserves_latest_publisher_edit(
-    story, newest_first, older_kind, correction
+    repo, story, newest_first, older_kind, correction
 ):
     older = replace(story, updated_at=NOW - timedelta(minutes=10))
     if older_kind == "indexed":
@@ -628,9 +619,8 @@ async def test_same_batch_preserves_latest_publisher_edit(
     if older_kind == "future_update":
         older = replace(story, updated_at=NOW + timedelta(days=1))
     newer = replace(story, title=correction, updated_at=NOW)
-    repo = InMemoryOperationalRepository()
     feed = BatchFeed(*((newer, older) if newest_first else (older, newer)))
-    result = await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
+    result = await feed.ingest_into(repo)
     assert result.observations_inserted == 2
     latest = await repo.latest_incident_candidates(since=story.published_at)
     assert [item.sources[0].title for item in latest] == (
@@ -660,9 +650,8 @@ async def test_same_batch_preserves_latest_publisher_edit(
     ],
 )
 async def test_regional_impact_and_forecast_are_retained_separately(
-    story, title, hazard, caution
+    repo, story, title, hazard, caution
 ):
-    repo = InMemoryOperationalRepository()
     item = replace(story, title=title, published_at=None, indexed_at=NOW)
     forecast = replace(
         item,
@@ -670,7 +659,7 @@ async def test_regional_impact_and_forecast_are_retained_separately(
         canonical_url="https://daily.example/forecast",
     )
     feed = BatchFeed(item, forecast)
-    result = await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
+    result = await feed.ingest_into(repo)
     assert result.observations_inserted == 2
     (candidate,) = await repo.latest_incident_candidates(since=NOW)
     assert candidate.disaster is hazard
@@ -682,8 +671,9 @@ async def test_regional_impact_and_forecast_are_retained_separately(
 @pytest.mark.parametrize(
     "bad_update", [NOW + timedelta(days=1), NOW - timedelta(days=1)]
 )
-async def test_impossible_update_cannot_block_a_later_correction(story, bad_update):
-    repo = InMemoryOperationalRepository()
+async def test_impossible_update_cannot_block_a_later_correction(
+    repo, story, bad_update
+):
     now = NOW
     feed = BatchFeed(replace(story, updated_at=bad_update))
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
@@ -701,8 +691,7 @@ async def test_impossible_update_cannot_block_a_later_correction(story, bad_upda
     assert latest.sources[0].updated_at == now
 
 
-async def test_older_undated_edit_cannot_replace_an_explicit_update(story):
-    repo = InMemoryOperationalRepository()
+async def test_older_undated_edit_cannot_replace_an_explicit_update(repo, story):
     current = replace(story, published_at=None, indexed_at=NOW, updated_at=NOW)
     feed = BatchFeed(current)
     now = NOW
@@ -717,8 +706,9 @@ async def test_older_undated_edit_cannot_replace_an_explicit_update(story):
     assert (await service.refresh()).candidates_inserted == 0
 
 
-async def test_corrected_publication_after_detection_keeps_first_observation(story):
-    repo = InMemoryOperationalRepository()
+async def test_corrected_publication_after_detection_keeps_first_observation(
+    repo, story
+):
     now = NOW
     feed = BatchFeed(story)
     service = NewsCandidateIngestion(feed, repo, clock=lambda: now)
@@ -735,12 +725,13 @@ async def test_corrected_publication_after_detection_keeps_first_observation(sto
 
 
 @pytest.mark.parametrize("same_story", [True, False])
-async def test_placeholder_cannot_block_enrichment_or_date_a_sibling(story, same_story):
+async def test_placeholder_cannot_block_enrichment_or_date_a_sibling(
+    repo, story, same_story
+):
     seed = InMemoryOperationalRepository()
-    await NewsCandidateIngestion(BatchFeed(story), seed, clock=lambda: NOW).refresh()
+    await BatchFeed(story).ingest_into(seed)
     (initial,) = await seed.latest_incident_candidates(since=story.published_at)
     legacy = replace(initial.sources[0], publication_precision="unknown")
-    repo = InMemoryOperationalRepository()
     await repo.append_incident_candidate(
         replace(initial, revision_id="legacy", sources=(legacy,))
     )
