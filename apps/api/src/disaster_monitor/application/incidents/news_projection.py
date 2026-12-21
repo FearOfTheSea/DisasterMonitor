@@ -58,6 +58,7 @@ def merge_news_candidates(
     *,
     visible_at: datetime,
     window_start: datetime | None = None,
+    historical_end: datetime | None = None,
     previous_incidents: tuple[ActiveIncident, ...] = (),
 ) -> tuple[ActiveIncident, ...]:
     merged = list(incidents)
@@ -74,6 +75,12 @@ def merge_news_candidates(
         # A location and time shared by multiple provider events cannot
         # identify which one the report corroborates.
         published = earliest_publication(candidate.sources)
+        # Index sightings have no historical onset. Exclude them and later
+        # publications before they can change provider status or coverage.
+        if historical_end is not None and (
+            published is None or published > historical_end
+        ):
+            continue
         matches = [
             index
             for index, incident in enumerate(incidents)
@@ -85,7 +92,9 @@ def merge_news_candidates(
             candidate.disaster, incidents[match].event_time_precision
         ):
             episodes[match].append(candidate)
-        elif window_start is None or candidate.news_break_at >= window_start:
+        elif (
+            window_start is None or (published or candidate.event_time) >= window_start
+        ):
             # Earlier reports were loaded only to corroborate measured periods.
             pending.append((candidate, published, match))
 

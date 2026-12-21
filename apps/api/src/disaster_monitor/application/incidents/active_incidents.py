@@ -371,7 +371,9 @@ class ActiveIncidentsService:
             if uses_occurrence_window(incident.disaster, incident.event_time_precision):
                 news_start = min(news_start, incident.event_time)
         candidates = (
-            await self._candidate_store.latest_incident_candidates(since=news_start)
+            await self._candidate_store.latest_incident_candidates(
+                since=news_start, clock="event_time"
+            )
             if self._candidate_store is not None
             else ()
         )
@@ -380,6 +382,9 @@ class ActiveIncidentsService:
             candidates,
             visible_at=now,
             window_start=window_start,
+            historical_end=(bounded_query.occurrence_end or now)
+            if bounded_query.view is IncidentView.HISTORICAL
+            else None,
             previous_incidents=previous_incidents,
         )
         if self._identities is None:

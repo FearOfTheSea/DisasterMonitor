@@ -287,3 +287,29 @@ async def test_publisher_correction_cannot_backdate_verification_of_another_peri
     assert later.detection.first_observed_at == BACKFILL
     assert later.detection.news_break_at == nov(28)
     assert later.detection.verified_at == now
+
+
+async def test_historical_news_coverage_needs_publication_inside_the_requested_dates():
+    repo = InMemoryOperationalRepository()
+    feed = Feed()
+    inside = report("inside", nov(12), "Floods destroy 20 homes")
+    feed.items = (replace(inside, published_at=None, indexed_at=nov(8)),)
+    await NewsCandidateIngestion(feed, repo, clock=lambda: nov(8)).refresh()
+    feed.items = (
+        inside,
+        report("later", nov(28), "Floods destroy 30 homes"),
+        replace(report("index", None, "Floods destroy 40 homes"), indexed_at=nov(11)),
+    )
+    await NewsCandidateIngestion(feed, repo, clock=lambda: BACKFILL).refresh()
+    service = projection(repo, ())
+    query = ActiveIncidentsQuery(
+        view=IncidentView.HISTORICAL, occurrence_start=nov(9), occurrence_end=nov(12)
+    )
+    snapshot = await service.refresh(query)
+    (incident,) = snapshot.incidents
+    assert incident.source.canonical_url == feed.items[0].canonical_url
+    flood = next(c for c in snapshot.coverage if c.disaster is Disaster.FLOOD)
+    assert flood.incident_count == 1
+    empty = await service.refresh(replace(query, occurrence_end=nov(11)))
+    assert not empty.incidents
+    assert not any("Provisional news" in warning for warning in empty.warnings)

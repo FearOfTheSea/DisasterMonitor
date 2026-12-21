@@ -2,7 +2,11 @@
 
 from datetime import datetime
 
-from disaster_monitor.domain.news import IncidentCandidate, NewsObservation
+from disaster_monitor.domain.news import (
+    CandidateClock,
+    IncidentCandidate,
+    NewsObservation,
+)
 from disaster_monitor.domain.operations import (
     ProviderAttempt,
 )
@@ -112,7 +116,7 @@ class ProviderNewsMemoryPort(MemoryState):
         return True
 
     async def latest_incident_candidates(
-        self, *, since: datetime, by_detection: bool = False
+        self, *, since: datetime, clock: CandidateClock = "news_break_at"
     ) -> tuple[IncidentCandidate, ...]:
         # A single poll can create multiple revisions at the same instant.
         # Prefer explicit decisions, then more evidence, before the opaque ID.
@@ -135,12 +139,7 @@ class ProviderNewsMemoryPort(MemoryState):
                 latest[candidate.candidate_id] = candidate
         return tuple(
             sorted(
-                (
-                    item
-                    for item in latest.values()
-                    if (item.first_observed_at if by_detection else item.news_break_at)
-                    >= since
-                ),
+                (item for item in latest.values() if getattr(item, clock) >= since),
                 key=lambda item: (item.news_break_at, item.candidate_id),
                 reverse=True,
             )

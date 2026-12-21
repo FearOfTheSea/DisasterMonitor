@@ -131,12 +131,27 @@ async def test_candidate_window_applies_after_revision_selection(store):
     )
     await store.append_incident_candidate(first)
     await store.append_incident_candidate(revised)
+    cutoff = now - timedelta(days=1)
+    assert first not in await store.latest_incident_candidates(since=cutoff)
     assert first not in await store.latest_incident_candidates(
-        since=now - timedelta(days=1)
+        since=cutoff, clock="event_time"
     )
     assert revised in await store.latest_incident_candidates(since=earlier)
     assert revised in await store.latest_incident_candidates(
-        since=now - timedelta(days=1), by_detection=True
+        since=cutoff, clock="first_observed_at"
+    )
+    # Publisher enrichment after the first index sighting enters the report
+    # window without rewriting the original news break.
+    enriched = replace(
+        revised,
+        revision_id=revised.revision_id + "3",
+        event_time=first.event_time,
+        candidate_created_at=now + timedelta(seconds=2),
+    )
+    await store.append_incident_candidate(enriched)
+    assert enriched not in await store.latest_incident_candidates(since=cutoff)
+    assert enriched in await store.latest_incident_candidates(
+        since=cutoff, clock="event_time"
     )
 
 

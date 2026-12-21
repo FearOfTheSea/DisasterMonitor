@@ -9,6 +9,7 @@ from typing import Any, cast
 from disaster_monitor.domain.disaster import Disaster, source_from_document
 from disaster_monitor.domain.incident_watch_documents import source_document
 from disaster_monitor.domain.news import (
+    CandidateClock,
     IncidentCandidate,
     IncidentCandidateStatus,
     NewsFeedItem,
@@ -121,7 +122,7 @@ class PostgresNewsRepository(PostgresRepositoryBase):
         )
 
     async def latest_incident_candidates(
-        self, *, since: datetime, by_detection: bool = False
+        self, *, since: datetime, clock: CandidateClock = "news_break_at"
     ) -> tuple[IncidentCandidate, ...]:
         rows = await self._fetchall(
             """
@@ -139,9 +140,12 @@ class PostgresNewsRepository(PostgresRepositoryBase):
                        AND evidence->>'publication_precision' IS DISTINCT FROM 'unknown'
                     ) DESC, revision_id DESC
             ) AS latest
-            WHERE (CASE WHEN %s THEN first_observed_at ELSE news_break_at END) >= %s
+            WHERE (CASE %s
+                WHEN 'first_observed_at' THEN first_observed_at
+                WHEN 'event_time' THEN event_time
+                ELSE news_break_at END) >= %s
             """,
-            (by_detection, since),
+            (clock, since),
         )
         return tuple(
             sorted(

@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.evidence_types import SourceReference
+
+CandidateClock = Literal["news_break_at", "first_observed_at", "event_time"]
 
 
 def _require_aware(name: str, value: datetime | None) -> None:

@@ -174,7 +174,7 @@ class NewsCandidateIngestion:
         latest = {
             c.candidate_id: c
             for c in await self._store.latest_incident_candidates(
-                since=since, by_detection=True
+                since=since, clock="first_observed_at"
             )
         }
         # A retry can contain just the stale edition. Include publisher
