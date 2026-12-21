@@ -87,7 +87,17 @@ async def test_article_boundary_rejects_redirects_non_html_and_oversize(kind):
 
 @pytest.mark.parametrize(
     "budget, sparse",
-    [(0, False), (2, False), (7, False), (8, False), (13, False), (7, True)],
+    [
+        (0, None),
+        (2, None),
+        (7, None),
+        (8, None),
+        (13, None),
+        (7, "volcano"),
+        (2, "volcano"),
+        (6, "earthquake"),
+        (7, "flood"),
+    ],
 )
 async def test_article_budget_limits_reads_across_all_categories(budget, sparse):
     queries = []
@@ -95,8 +105,7 @@ async def test_article_budget_limits_reads_across_all_categories(budget, sparse)
     def respond(request):
         query = request.url.params["query"]
         queries.append(query)
-        # In the sparse case only the last category has candidates.
-        count = (7 if "volcano" in query else 0) if sparse else 1
+        count = (budget if sparse in query else 0) if sparse else 1
         rows = [
             {
                 "url": f"https://publisher.example/{len(queries)}/{i}",
@@ -135,7 +144,12 @@ async def test_article_budget_limits_reads_across_all_categories(budget, sparse)
         assert all(batch.articles for batch in batches[:7])
     assert sum(len(batch.articles) for batch in batches) == budget
     assert sum(a.article_attempts for b in batches for a in b.acquisition) == budget
-    assert any(batch.truncated for batch in batches) is not sparse
+    assert any(batch.truncated for batch in batches) is not bool(sparse)
+    if sparse:
+        audits = [a for batch in batches for a in batch.acquisition]
+        assert sum(a.leads_received for a in audits) == budget
+        assert sum(a.budget_excluded for a in audits) == 0
+        assert sum(b.successful_operations for b in batches) == len(queries)
 
 
 def test_article_dates_body_and_event_metadata_are_distinct():
@@ -267,14 +281,17 @@ async def test_gdelt_partitions_caps_and_preserves_partial_batches():
     )
 
 
-async def test_excluded_lead_can_still_be_read_by_a_later_category():
+@pytest.mark.parametrize("later_duplicate", [True, False])
+async def test_reserved_lead_is_read_once_even_if_later_categories_are_empty(
+    later_duplicate,
+):
     first = {
         "url": "https://daily.example/a",
         "title": "Flood",
         "seendate": "20261017T110000Z",
     }
     second = {**first, "url": "https://daily.example/b"}
-    responses = iter([[first, second, second], [second]])
+    responses = iter([[first, second, second], [second] if later_duplicate else []])
 
     class Reader:
         async def read(self, url):
@@ -298,9 +315,14 @@ async def test_excluded_lead_can_still_be_read_by_a_later_category():
         first["url"],
         second["url"],
     ]
-    audit = batches[0].acquisition[0]
-    assert audit.duplicate_urls == audit.budget_excluded == 1
-    assert batches[1].acquisition[0].duplicate_urls == 0
+    audits = [a for batch in batches for a in batch.acquisition]
+    assert sum(a.leads_received for a in audits) == 3 + int(later_duplicate)
+    assert sum(a.duplicate_urls for a in audits) == 1 + int(later_duplicate)
+    assert sum(a.budget_excluded for a in audits) == 0
+    assert sum(a.article_attempts for a in audits) == 2
+    assert sum(batch.successful_operations for batch in batches) == 2
+    assert batches[1].acquisition[0].article_attempts == int(later_duplicate)
+    assert batches[-1].truncated  # Five category queries are still pending.
 
 
 @pytest.mark.parametrize("limit", [2, 4])

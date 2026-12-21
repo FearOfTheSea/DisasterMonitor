@@ -93,24 +93,39 @@ class GdeltDiscoveryFeed:
         category_counts = dict.fromkeys(_QUERIES, 0)
         remaining_reads = max(0, self._maximum_articles)
         share = remaining_reads // len(_QUERIES)
-        while pending and calls < self._maximum_queries:
-            if not remaining_reads and calls >= len(_QUERIES):
+        deferred: list[tuple[str, tuple[NewsFeedItem, ...]]] = []
+        while pending or deferred:
+            request = bool(
+                pending
+                and calls < self._maximum_queries
+                and (remaining_reads or calls < len(_QUERIES))
+            )
+            if not request and not deferred:
                 break
-            query, start, end = pending.pop(0)
-            calls += 1
             try:
-                snapshot = await self._schedule.get(
-                    self.endpoint,
-                    gdelt_parameters(query, start, end, self._maximum_records),
-                )
-                received, leads, overflow = gdelt_articles(
-                    snapshot.payload, start=start, end=end, limit=self._maximum_records
-                )
-                capped = received >= self._maximum_records
-                can_split = end - start >= timedelta(minutes=30)
-                if capped and can_split:
-                    middle = start + (end - start) / 2
-                    pending.extend(((query, start, middle), (query, middle, end)))
+                if request:
+                    query, start, end = pending.pop(0)
+                    calls += 1
+                    snapshot = await self._schedule.get(
+                        self.endpoint,
+                        gdelt_parameters(query, start, end, self._maximum_records),
+                    )
+                    received, leads, overflow = gdelt_articles(
+                        snapshot.payload,
+                        start=start,
+                        end=end,
+                        limit=self._maximum_records,
+                    )
+                    capped = received >= self._maximum_records
+                    can_split = end - start >= timedelta(minutes=30)
+                    if capped and can_split:
+                        middle = start + (end - start) / 2
+                        pending.extend(((query, start, middle), (query, middle, end)))
+                else:
+                    # Spend unused category shares without another index request.
+                    query, leads = deferred.pop(0)
+                    received, overflow = len(leads), 0
+                    capped = can_split = False
                 candidates: dict[str, NewsFeedItem] = {}
                 for lead in leads:
                     if lead.canonical_url not in seen:
@@ -119,26 +134,27 @@ class GdeltDiscoveryFeed:
                 duplicates = len(leads) - len(candidates)
                 # Reserve a fair share only for categories still in the queue.
                 # Remainders and unused shares can fund actual publisher reads.
-                waiting = {entry[0] for entry in pending} - {query}
-                reserved = sum(max(0, share - category_counts[q]) for q in waiting)
-                allowance = (
-                    remaining_reads - reserved if share else min(1, remaining_reads)
-                )
-                items = list(candidates.values())[:allowance]
-                excluded = len(candidates) - len(items)
+                allowance = remaining_reads
+                if request:
+                    waiting = {entry[0] for entry in pending} - {query}
+                    reserved = sum(max(0, share - category_counts[q]) for q in waiting)
+                    if share:
+                        allowance -= reserved
+                    elif waiting:
+                        allowance = min(1, remaining_reads)
+                available = list(candidates.values())
+                items = available[:allowance]
+                excluded = len(available) - len(items)
+                if excluded and remaining_reads > allowance:
+                    # Account for these rows once, when their final outcome is known.
+                    deferred.append((query, tuple(available[allowance:])))
+                    received -= excluded
+                    excluded = 0
                 seen.update(item.canonical_url for item in items)
                 remaining_reads -= len(items)
                 category_counts[query] += len(items)
-                budget_truncated = len(items) == allowance and any(
-                    entry[0] == query for entry in pending
-                )
-                if budget_truncated:
-                    pending = [entry for entry in pending if entry[0] != query]
-                # Four publisher requests at a time; every request has a wall timeout.
-                articles: list[DiscoveryArticle] = []
+                articles, failures = await self._read_leads(items)
                 issues: list[str] = []
-                failures = 0
-                access_failures: dict[str, str] = {}
                 if overflow:
                     issues.append(
                         f"GDELT returned {overflow} leads beyond the request limit."
@@ -147,49 +163,11 @@ class GdeltDiscoveryFeed:
                     issues.append(
                         f"{invalid_leads} invalid or non-HTTPS leads excluded."
                     )
-                for offset in range(0, len(items), 4):
-                    results = await asyncio.gather(
-                        *(self._article(item) for item in items[offset : offset + 4]),
-                        return_exceptions=True,
-                    )
-                    for item, result in zip(
-                        items[offset : offset + 4], results, strict=True
-                    ):
-                        if isinstance(result, BaseException):
-                            failures += 1
-                            access_failures[item.canonical_url] = _access_failure(
-                                result
-                            )
-                            issues.append(
-                                f"{access_failures[item.canonical_url]}; "
-                                "lead retained with unknown publication time."
-                            )
-                        else:
-                            articles.append(result)
-                retrieved = {a.source.canonical_url for a in articles}
-                for item in items:
-                    if item.canonical_url not in retrieved:
-                        articles.append(
-                            DiscoveryArticle(
-                                source=SourceReference(
-                                    source_id=self.source_id,
-                                    publisher=item.publisher,
-                                    title=item.title,
-                                    canonical_url=item.canonical_url,
-                                    published_at=None,
-                                    updated_at=None,
-                                    retrieved_at=datetime.now(UTC),
-                                ),
-                                text="",
-                                indexed_at=item.indexed_at,
-                                access_issue=access_failures.get(
-                                    item.canonical_url,
-                                    "Publisher content unavailable; "
-                                    "article lead retained.",
-                                ),
-                            )
-                        )
-                if excluded or budget_truncated:
+                issues.extend(
+                    f"{reason}; lead retained with unknown publication time."
+                    for reason in failures
+                )
+                if excluded:
                     issues.append(
                         f"{query}: article budget reached; remaining leads uncollected."
                     )
@@ -203,14 +181,13 @@ class GdeltDiscoveryFeed:
                             duplicate_urls=duplicates,
                             budget_excluded=excluded + overflow,
                             article_attempts=len(items),
-                            article_failures=failures,
+                            article_failures=len(failures),
                         ),
                     ),
-                    articles=tuple(articles),
+                    articles=articles,
                     issues=tuple(dict.fromkeys(issues)),
-                    successful_operations=1,
+                    successful_operations=int(request),
                     truncated=bool(excluded or invalid_leads)
-                    or budget_truncated
                     or (capped and not can_split),
                 )
             except NewsRequestError as error:
@@ -222,7 +199,7 @@ class GdeltDiscoveryFeed:
                         "Other configured discovery sources continue.",
                     ),
                 )
-                return
+                pending.clear()
             except Exception as error:
                 yield DiscoveryBatch(
                     failed_operations=1,
@@ -236,6 +213,41 @@ class GdeltDiscoveryFeed:
                 truncated=True,
                 issues=(f"GDELT {budget} budget reached; partitions remain.",),
             )
+
+    async def _read_leads(
+        self, items: list[NewsFeedItem]
+    ) -> tuple[tuple[DiscoveryArticle, ...], list[str]]:
+        articles: list[DiscoveryArticle] = []
+        unavailable: list[DiscoveryArticle] = []
+        failures: list[str] = []
+        for offset in range(0, len(items), 4):
+            group = items[offset : offset + 4]
+            results = await asyncio.gather(
+                *(self._article(item) for item in group), return_exceptions=True
+            )
+            for item, result in zip(group, results, strict=True):
+                if not isinstance(result, BaseException):
+                    articles.append(result)
+                    continue
+                reason = _access_failure(result)
+                failures.append(reason)
+                unavailable.append(
+                    DiscoveryArticle(
+                        source=SourceReference(
+                            source_id=self.source_id,
+                            publisher=item.publisher,
+                            title=item.title,
+                            canonical_url=item.canonical_url,
+                            published_at=None,
+                            updated_at=None,
+                            retrieved_at=datetime.now(UTC),
+                        ),
+                        text="",
+                        indexed_at=item.indexed_at,
+                        access_issue=reason,
+                    )
+                )
+        return (*articles, *unavailable), failures
 
     async def _article(self, item: NewsFeedItem) -> DiscoveryArticle:
         # Parsed articles retain the lead’s title, publisher and indexing time.
