@@ -209,3 +209,25 @@ async def test_flood_period_requires_one_located_match_and_dated_evidence(uncert
     assert all(i.detection.verified_at is None for i in snapshot.incidents)
     (unresolved,) = [i for i in snapshot.incidents if i.is_news_candidate]
     assert unresolved.source.canonical_url == feed.items[0].canonical_url
+
+
+async def test_wider_evidence_lookup_does_not_expand_news_coverage():
+    repo = InMemoryOperationalRepository()
+    feed = Feed()
+    feed.items = (
+        report("local", nov(25), "Floods damage 20 homes"),
+        replace(
+            report("elsewhere", nov(26), "Floods displace 100 families"),
+            title="Floods displace 100 families in Da Nang",
+        ),
+    )
+    await NewsCandidateIngestion(feed, repo, clock=lambda: BACKFILL).refresh()
+    snapshot = await projection(repo, (episode(24, 29, 28),)).refresh(
+        ActiveIncidentsQuery(time_window_days=7)
+    )
+    (incident,) = snapshot.incidents
+    assert incident.detection.news_break_at == nov(25)
+    flood = next(c for c in snapshot.coverage if c.disaster is Disaster.FLOOD)
+    assert flood.incident_count == 1
+    assert not any("Provisional news" in warning for warning in snapshot.warnings)
+    assert len(await repo.latest_incident_candidates(since=nov(24))) == 2

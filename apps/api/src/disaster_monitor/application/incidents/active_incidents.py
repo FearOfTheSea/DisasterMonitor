@@ -363,9 +363,10 @@ class ActiveIncidentsService:
         )
         # A history slice can start midway through a measured flood. Keep
         # earlier corroboration attached to the same provider occurrence.
-        news_start = bounded_query.occurrence_start or now - timedelta(
+        window_start = bounded_query.occurrence_start or now - timedelta(
             days=bounded_query.acquisition_days
         )
+        news_start = window_start
         for incident in provider_incidents:
             if uses_occurrence_window(incident.disaster, incident.event_time_precision):
                 news_start = min(news_start, incident.event_time)
@@ -378,6 +379,7 @@ class ActiveIncidentsService:
             provider_incidents,
             candidates,
             visible_at=now,
+            window_start=window_start,
             previous_incidents=previous_incidents,
         )
         if self._identities is None:

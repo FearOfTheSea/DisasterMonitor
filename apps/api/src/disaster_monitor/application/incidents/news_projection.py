@@ -56,6 +56,7 @@ def merge_news_candidates(
     candidates: tuple[IncidentCandidate, ...],
     *,
     visible_at: datetime,
+    window_start: datetime | None = None,
     previous_incidents: tuple[ActiveIncident, ...] = (),
 ) -> tuple[ActiveIncident, ...]:
     merged = list(incidents)
@@ -83,7 +84,8 @@ def merge_news_candidates(
             candidate.disaster, incidents[match].event_time_precision
         ):
             episodes[match].append(candidate)
-        else:
+        elif window_start is None or candidate.news_break_at >= window_start:
+            # Earlier reports were loaded only to corroborate measured periods.
             pending.append((candidate, published, match))
 
     # Day-keyed leads can corroborate one measured period. Combine only
