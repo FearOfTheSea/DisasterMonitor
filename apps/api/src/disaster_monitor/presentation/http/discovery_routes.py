@@ -88,7 +88,8 @@ def scan_response(
     eligibility: Counter[str] = Counter(r.eligibility for r in run.reports)
     identities = Counter(e.identity_status for e in run.events)
     # Context stays inspectable in the response but outside the incident list.
-    counts = Counter(e.disaster for e in run.events if not e.context_only)
+    occurrences = [e for e in run.events if not e.context_only]
+    counts = Counter(e.disaster for e in occurrences)
     context = {e.disaster for e in run.events} - counts.keys()
     providers = _checked_providers(run)
     records: Counter[Disaster] = Counter()
@@ -138,10 +139,10 @@ def scan_response(
             "event_candidates": identities["candidate"],
             "extracted_mentions": sum(len(r.mentions) for r in run.reports),
             "events_with_geometry": sum(
-                event.geometry is not None for event in run.events
+                event.geometry is not None for event in occurrences
             ),
             "events_with_onset": sum(
-                event.event_time is not None for event in run.events
+                event.event_time is not None for event in occurrences
             ),
         },
         snapshot=ActiveIncidentsSnapshotResponse(

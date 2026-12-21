@@ -1,7 +1,5 @@
 """Shared serialization for list, lookup, and standalone incident evidence."""
 
-from datetime import datetime
-
 from disaster_monitor.application.incidents.models import ActiveIncident
 from disaster_monitor.application.ports.reporting_captures import (
     reporting_capture_id,
@@ -122,11 +120,7 @@ def active_incident_response(
     incident: ActiveIncident, *, reporting_detail: ReportingDetail = "full"
 ) -> ActiveIncidentResponse:
     country = incident.country
-    event_time: datetime | None = incident.event_time
-    if incident.discovery_event:
-        event_time = incident.discovery_event.event_time
-    elif incident.is_news_candidate and incident.source.known_publication is None:
-        event_time = None
+    event_time = incident.occurrence_time
     return project_response(
         ActiveIncidentResponse,
         incident,

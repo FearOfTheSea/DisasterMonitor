@@ -155,6 +155,17 @@ class ActiveIncident:
         )
 
     @property
+    def occurrence_time(self) -> datetime | None:
+        """Keep sorting clocks and context dates out of event targeting."""
+        if self.discovery_event is not None:
+            if self.discovery_event.context_only:
+                return None
+            return self.discovery_event.event_time
+        if self.is_news_candidate and self.source.known_publication is None:
+            return None
+        return self.event_time
+
+    @property
     def is_news_candidate(self) -> bool:
         """Standalone news rows have their own revisions and no provider identity."""
         return (

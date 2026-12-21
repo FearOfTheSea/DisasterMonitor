@@ -27,10 +27,7 @@ class IncidentEvidenceContextReader:
 
     async def read(self, identifier: str) -> IncidentEvidenceContext:
         incident = await self._incidents.lookup(identifier)
-        time_known = (
-            not incident.discovery_event
-            or incident.discovery_event.event_time is not None
-        )
+        time_known = incident.occurrence_time is not None
         country = (
             self._catalog.get_by_alpha3(incident.country.country_code)
             if incident.country

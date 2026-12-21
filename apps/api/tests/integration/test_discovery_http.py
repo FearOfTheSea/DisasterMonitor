@@ -65,7 +65,9 @@ def test_flood_forecasts_remain_visible_without_inflating_incident_counts(observ
         source = SourceReference(
             "news", "Daily", title, f"https://daily.example/{i}", NOW, None, NOW
         )
-        reports.append(assess_article(DiscoveryArticle(source, title), interval))
+        reports.append(
+            assess_article(DiscoveryArticle(source, title, event_time=NOW), interval)
+        )
     run = DiscoveryRun(
         str(uuid4()),
         interval,
@@ -78,7 +80,11 @@ def test_flood_forecasts_remain_visible_without_inflating_incident_counts(observ
     snapshot = response.snapshot
     flood = next(c for c in snapshot.coverage if c.disaster.value == "flood")
     assert len(snapshot.incidents) == flood.records_seen == len(titles)
-    assert snapshot.incidents[0].discovery_reports[0].mention_role == "forecast"
+    warning = snapshot.incidents[0]
+    assert warning.event_time is None and warning.event_time_basis == "unknown"
+    assert warning.discovery_reports[0].mention_role == "forecast"
+    assert warning.discovery_reports[0].event_time == NOW
+    assert response.assessment_counts["events_with_onset"] == int(observed)
     assert flood.incident_count == snapshot.total_incident_count == int(observed)
     assert flood.state == ("events_found" if observed else "no_matching_records")
     assert response.associated_event_count == 0
