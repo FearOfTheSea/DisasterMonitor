@@ -146,6 +146,8 @@ def _narrative(parts: list[ArticleTextPiece]) -> list[str]:
 class ArticleTextSection:
     article_index: int | None
     parts: list[ArticleTextPiece] = field(default_factory=list)
+    meta: dict[str, str] = field(default_factory=dict)
+    objects: list[dict[str, Any]] = field(default_factory=list)
     primary_heading: bool = False
     main_index: int | None = None
     continuation_parent: int | None = None
@@ -170,9 +172,7 @@ class ArticleHeadlineAnchor:
 class ArticleParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.meta: dict[str, str] = {}
         self.byline_metadata: list[str] = []
-        self.objects: list[dict[str, Any]] = []
         self.flight_metadata = FlightArticleMetadata()
         self._main = ArticleTextSection(None)
         self.caption_parts: list[list[str]] = []
@@ -199,6 +199,23 @@ class ArticleParser(HTMLParser):
         self._span_emphasis: list[bool] = []
         self._elements: list[ArticleElement] = []
         self._element_sequence = 0
+
+    def _metadata_owner(self) -> ArticleTextSection:
+        return (
+            self._articles[self._article_stack[-1]]
+            if self._article_stack
+            else self._main
+        )
+
+    def page_metadata(self) -> tuple[dict[str, str], list[dict[str, Any]]]:
+        # A card can appear before the primary headline. Resolve ownership
+        # after parsing, keeping document metadata ahead of article defaults.
+        primary = [section for section in self._articles if section.primary_heading]
+        owners = primary or self._articles
+        if len(owners) == 1:
+            owner = owners[0]
+            return owner.meta | self._main.meta, self._main.objects + owner.objects
+        return self._main.meta, self._main.objects
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
@@ -312,10 +329,13 @@ class ArticleParser(HTMLParser):
             self._main_depth += 1
             self._main_sequence += 1
             self._main_stack.append(self._main_sequence)
-        if tag == "meta":
+        page_content = not self._excluded and self._hidden == self._header_depth
+        if tag == "meta" and page_content and not excluded:
             key = values.get("property") or values.get("name")
             if key and values.get("content"):
-                self.meta.setdefault(key.casefold(), values["content"] or "")
+                self._metadata_owner().meta.setdefault(
+                    key.casefold(), values["content"] or ""
+                )
                 if (
                     key.casefold() in {"author", "articleauthor"}
                     and not self._article_stack
@@ -328,7 +348,11 @@ class ArticleParser(HTMLParser):
             self._hidden += 1
         if tag == "header":
             self._header_depth += 1
-        if tag == "script" and values.get("type") == "application/ld+json":
+        if (
+            tag == "script"
+            and page_content
+            and values.get("type") == "application/ld+json"
+        ):
             self._json = []
         if tag in {"p", "h1", "h2", "h3", "h4", "li"}:
             self._paragraph += 1
@@ -410,7 +434,9 @@ class ArticleParser(HTMLParser):
             self._external_heading = None
         if tag == "script" and self._json is not None:
             try:
-                self.objects.extend(_objects(json.loads("".join(self._json))))
+                self._metadata_owner().objects.extend(
+                    _objects(json.loads("".join(self._json)))
+                )
             except (ValueError, RecursionError):
                 pass
             self._json = None
@@ -610,21 +636,22 @@ def parse_discovery_article(
 ) -> DiscoveryArticle:
     parser = ArticleParser()
     parser.feed(html)
+    meta, objects = parser.page_metadata()
     news = primary_news(
-        [*parser.objects, *parser.flight_metadata.articles(url, document_url)],
+        [*objects, *parser.flight_metadata.articles(url, document_url)],
         url,
         document_url,
     )
     headline = news.get("headline")
     source_title = (
-        parser.meta.get("og:title", "").strip()
+        meta.get("og:title", "").strip()
         or (headline.strip() if isinstance(headline, str) else "")
         or title
     )
-    source_publisher = parser.meta.get("og:site_name", "").strip() or publisher
+    source_publisher = meta.get("og:site_name", "").strip() or publisher
     external_headlines = (
-        (headline if isinstance(headline, str) else "", parser.meta.get("og:title", ""))
-        if news or parser.meta.get("og:type", "").casefold() == "article"
+        (headline if isinstance(headline, str) else "", meta.get("og:title", ""))
+        if news or meta.get("og:type", "").casefold() == "article"
         else ()
     )
     sections = parser.narrative_sections(external_headlines)
@@ -636,7 +663,7 @@ def parse_discovery_article(
                     html,
                     (
                         headline if isinstance(headline, str) else "",
-                        parser.meta.get("og:title", ""),
+                        meta.get("og:title", ""),
                     ),
                 )
             )
@@ -655,9 +682,9 @@ def parse_discovery_article(
         origin = origin.get("@id") or origin.get("url")
     publication, day_publication = None, False
     for candidate in (
-        parser.meta.get("article:published_time"),
+        meta.get("article:published_time"),
         news.get("datePublished"),
-        parser.meta.get("datepublished"),
+        meta.get("datepublished"),
     ):
         parsed, day_only = _publication_date(candidate)
         if parsed is None or (publication and publication.date() != parsed.date()):
@@ -684,7 +711,7 @@ def parse_discovery_article(
         else "exact"
         if publication
         else "unknown",
-        updated_at=_date(parser.meta.get("article:modified_time"))
+        updated_at=_date(meta.get("article:modified_time"))
         or _date(news.get("dateModified")),
         retrieved_at=retrieved_at,
     )
@@ -707,7 +734,7 @@ def parse_discovery_article(
     fallback = (
         body
         if isinstance(body, str) and body.strip()
-        else parser.meta.get("og:description", "")
+        else meta.get("og:description", "")
     )
     return DiscoveryArticle(
         source=source,

@@ -310,6 +310,47 @@ def test_publisher_headline_and_name_replace_an_index_hint():
     assert article.source.publisher == "Regional Daily"
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        '<meta property="og:title" content="Wildfire elsewhere">'
+        '<meta property="article:published_time" content="2023-01-01T12:00:00Z">',
+        '<script type="application/ld+json">{"@type":"NewsArticle",'
+        '"headline":"Wildfire elsewhere",'
+        '"datePublished":"2023-01-01T12:00:00Z"}</script>',
+    ],
+)
+@pytest.mark.parametrize(
+    "widget",
+    ["<aside>{}</aside>", '<div class="related">{}</div>', "<article>{}</article>"],
+)
+def test_recommendation_cannot_supply_missing_publisher_metadata(widget, metadata):
+    report = (
+        "<article><h1>Floods in Lakeview</h1><p>Floods struck Lakeview.</p></article>"
+    )
+    article = parse("<main>" + widget.format(metadata) + report + "</main>")
+    assert article.source.title == "Floods in Lakeview"
+    assert article.source.published_at is None
+    assert "Floods struck Lakeview" in article.text
+
+
+@pytest.mark.parametrize("structured", [True, False])
+def test_matching_article_can_supply_metadata_beside_another_card(structured):
+    stamp = "2026-10-19T12:00:00Z"
+    metadata = (
+        '<script type="application/ld+json">{"@type":"NewsArticle",'
+        f'"datePublished":"{stamp}"}}</script>'
+        if structured
+        else f'<meta property="article:published_time" content="{stamp}">'
+    )
+    article = parse(
+        "<main><article><p>Other story</p></article>"
+        f"<article>{metadata}<h1>Floods in Lakeview</h1>"
+        "<p>Floods struck Lakeview.</p></article></main>"
+    )
+    assert article.source.published_at == datetime.fromisoformat(stamp)
+
+
 def test_later_recommendation_metadata_cannot_replace_page_metadata():
     article = parse("""<head>
       <meta property="og:title" content="Publisher's flood report">
