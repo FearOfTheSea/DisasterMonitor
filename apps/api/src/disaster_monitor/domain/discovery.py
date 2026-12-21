@@ -222,6 +222,22 @@ class DiscoveryEvent:
     association_reasons: tuple[str, ...] = ()
 
     @property
+    def onset_mention(self) -> EventMention | None:
+        """Keep the selected occurrence clock tied to its source and precision."""
+        if self.event_time is None:
+            return None
+        return next(
+            (
+                r.mention
+                for r in self.reports
+                if r.mention
+                and r.mention.time
+                and r.mention.time.start == self.event_time
+            ),
+            None,
+        )
+
+    @property
     def context_only(self) -> bool:
         """Unscoped legacy reports retain their existing reported role."""
         return bool(self.reports) and all(

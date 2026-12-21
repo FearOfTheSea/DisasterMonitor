@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
 
@@ -218,11 +219,20 @@ async def test_mention_day_onset_is_expanded_without_inventing_exact_midnight():
         now,
     )
     article = DiscoveryArticle(
-        source, "An earthquake struck Riverton on 9 October 2026."
+        source, "An earthquake struck Riverton on 9 October 2026.", event_key="quake-1"
     )
-    event = group_reports(
-        (assess_article(article, ReportingInterval.at_start(7, now)),)
-    )[0]
+    lead = replace(
+        article,
+        source=replace(
+            source, source_id="early", canonical_url="https://early.example/quake"
+        ),
+        text="An earthquake struck Riverton.",
+    )
+    interval = ReportingInterval.at_start(7, now)
+    (event,) = group_reports(
+        tuple(assess_article(a, interval) for a in (lead, article))
+    )
+    assert event.reports[0].mention.time is None
     incident = discovery_incident(
         event, now, scan_id="11111111-1111-4111-8111-111111111111"
     )
@@ -234,6 +244,7 @@ async def test_mention_day_onset_is_expanded_without_inventing_exact_midnight():
     context = await ActiveIncidentImageryContextReader(
         cast(ActiveIncidentsService, Incidents())
     ).get_imagery_context(event.event_id)
+    assert context.onset.source_id == source.source_id
     assert context.onset.precision == "date_only_unknown_timezone"
     assert context.onset.earliest < event.event_time < context.onset.latest
 

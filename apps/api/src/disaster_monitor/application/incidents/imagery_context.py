@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
+from datetime import timedelta
 
 from disaster_monitor.application.earthquake_context import EarthquakeContextService
 from disaster_monitor.application.ground_imagery.impact_regions import (
@@ -107,35 +108,26 @@ class ActiveIncidentImageryContextReader(IncidentImageryContextReader):
                 verified_point = Coordinate(coordinate.latitude, coordinate.longitude)
 
         onset = None
-        if incident.discovery_event:
-            time = next(
-                (
-                    r.mention.time
-                    for r in incident.discovery_event.reports
-                    if r.mention and r.mention.time and r.mention.time.start
-                ),
-                None,
-            )
-            if time and time.start:
-                if time.precision == "day":
-                    onset = ImpactOnset.from_date(
-                        time.start.date(), source_id=incident.source.source_id
-                    )
-                elif time.precision == "range" and time.end:
-                    from datetime import timedelta
-
-                    onset = ImpactOnset.interval(
-                        time.start - timedelta(hours=14),
-                        time.end + timedelta(hours=12),
-                        source_id=incident.source.source_id,
-                    )
+        event = incident.discovery_event
+        mention = event.onset_mention if event else None
+        source_id = mention.source.source_id if mention else incident.source.source_id
+        time = mention.time if mention else None
+        if time and time.start:
+            if time.precision == "day":
+                onset = ImpactOnset.from_date(time.start.date(), source_id=source_id)
+            elif time.precision == "range" and time.end:
+                onset = ImpactOnset.interval(
+                    time.start - timedelta(hours=14),
+                    time.end + timedelta(hours=12),
+                    source_id=source_id,
+                )
         if (
             incident.observation_kind is ObservationKind.PHYSICAL_EVENT
             and incident.disaster is not Disaster.TROPICAL_CYCLONE
         ):
             onset = onset or ImpactOnset.exact(
                 incident.event_time,
-                source_id=incident.source.source_id,
+                source_id=source_id,
             )
         return IncidentImageryContext(
             incident_id=incident.event_id,

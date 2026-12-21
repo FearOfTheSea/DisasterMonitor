@@ -27,17 +27,8 @@ def discovery_incident(
         *tuple(report.article.source for report in event.reports),
         *event.supplemental_sources,
     )
-    onset = next(
-        (
-            report.mention.time
-            for report in event.reports
-            if event.event_time is not None
-            and report.mention
-            and report.mention.time
-            and report.mention.time.start == event.event_time
-        ),
-        None,
-    )
+    mention = event.onset_mention
+    onset = mention.time if mention else None
     return ActiveIncident(
         # Extraction identifiers are local to a retained assessment. This reference
         # selects its evidence version; it is not a global physical-event identity.
@@ -47,7 +38,7 @@ def discovery_incident(
         location=event.location,
         # Existing incident transport requires a sort/display clock. Its basis is
         # explicit; unknown onset must never be used for evidence or imagery targeting.
-        event_time=event.event_time or sources[0].published_at or retrieved_at,
+        event_time=event.event_time or sources[0].known_publication or retrieved_at,
         event_time_end=onset.end if onset and onset.precision == "range" else None,
         geometry=event.geometry,
         event_time_precision=EventTimePrecision(onset.precision)
