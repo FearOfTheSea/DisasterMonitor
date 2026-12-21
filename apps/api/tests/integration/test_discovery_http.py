@@ -15,19 +15,20 @@ from disaster_monitor.domain.discovery import (
     DiscoveryBatch,
     DiscoveryRun,
     ReportingInterval,
+    assess_article,
+    group_reports,
 )
 from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.infrastructure.operations.file_discovery_store import (
     FileDiscoveryStore,
 )
 from disaster_monitor.presentation.http.api import create_schema_app
+from disaster_monitor.presentation.http.discovery_routes import scan_response
 
 NOW = datetime(2026, 10, 17, 12, tzinfo=UTC)
 
 
 def test_scan_coverage_names_checked_acquisition_sources_without_article_worker():
-    from disaster_monitor.presentation.http.discovery_routes import scan_response
-
     run = DiscoveryRun(
         str(uuid4()),
         ReportingInterval.at_start(30, NOW),
@@ -51,6 +52,36 @@ def test_scan_coverage_names_checked_acquisition_sources_without_article_worker(
         ]
         for coverage in response.snapshot.coverage
     )
+
+
+@pytest.mark.parametrize("observed", [False, True])
+def test_flood_forecasts_remain_visible_without_inflating_incident_counts(observed):
+    interval = ReportingInterval.at_start(7, NOW)
+    titles = ["Dự báo nhiều tuyến đường ở Quảng Ngãi có thể bị ngập sâu"]
+    if observed:
+        titles.append("Nước sông Trà Khúc tràn bờ ở Quảng Ngãi")
+    reports = []
+    for i, title in enumerate(titles):
+        source = SourceReference(
+            "news", "Daily", title, f"https://daily.example/{i}", NOW, None, NOW
+        )
+        reports.append(assess_article(DiscoveryArticle(source, title), interval))
+    run = DiscoveryRun(
+        str(uuid4()),
+        interval,
+        status="completed",
+        reports=tuple(reports),
+        events=group_reports(tuple(reports)),
+        finished_at=NOW,
+    )
+    response = scan_response(run)
+    snapshot = response.snapshot
+    flood = next(c for c in snapshot.coverage if c.disaster.value == "flood")
+    assert len(snapshot.incidents) == flood.records_seen == len(titles)
+    assert snapshot.incidents[0].discovery_reports[0].mention_role == "forecast"
+    assert flood.incident_count == snapshot.total_incident_count == int(observed)
+    assert flood.state == ("events_found" if observed else "no_matching_records")
+    assert response.associated_event_count == 0
 
 
 async def test_combined_episode_scope_survives_storage_and_http_projection(tmp_path):

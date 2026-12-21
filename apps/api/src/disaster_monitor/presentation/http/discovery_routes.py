@@ -87,7 +87,9 @@ def scan_response(
     )
     eligibility: Counter[str] = Counter(r.eligibility for r in run.reports)
     identities = Counter(e.identity_status for e in run.events)
-    counts = Counter(i.disaster for i in incidents)
+    # Context stays inspectable in the response but outside the incident list.
+    counts = Counter(e.disaster for e in run.events if not e.context_only)
+    context = {e.disaster for e in run.events} - counts.keys()
     providers = _checked_providers(run)
     records: Counter[Disaster] = Counter()
     for report in run.reports:
@@ -160,8 +162,12 @@ def scan_response(
                     else "no_matching_records",
                     incident_count=counts[disaster],
                     providers=providers,
-                    detail="Publication-window scan; reporting remains "
-                    "attributed and unverified.",
+                    detail=(
+                        "Only context records were identified for this hazard. "
+                        "No reported or ongoing occurrence was established."
+                        if disaster in context
+                        else "Reports remain attributed and unverified."
+                    ),
                     scan_complete=run.status == "completed",
                     truncated=run.truncated,
                     records_seen=records[disaster],
@@ -169,7 +175,7 @@ def scan_response(
                 for disaster in Disaster
             ],
             warnings=list(run.issues),
-            total_incident_count=len(incidents),
+            total_incident_count=counts.total(),
             snapshot_version=run.scan_id,
         ),
     )

@@ -221,6 +221,14 @@ class DiscoveryEvent:
     identity_status: Literal["candidate", "associated"] = "candidate"
     association_reasons: tuple[str, ...] = ()
 
+    @property
+    def context_only(self) -> bool:
+        """Unscoped legacy reports retain their existing reported role."""
+        return bool(self.reports) and all(
+            r.mention is not None and r.mention.role not in ("reported", "ongoing")
+            for r in self.reports
+        )
+
     def __post_init__(self) -> None:
         if not self.reports and not self.supplemental_sources:
             raise ValueError("Discovery events require attributable evidence.")
