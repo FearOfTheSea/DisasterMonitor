@@ -87,6 +87,12 @@ _PASSIVE = r"(?:(?:were|was|are|is|have been|has been) )?"
 _POSITIVE = rf"(?!zero\b|0+\b){REPORTED_NUMBER}(?:(?<=s) of)?"
 _QUANTITY = rf"(?:(?:at least|more than|over|nearly|about) )?{_POSITIVE}"
 
+_FORCED_DISPLACEMENT = (
+    rf"(?:forces?|forced|drives?|drove|driven) {_QUANTITY} "
+    r"(?:people|families|residents) (?:from their homes|"
+    r"to (?:flee|evacuate|leave their homes))"
+)
+
 # Remove only the denied outcome so independent observed effects can still
 # qualify. The retained headline and publisher attribution stay unchanged.
 _DENIED_FIRST_CLAUSE = re.compile(
@@ -98,15 +104,16 @@ _DENIED_FIRST_CLAUSE = re.compile(
 _DENIED_IMPACT = re.compile(
     r"\b(?:(?:no(?: one)?|not one|nobody|none|zero|(?<!\d[.,])0+(?:[.,]0+)*|without)"
     rf"(?: reports? of)?(?: (?P<hazard>{HEADLINE_HAZARD}))?"
-    rf"(?: (?:{HEADLINE_PEOPLE}|were|was|are|is|have|has|been|"
+    rf"(?: (?:{HEADLINE_PEOPLE}|families|{_BUILDINGS}|were|was|are|is|have|has|been|"
     r"reported|confirmed|known|forced|emergency|mass)){0,4} "
     r"(?:deaths?|dead|die[ds]?|drown(?:s|ed)?|killed|missing|"
-    r"evacuat(?:ed|ions?)|displaced|injured)|"
+    r"evacuat(?:ed|ions?)|displaced|injured|damaged|destroyed)|"
     rf"no reports? of {_QUANTITY} (?:(?:{HEADLINE_PEOPLE}|families|{_BUILDINGS}) )?"
     rf"{_PASSIVE}(?:killed|injured|displaced|dead|missing|destroyed|damaged)|"
     r"(?:never|not|didn['’]t|doesn['’]t|hasn['’]t|haven['’]t) (?:been )?"
+    rf"(?:{_FORCED_DISPLACEMENT}|"
     r"(?:kill(?:ed)?|displace[ds]?|injure[ds]?|destroy(?:ed)?|damage[ds]?)"
-    rf"(?: {_QUANTITY})?|"
+    rf"(?: {_QUANTITY})?)|"
     rf"kill(?:s|ed)? (?:no (?:one|{HEADLINE_PEOPLE})|nobody|zero|0+))\b",
     re.I,
 )
@@ -147,6 +154,7 @@ ACTIVE_COUNTED_IMPACT = re.compile(
     r"(?:(?:have|has) )?(?:"
     r"(?:burns?|destroys?|damages?|destroyed|damaged|burned) "
     rf"{_QUANTITY} {_BUILDINGS}|"
+    rf"{_FORCED_DISPLACEMENT}|"
     rf"(?:displaces?|displaced) {_QUANTITY} (?:people|families|residents)|"
     rf"(?:leaves?|left) {_QUANTITY} (?:people )?(?:homeless|injured|displaced|dead)|"
     rf"(?:kills?|killed) {_QUANTITY}(?: {HEADLINE_PEOPLE}|"

@@ -38,7 +38,8 @@ _PREPARATION = re.compile(
     r"preparedness|preparing|preparations|simulation|drill|warning of|"
     rf"what if (?:flash )?{HEADLINE_HAZARD}|"
     r"ahead of|projected path|should needs arise|on standby|"
-    r"(?:may|might|will)\s+(?:\w+\s+){0,2}(?:hit|strike|occur|cause|trigger|leave|displace|destroy|kill))\b",
+    r"(?:may|might|will)\s+(?:\w+\s+){0,2}"
+    r"(?:hit|strike|occur|cause|trigger|leave|displace|force|drive|destroy|kill))\b",
     re.I,
 )
 _OCCURRENCE = re.compile(
