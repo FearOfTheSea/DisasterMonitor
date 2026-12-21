@@ -1,5 +1,6 @@
 """Physical mentions and evidence boundaries with invented fixture places."""
 
+import unicodedata
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -283,12 +284,15 @@ def test_headline_change_does_not_duplicate_an_explicit_body_location():
     assert events(first, other) == events(first)
 
 
-def test_quang_ngai_floods_need_source_geography_and_occurrence_time():
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_quang_ngai_floods_need_source_geography_and_occurrence_time(form):
     def local(title, slug):
+        encoding = "NFC" if slug == "river" else form
+        title = unicodedata.normalize(encoding, title)
         article = report(title, title, f"https://daily.example/{slug}")
         return replace(
             article,
-            location="Quảng Ngãi",
+            location=unicodedata.normalize(encoding, "Quảng Ngãi"),
             event_time=NOW,
             geometry=point_event_geometry(15.12, 108.8, article.source),
         )
@@ -299,6 +303,7 @@ def test_quang_ngai_floods_need_source_geography_and_occurrence_time():
     observed, forecast = events(river, roads, warning)
     assert observed.identity_status == "associated"
     assert {r.article for r in observed.reports} == {river, roads}
+    assert forecast.reports[0].mention.excerpt == warning.text
     assert forecast.identity_status == "candidate"
     assert forecast.reports[0].mention.role == "forecast"
     shifted = replace(roads, event_time=NOW + timedelta(seconds=60))
@@ -310,6 +315,7 @@ def test_quang_ngai_floods_need_source_geography_and_occurrence_time():
         replace(roads, geometry=replace(roads.geometry, estimated=True)),
         replace(roads, geometry=point_event_geometry(16, 108, roads.source)),
         replace(roads, location="Quảng Trị"),
+        replace(roads, location="Quang Ngai"),
         replace(roads, event_time=None),
     ):
         assert len(events(river, other)) == 2

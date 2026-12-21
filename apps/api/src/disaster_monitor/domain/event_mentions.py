@@ -1,5 +1,6 @@
 """Source-supported event mentions, independent of article and event identity."""
 
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -24,6 +25,15 @@ class MentionTime:
             raise ValueError("Mention times require an explicit timezone.")
         if self.end is not None and (self.start is None or self.end < self.start):
             raise ValueError("Mention time bounds are invalid.")
+
+
+def same_reported_place(first: str, second: str) -> bool:
+    """Compare equivalent Unicode spellings without dropping accents or source text."""
+    if not first.strip() or not second.strip():
+        return False
+    return unicodedata.normalize("NFC", first.casefold()) == unicodedata.normalize(
+        "NFC", second.casefold()
+    )
 
 
 @dataclass(frozen=True, slots=True)

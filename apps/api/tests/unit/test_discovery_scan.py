@@ -647,6 +647,28 @@ def test_catalog_geography_requires_a_physical_match(key, catalog_key, timed, ma
     assert result.supplemental_sources == ((catalog.source,) if match else ())
 
 
+@pytest.mark.parametrize(
+    "reported, catalog, match",
+    [
+        ("Quảng Ngãi", "Qua\u0309ng Nga\u0303i", True),
+        ("Quảng Ngãi", "Quang Ngai", False),
+        (" ", " ", False),
+    ],
+)
+def test_catalog_place_comparison_preserves_accents(reported, catalog, match):
+    report = article("Flood", location=reported, event_time=NOW)
+    record = replace(
+        report,
+        location=catalog,
+        source=replace(report.source, canonical_url="https://catalog.example/flood"),
+    )
+    events = group_reports(
+        (assess_article(report, ReportingInterval.at_start(1, NOW)),)
+    )
+    (event,) = supplement_events(events, (record,))
+    assert bool(event.supplemental_sources) is match
+
+
 def test_one_catalog_record_cannot_locate_two_incompatible_events():
     interval = ReportingInterval.at_start(1, NOW)
     first = article(event_key="one", location="Riverton", event_time=NOW)

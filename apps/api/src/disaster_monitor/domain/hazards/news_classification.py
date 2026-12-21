@@ -1,6 +1,7 @@
 """Conservative hazard classification for major-news headlines."""
 
 import re
+import unicodedata
 
 from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.hazards.nonliteral_hazards import (
@@ -137,10 +138,12 @@ _UNCONFIRMED_FLOOD = re.compile(
 
 
 def without_denied_impacts(text: str) -> str:
+    text = unicodedata.normalize("NFC", text)
     return _DENIED_IMPACT.sub(r" \g<hazard> ", text)
 
 
 def reported_regional_flood(text: str) -> bool:
+    text = unicodedata.normalize("NFC", text)
     return bool(_FLOOD_EFFECT.search(text) and not _UNCONFIRMED_FLOOD.search(text))
 
 
@@ -174,6 +177,7 @@ def classify_disaster_text(title: str) -> Disaster | None:
 
 def disasters_in_text(text: str) -> tuple[Disaster, ...]:
     """Expose the same hazard vocabulary for conservative source-account scoping."""
+    text = unicodedata.normalize("NFC", text)
     text = _NONLITERAL_HAZARDS.sub(lambda match: " " * len(match[0]), text)
     text = mask_nonliteral_hazard_context(text)
     return tuple(

@@ -75,7 +75,7 @@ def _promotion(observation: NewsObservation) -> tuple[Disaster, datetime] | None
     clock = observation.evidence_time
     if clock is None or clock > observation.observed_at:
         return None
-    title = without_denied_impacts(unicodedata.normalize("NFC", item.title))
+    title = without_denied_impacts(item.title)
     disaster = classify_major_disaster_headline(title)
     if disaster is None:
         return None

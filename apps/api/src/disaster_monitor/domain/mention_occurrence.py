@@ -1,6 +1,7 @@
 """Literal occurrence roles and bounded English date attachment, without I/O."""
 
 import re
+import unicodedata
 from typing import Literal
 
 from disaster_monitor.domain.disaster_types import Disaster
@@ -274,6 +275,7 @@ def has_later_physical_occurrence(text: str) -> bool:
 
 
 def occurrence_role(text: str, *, historical: bool = False) -> MentionRole:
+    text = unicodedata.normalize("NFC", text)
     if historical or re.search(r"\b(?:năm ngoái|l[’']any passat)\b", text, re.I):
         return "historical"
     if _PREPARATION.search(text) or regional_forecast(text):

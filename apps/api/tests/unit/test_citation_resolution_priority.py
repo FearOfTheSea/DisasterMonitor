@@ -1,5 +1,7 @@
 """Citation priority changes inspection order, not inclusion or publisher facts."""
 
+import unicodedata
+
 import pytest
 
 from disaster_monitor.domain.collection_retrieval_priority import (
@@ -55,4 +57,7 @@ def test_nonhuman_negated_and_hypothetical_hints_do_not_get_specific_account_ran
     ],
 )
 def test_only_observed_human_losses_get_fatality_priority(title, priority):
-    assert citation_resolution_priority(title) == priority
+    for form in ("NFC", "NFD"):
+        assert (
+            citation_resolution_priority(unicodedata.normalize(form, title)) == priority
+        )

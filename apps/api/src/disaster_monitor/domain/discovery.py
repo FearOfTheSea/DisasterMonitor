@@ -14,7 +14,7 @@ from disaster_monitor.domain.event_identifiers import (
     EventIdentifierRole,
     event_identifier_role,
 )
-from disaster_monitor.domain.event_mentions import EventMention
+from disaster_monitor.domain.event_mentions import EventMention, same_reported_place
 from disaster_monitor.domain.events import EventGeometry
 from disaster_monitor.domain.evidence_types import SourceReference
 from disaster_monitor.domain.hazards.news_classification import classify_disaster_text
@@ -417,7 +417,7 @@ def _catalog_match(event: DiscoveryEvent, item: DiscoveryArticle) -> bool:
         if (
             article.location
             and item.location
-            and article.location.casefold() == item.location.casefold()
+            and same_reported_place(article.location, item.location)
             and article.event_time
             and item.event_time
             and abs((article.event_time - item.event_time).total_seconds()) <= 3600

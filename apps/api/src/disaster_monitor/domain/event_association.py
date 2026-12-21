@@ -5,7 +5,7 @@ from dataclasses import replace
 from typing import Literal
 
 from disaster_monitor.domain.discovery import AssessedReport, DiscoveryEvent
-from disaster_monitor.domain.event_mentions import EventMention
+from disaster_monitor.domain.event_mentions import EventMention, same_reported_place
 from disaster_monitor.domain.events import EventGeometryKind, geographic_distance_km
 from disaster_monitor.domain.mention_extraction import extract_mentions
 from disaster_monitor.domain.mention_occurrence import same_occurrence_detail
@@ -37,7 +37,7 @@ def _compatible(first: AssessedReport, other: AssessedReport) -> bool:
     if (
         first.article.location
         and other.article.location
-        and first.article.location.casefold() != other.article.location.casefold()
+        and not same_reported_place(first.article.location, other.article.location)
     ):
         return False
     if (
@@ -124,7 +124,7 @@ def _reason(first: AssessedReport, other: AssessedReport) -> str | None:
         a.place
         and b.place
         and a.place.precision == b.place.precision == "named_place"
-        and a.place.wording.casefold() == b.place.wording.casefold()
+        and same_reported_place(a.place.wording, b.place.wording)
     ):
         if (
             a.time.precision == b.time.precision == "exact"
