@@ -75,11 +75,9 @@ def _compatible(first: AssessedReport, other: AssessedReport) -> bool:
     return True
 
 
-def _reason(first: AssessedReport, other: AssessedReport) -> str | None:
+def _identity_reason(first: AssessedReport, other: AssessedReport) -> str | None:
     a, b = first.mention, other.mention
     assert a and b
-    if not _compatible(first, other):
-        return None
     if (
         first.article.source.canonical_url == other.article.source.canonical_url
         and (a.occurrence_anchor_id or b.occurrence_anchor_id)
@@ -134,7 +132,22 @@ def _reason(first: AssessedReport, other: AssessedReport) -> str | None:
         ):
             return None
         return "Same specific named place, hazard and compatible reported event day."
-    if _nearby_onset(a, b):
+    return None
+
+
+def _group_reason(group: list[AssessedReport], report: AssessedReport) -> str | None:
+    if not all(_compatible(member, report) for member in group):
+        return None
+    for member in group:
+        if reason := _identity_reason(member, report):
+            return reason
+    # Proximity is not transitive. Every member must support a match
+    # when points and clocks are the only evidence linking the reports.
+    assert report.mention
+    if all(
+        member.mention and _nearby_onset(member.mention, report.mention)
+        for member in group
+    ):
         return "Compatible source points within 5 km and exact onset within one minute."
     return None
 
@@ -267,8 +280,7 @@ def associate_mentions(
             i
             for i, group in enumerate(groups)
             if any(r.eligibility == "eligible" for r in group)
-            and all(_compatible(r, report) for r in group)
-            and any(_reason(r, report) for r in group)
+            and _group_reason(group, report)
         ]
         if len(matches) == 1:
             groups[matches[0]].append(report)
@@ -363,8 +375,7 @@ def _place_report(
 ) -> None:
     matches = []
     for index, group in enumerate(groups):
-        why = next((reason for r in group if (reason := _reason(r, report))), None)
-        if why and all(_compatible(r, report) for r in group):
+        if why := _group_reason(group, report):
             matches.append((index, why))
     if len(matches) == 1:
         index, why = matches[0]

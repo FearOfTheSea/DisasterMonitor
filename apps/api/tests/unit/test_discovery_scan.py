@@ -441,6 +441,27 @@ def test_conflicting_points_on_one_capture_cannot_locate_another_story():
         assert independent.geometry == second.geometry
 
 
+@pytest.mark.parametrize("undated", [False, True])
+def test_point_association_cannot_extend_by_chaining_nearby_reports(undated):
+    interval = ReportingInterval.at_start(7, NOW)
+    reports = []
+    for i in range(3):
+        item = article("Flood", event_time=NOW)
+        source = replace(
+            item.source,
+            canonical_url=f"https://daily.example/{i}",
+            published_at=None if undated and i == 2 else NOW,
+        )
+        # Neighbours are about 4.4 km apart, but the endpoints are 8.9 km apart.
+        point = point_event_geometry(12 + i * 0.04, 105, source)
+        reports.append(
+            assess_article(replace(item, source=source, geometry=point), interval)
+        )
+    assert [len(e.reports) for e in group_reports(tuple(reports))] == (
+        [2] if undated else [2, 1]
+    )
+
+
 def test_nearby_events_and_country_only_metadata_do_not_merge():
     report = article(location="Riverton", event_time=NOW)
     other = replace(
