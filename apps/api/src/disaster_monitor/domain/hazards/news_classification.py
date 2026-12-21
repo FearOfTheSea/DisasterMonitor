@@ -82,8 +82,19 @@ HEADLINE_PEOPLE = (
     r"(?:people|persons?|children|child|women|woman|men|man|firefighters?|"
     r"residents?|workers?|rescuers?)"
 )
+_BUILDINGS = r"(?:homes|houses|buildings)"
+_PASSIVE = r"(?:(?:were|was|are|is|have been|has been) )?"
+_POSITIVE = rf"(?!zero\b|0+\b){REPORTED_NUMBER}(?:(?<=s) of)?"
+_QUANTITY = rf"(?:(?:at least|more than|over|nearly|about) )?{_POSITIVE}"
+
 # Remove only the denied outcome so independent observed effects can still
 # qualify. The retained headline and publisher attribution stay unchanged.
+_DENIED_FIRST_CLAUSE = re.compile(
+    rf"\b(?:did not|didn['’]t) (?:displace|kill|injure) {_QUANTITY} "
+    rf"(?:{HEADLINE_PEOPLE}|families),? but (?:did )?"
+    r"(?=(?:damaged?|destroy(?:ed)?|burn(?:ed)?) )",
+    re.I,
+)
 _DENIED_IMPACT = re.compile(
     r"\b(?:(?:no(?: one)?|not one|nobody|none|zero|(?<!\d[.,])0+(?:[.,]0+)*|without)"
     rf"(?: reports? of)?(?: (?P<hazard>{HEADLINE_HAZARD}))?"
@@ -91,8 +102,11 @@ _DENIED_IMPACT = re.compile(
     r"reported|confirmed|known|forced|emergency|mass)){0,4} "
     r"(?:deaths?|dead|die[ds]?|drown(?:s|ed)?|killed|missing|"
     r"evacuat(?:ed|ions?)|displaced|injured)|"
+    rf"no reports? of {_QUANTITY} (?:(?:{HEADLINE_PEOPLE}|families|{_BUILDINGS}) )?"
+    rf"{_PASSIVE}(?:killed|injured|displaced|dead|missing|destroyed|damaged)|"
     r"(?:never|not|didn['’]t|doesn['’]t|hasn['’]t|haven['’]t) (?:been )?"
-    r"(?:kill(?:ed)?|displace[ds]?|injure[ds]?|destroy(?:ed)?|damage[ds]?)|"
+    r"(?:kill(?:ed)?|displace[ds]?|injure[ds]?|destroy(?:ed)?|damage[ds]?)"
+    rf"(?: {_QUANTITY})?|"
     rf"kill(?:s|ed)? (?:no (?:one|{HEADLINE_PEOPLE})|nobody|zero|0+))\b",
     re.I,
 )
@@ -107,13 +121,10 @@ _MAJOR_IMPACT = re.compile(
 # Require an explicit outcome for these additional signals. An evacuation is
 # evidence for a provisional lead, not a physical onset or a fatality count.
 _COUNT = r"[1-9]\d*(?:,\d{3})*"
-_BUILDINGS = r"(?:homes|houses|buildings)"
-_PASSIVE = r"(?:(?:were|was|are|is|have been|has been) )?"
-_QUANTITY = rf"(?:(?:at least|more than|over|nearly|about) )?{_COUNT}"
 # Keep the counted subject, effect and causal hazard together. The whole
 # phrase can then be excluded from place extraction ("in floods").
 COUNTED_IMPACT = re.compile(
-    rf"\b(?!zero\b|0+\b){REPORTED_NUMBER} (?:"
+    rf"\b{_POSITIVE} (?:"
     rf"(?:{HEADLINE_PEOPLE} )?(?:(?:have|has) )?"
     r"(?:die[ds]?|drown(?:s|ed)?) (?:in|during|after|as|when|battling)|"
     rf"(?:(?:{HEADLINE_PEOPLE}|families) )?{_PASSIVE}"
@@ -131,7 +142,8 @@ _PLACE_WORD = (
 )
 ACTIVE_COUNTED_IMPACT = re.compile(
     rf"\b{HEADLINE_HAZARD} "
-    rf"(?:(?:in|across|near) (?P<place>{_PLACE_WORD}(?: {_PLACE_WORD}){{0,3}}) )?"
+    rf"(?:(?:in|across|near) (?P<place>{_PLACE_WORD}(?: {_PLACE_WORD}){{0,3}}"
+    rf"(?:, {_PLACE_WORD}(?: {_PLACE_WORD}){{1,3}})?) )?"
     r"(?:(?:have|has) )?(?:"
     r"(?:burns?|destroys?|damages?|destroyed|damaged|burned) "
     rf"{_QUANTITY} {_BUILDINGS}|"
@@ -165,6 +177,8 @@ _UNCONFIRMED_FLOOD = re.compile(
 
 def without_denied_impacts(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
+    # Keep the shared subject in "floods did not displace ... but damaged ...".
+    text = _DENIED_FIRST_CLAUSE.sub("", text)
     return _DENIED_IMPACT.sub(r" \g<hazard> ", text)
 
 

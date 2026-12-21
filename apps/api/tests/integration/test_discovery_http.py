@@ -83,6 +83,16 @@ def test_scan_coverage_names_checked_acquisition_sources_without_article_worker(
             "uncertain",
             "Floods kill 10",
         ),
+        (
+            "No reports of 300 families displaced by floods",
+            "uncertain",
+            "Floods destroy twenty homes",
+        ),
+        (
+            "Floods did not displace hundreds of families",
+            "uncertain",
+            "Floods displace hundreds of families",
+        ),
         ("Floods could destroy 500 homes", "forecast", None),
         (
             "Flood kills 0 people",

@@ -422,6 +422,7 @@ def _observation(
 def _location(title: str) -> str:
     # "In floods" describes the cause. Only look for a place outside that
     # phrase, keeping the full headline as the fallback when none is named.
+    title = unicodedata.normalize("NFC", title)
     active = ACTIVE_COUNTED_IMPACT.search(title)
     if active and active["place"]:
         return active["place"]
