@@ -251,15 +251,25 @@ async def test_simultaneous_revisions_prefer_dated_evidence_over_opaque_id(
     assert broader in await store.latest_incident_candidates(since=dated.news_break_at)
 
 
-def test_unknown_precision_never_supplies_a_news_occurrence_clock():
+@pytest.mark.parametrize("updated", [False, True])
+def test_unknown_precision_never_supplies_a_news_occurrence_clock(updated):
     now = datetime.now(UTC)
     dated = wildfire_candidate(now)
-    source = replace(dated.sources[0], publication_precision="unknown")
+    source = replace(
+        dated.sources[0],
+        publication_precision="unknown",
+        updated_at=now - timedelta(minutes=5) if updated else None,
+    )
     lead = replace(dated, sources=(source,))
     (incident,) = merge_news_candidates((), (lead,), visible_at=now)
     response = active_incident_response(incident)
     assert response.event_time is None
     assert response.detection.news_break_at is None
+    for attribution in (response.source, *response.evidence_sources):
+        assert attribution.published_at is None
+        assert attribution.updated_at == source.updated_at
+        assert attribution.source_age_seconds == (300 if updated else None)
+    assert source.published_at == dated.news_break_at
 
 
 def test_mixed_legacy_candidate_uses_the_dated_source_for_reconciliation():

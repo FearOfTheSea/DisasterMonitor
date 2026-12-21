@@ -44,7 +44,11 @@ def retained_run() -> DiscoveryRun:
                 NOW,
             )
             article = DiscoveryArticle(
-                source, line, location="Invented district", bylines=("Example desk",)
+                source,
+                line,
+                event_time=NOW,
+                location="Invented district",
+                bylines=("Example desk",),
             )
             mention = (
                 EventMention(
@@ -110,6 +114,10 @@ def test_summary_retains_all_search_map_source_and_identity_fields(monkeypatch):
         for original, preview in zip(
             complete["discovery_reports"], deferred["discovery_reports"], strict=True
         ):
+            if preview["mention_id"]:
+                assert preview["event_time"] is None
+            else:
+                assert preview["event_time"] == "2026-10-17T12:00:00Z"
             assert preview.pop("claims") == []
             assert preview.pop("fatality_evidence") == []
             original.pop("claims")

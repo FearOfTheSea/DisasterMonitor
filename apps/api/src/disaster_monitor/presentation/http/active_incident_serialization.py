@@ -6,7 +6,7 @@ from disaster_monitor.application.incidents.models import ActiveIncident
 from disaster_monitor.application.ports.reporting_captures import (
     reporting_capture_id,
 )
-from disaster_monitor.domain.discovery import fatality_accounts
+from disaster_monitor.domain.discovery import AssessedReport, fatality_accounts
 from disaster_monitor.domain.discovery_claim_scope import scoped_disaster_text
 from disaster_monitor.domain.event_mentions import HazardEpisodeAccount
 from disaster_monitor.domain.reported_impacts import (
@@ -60,6 +60,64 @@ def _episode_response(
     )
 
 
+def _discovery_report(
+    report: AssessedReport, detail: ReportingDetail
+) -> DiscoveryReportResponse:
+    article, mention = report.article, report.mention
+    # A single article may describe multiple events. Scoped mentions own
+    # their clocks and locations, even when those fields are unresolved.
+    onset = mention.time if mention else None
+    event_time = onset.start if onset else None
+    location = mention.place.wording if mention and mention.place else None
+    if mention is None:
+        event_time, location = article.event_time, article.location
+
+    fatalities: list[str] = []
+    claims: tuple[ReportedImpact, ...] = ()
+    if detail == "full":
+        if mention:
+            claims = mention.claims
+            fatalities = [c.excerpt for c in claims if c.fact.category == "fatalities"]
+        else:
+            fatalities = list(fatality_accounts(article, report.disaster))
+            claims = extract_reported_impacts(
+                scoped_disaster_text(
+                    article.text, article.source.title, report.disaster
+                ),
+                article.source,
+                location=article.location,
+            )
+
+    return DiscoveryReportResponse(
+        capture_id=reporting_capture_id(article),
+        source=_source_response(article.source),
+        bylines=list(article.bylines),
+        original_url=article.original_url,
+        indexed_at=article.indexed_at,
+        event_time=event_time,
+        mention_id=mention.mention_id if mention else None,
+        mention_excerpt=mention.text if mention else None,
+        mention_role=mention.role if mention else "reported",
+        event_date_wording=onset.wording if onset else None,
+        event_date_precision=onset.precision if onset else "unknown",
+        event_date_end=onset.end if onset else None,
+        event_year_inferred=onset.year_inferred if onset else False,
+        location_precision=mention.place.precision
+        if mention and mention.place
+        else "unresolved",
+        mention_notices=list(mention.notices) if mention else [],
+        episode_account=_episode_response(mention.episode_account) if mention else None,
+        origin=article.origin,
+        fatality_evidence=fatalities,
+        claims=[_impact_response(claim) for claim in claims],
+        location=location,
+        geometry=_event_geometry_response(
+            mention.geometry if mention else article.geometry
+        ),
+        access_issue=article.text_access_issue,
+    )
+
+
 def active_incident_response(
     incident: ActiveIncident, *, reporting_detail: ReportingDetail = "full"
 ) -> ActiveIncidentResponse:
@@ -95,79 +153,7 @@ def active_incident_response(
         if incident.discovery_event
         else [],
         discovery_reports=[
-            DiscoveryReportResponse(
-                capture_id=reporting_capture_id(report.article),
-                source=_source_response(report.article.source),
-                bylines=list(report.article.bylines),
-                original_url=report.article.original_url,
-                indexed_at=report.article.indexed_at,
-                event_time=report.mention.time.start
-                if report.mention and report.mention.time
-                else report.article.event_time,
-                mention_id=report.mention.mention_id if report.mention else None,
-                mention_excerpt=report.mention.text if report.mention else None,
-                mention_role=report.mention.role if report.mention else "reported",
-                event_date_wording=report.mention.time.wording
-                if report.mention and report.mention.time
-                else None,
-                event_date_precision=report.mention.time.precision
-                if report.mention and report.mention.time
-                else "unknown",
-                event_date_end=report.mention.time.end
-                if report.mention and report.mention.time
-                else None,
-                event_year_inferred=report.mention.time.year_inferred
-                if report.mention and report.mention.time
-                else False,
-                location_precision=report.mention.place.precision
-                if report.mention and report.mention.place
-                else "unresolved",
-                mention_notices=list(report.mention.notices) if report.mention else [],
-                episode_account=_episode_response(report.mention.episode_account)
-                if report.mention
-                else None,
-                origin=report.article.origin,
-                fatality_evidence=[]
-                if reporting_detail == "on_selection"
-                else list(
-                    (
-                        claim.excerpt
-                        for claim in report.mention.claims
-                        if claim.fact.category == "fatalities"
-                    )
-                    if report.mention
-                    else fatality_accounts(report.article, report.disaster)
-                ),
-                claims=[]
-                if reporting_detail == "on_selection"
-                else [
-                    _impact_response(claim)
-                    for claim in (
-                        report.mention.claims
-                        if report.mention
-                        else extract_reported_impacts(
-                            scoped_disaster_text(
-                                report.article.text,
-                                report.article.source.title,
-                                report.disaster,
-                            ),
-                            report.article.source,
-                            location=report.article.location,
-                        )
-                    )
-                ],
-                location=(
-                    report.mention.place.wording if report.mention.place else None
-                )
-                if report.mention
-                else report.article.location,
-                geometry=_event_geometry_response(
-                    report.mention.geometry
-                    if report.mention
-                    else report.article.geometry
-                ),
-                access_issue=report.article.text_access_issue,
-            )
+            _discovery_report(report, reporting_detail)
             for report in incident.discovery_event.reports
         ]
         if incident.discovery_event

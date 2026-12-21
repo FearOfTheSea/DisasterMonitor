@@ -59,11 +59,13 @@ def _cyclone_map_layer_response(layer: CycloneMapLayer) -> CycloneMapLayerRespon
 
 
 def _source_response(source: SourceReference) -> SourceResponse:
-    source_age_seconds = max(
-        0.0, (source.retrieved_at - source.effective_at).total_seconds()
-    )
+    # Retrieval alone establishes neither a publisher date nor source age.
+    clock = source.updated_at or source.known_publication
     return project_response(
         SourceResponse,
         source,
-        source_age_seconds=source_age_seconds,
+        published_at=source.known_publication,
+        source_age_seconds=max(0.0, (source.retrieved_at - clock).total_seconds())
+        if clock
+        else None,
     )
