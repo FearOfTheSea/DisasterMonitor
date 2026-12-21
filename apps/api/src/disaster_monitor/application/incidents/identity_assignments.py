@@ -23,6 +23,7 @@ from disaster_monitor.application.ports.incident_identity_store import (
 from disaster_monitor.application.ports.incident_projection import (
     IncidentProjectionRecord,
 )
+from disaster_monitor.domain.disaster_types import EventTimePrecision
 from disaster_monitor.domain.event_identifiers import (
     EventIdentifierRole,
     event_identifier_role,
@@ -41,6 +42,24 @@ def _aliases(incident: ActiveIncident) -> set[str]:
         )
         if value and event_identifier_role(value) is EventIdentifierRole.PHYSICAL_EVENT
     }
+
+
+def _compatible_alias(previous: ActiveIncident, current: ActiveIncident) -> bool:
+    if previous.disaster is not current.disaster:
+        return False
+    # A recurring provider alias cannot connect two disjoint calendar ranges.
+    # Their ends are exclusive, even when the next occurrence starts that day.
+    if (
+        previous.event_time_precision is EventTimePrecision.RANGE
+        and current.event_time_precision is EventTimePrecision.RANGE
+        and previous.event_time_end is not None
+        and current.event_time_end is not None
+    ):
+        return (
+            previous.event_time < current.event_time_end
+            and current.event_time < previous.event_time_end
+        )
+    return True
 
 
 class IncidentIdentityAssignments:
@@ -98,7 +117,7 @@ class IncidentIdentityAssignments:
                     for alias in _aliases(incident)
                     for identity in self._aliases.get(alias, ())
                     if identity in seen
-                    and self._incidents[identity].disaster is incident.disaster
+                    and _compatible_alias(self._incidents[identity], incident)
                 }
                 proposed.append(next(iter(known)) if len(known) == 1 else None)
             counts = Counter(value for value in proposed if value)

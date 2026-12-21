@@ -19,6 +19,7 @@ from disaster_monitor.application.incidents.projection_codec import (
 )
 from disaster_monitor.application.sources.provider_registry import ProviderRegistry
 from disaster_monitor.domain.disaster import Disaster, ProviderTier
+from disaster_monitor.domain.disaster_types import EventTimePrecision
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
 )
@@ -206,3 +207,43 @@ async def test_expired_alias_does_not_revive_when_a_physical_key_is_reused():
     reopened = IncidentIdentityAssignments(store)
     assert reopened.lookup("physical:1", now=later) == new
     assert reopened.lookup("usgs:old", now=later) is None
+
+
+@pytest.mark.parametrize("gap", [0, 11])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_disjoint_occurrence_windows_cannot_reuse_an_alias_across_restarts(
+    gap, reverse
+):
+    store = Store()
+    day = NOW.replace(hour=0)
+
+    def period(identity, start):
+        return replace(
+            row(identity, f"physical:{identity}", ("river:shared",)),
+            disaster=Disaster.FLOOD,
+            event_time=start,
+            event_time_end=start + timedelta(days=4),
+            event_time_precision=EventTimePrecision.RANGE,
+        )
+
+    first, second = (
+        period("first", day - timedelta(days=8 + gap)),
+        period("second", day - timedelta(days=4)),
+    )
+    for item in (second, first) if reverse else (first, second):
+        result = await IncidentIdentityAssignments(store).stabilize(snapshot(item))
+        assert result.incidents == (item,)
+    reader = IncidentIdentityAssignments(store)
+    assert reader.lookup("first", now=NOW) == first
+    assert reader.lookup("second", now=NOW) == second
+    with pytest.raises(ValueError, match="ambiguous"):
+        reader.lookup("river:shared", now=NOW)
+    correction = replace(
+        first,
+        event_id="corrected",
+        physical_event_id="physical:new",
+        event_time=first.event_time + timedelta(days=1),
+    )
+    (updated,) = (await reader.stabilize(snapshot(correction))).incidents
+    assert updated.physical_event_id == first.physical_event_id
+    assert reader.lookup("second", now=NOW) == second
