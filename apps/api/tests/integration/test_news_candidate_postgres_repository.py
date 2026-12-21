@@ -296,3 +296,49 @@ def test_mixed_legacy_candidate_uses_the_dated_source_for_reconciliation():
         verification_status=IncidentCandidateStatus.SOURCE_BACKED,
     )
     assert len(merge_news_candidates((provider,), (mixed,), visible_at=now)) == 2
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+async def test_retry_cannot_revive_an_impact_superseded_by_a_warning(store, indexed):
+    now = datetime.now(UTC)
+    key = uuid4().hex
+    warning = NewsFeedItem(
+        key,
+        "Daily",
+        f"Flood warning in {key}",
+        f"https://daily.example/{key}",
+        now - timedelta(minutes=20),
+        now - timedelta(minutes=5),
+    )
+    stale = replace(
+        warning,
+        title=f"Major flood destroys homes in {key}",
+        updated_at=now - timedelta(minutes=10),
+    )
+    if indexed:
+        stale = replace(stale, published_at=None, updated_at=None, indexed_at=now)
+
+    class Feed:
+        source_id = "test-news"
+        items = (stale, warning)
+
+        async def fetch_since(self, *, since, now):
+            return self.items
+
+    feed = Feed()
+    service = NewsCandidateIngestion(feed, store, clock=lambda: now)
+    first = await service.refresh()
+    assert first.observations_inserted == 2 and first.candidates_inserted == 0
+    feed.items = (stale,)
+    retry = await NewsCandidateIngestion(feed, store, clock=lambda: now).refresh()
+    assert retry.observations_inserted == retry.candidates_inserted == 0
+    # Same external ID at another URL and a genuinely newer correction both qualify.
+    feed.items = (
+        replace(
+            stale,
+            canonical_url=f"https://other.example/{key}",
+            title=stale.title + " North",
+        ),
+        replace(warning, title=stale.title, updated_at=now),
+    )
+    assert (await service.refresh()).candidates_inserted == 2

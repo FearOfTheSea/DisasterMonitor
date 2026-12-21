@@ -147,19 +147,12 @@ class NewsCandidateIngestion:
     ) -> NewsIngestionResult:
         observations_inserted = 0
         pending = []
-        updates: dict[tuple[str, str], datetime] = {}
         earliest = now
         for item in items:
             if item.published_at is not None and item.published_at > now:
                 continue
             observation, inserted, origin = await self._retain(item, now)
             observations_inserted += int(inserted)
-            # Keep every observation, but do not let feed order or revision
-            # hashes select a superseded publisher edit within the same poll.
-            update = _valid_update(item, observation.observed_at)
-            if update and item.published_at:
-                key = (item.external_id, item.canonical_url)
-                updates[key] = max(update, updates.get(key, update))
             if signal := _promotion(observation):
                 disaster, clock = signal
                 earliest = min(earliest, clock, origin.observed_at)
@@ -179,6 +172,12 @@ class NewsCandidateIngestion:
                 since=since, by_detection=True
             )
         }
+        # A retry can contain just the stale edition. Include publisher
+        # corrections retained in previous polls, even if they were warnings.
+        updates = await self._store.latest_news_updates(
+            self._feed.source_id,
+            {(obs.item.external_id, obs.item.canonical_url) for obs, *_ in pending},
+        )
         candidates_inserted = 0
         for observation, disaster, clock, origin in pending:
             item = observation.item

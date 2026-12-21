@@ -68,6 +68,23 @@ class ProviderNewsMemoryPort(MemoryState):
     async def read_news_observation(self, observation_id: str) -> NewsObservation:
         return self.news_observations[observation_id]
 
+    async def latest_news_updates(
+        self, source_id: str, stories: set[tuple[str, str]]
+    ) -> dict[tuple[str, str], datetime]:
+        updates: dict[tuple[str, str], datetime] = {}
+        for observation in self.news_observations.values():
+            item = observation.item
+            key = (item.external_id, item.canonical_url)
+            if (
+                observation.source_id == source_id
+                and key in stories
+                and item.published_at
+                and item.updated_at
+                and item.published_at <= item.updated_at <= observation.observed_at
+            ):
+                updates[key] = max(item.updated_at, updates.get(key, item.updated_at))
+        return updates
+
     async def first_timed_news_observation(
         self, origin: NewsObservation, *, title: str | None = None
     ) -> NewsObservation | None:

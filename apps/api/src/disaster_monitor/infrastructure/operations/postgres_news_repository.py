@@ -61,6 +61,27 @@ class PostgresNewsRepository(PostgresRepositoryBase):
             observation_id, source_id, NewsFeedItem(**row), observed_at
         )
 
+    async def latest_news_updates(
+        self, source_id: str, stories: set[tuple[str, str]]
+    ) -> dict[tuple[str, str], datetime]:
+        if not stories:
+            return {}
+        identifiers, urls = zip(*stories, strict=True)
+        rows = await self._fetchall(
+            """
+            SELECT external_id, canonical_url, max(updated_at) AS latest
+            FROM news_observation
+            JOIN unnest(%s::text[], %s::text[]) AS requested(external_id, canonical_url)
+              USING (external_id, canonical_url)
+            WHERE source_id = %s AND updated_at BETWEEN published_at AND observed_at
+            GROUP BY external_id, canonical_url
+            """,
+            (list(identifiers), list(urls), source_id),
+        )
+        return {
+            (row["external_id"], row["canonical_url"]): row["latest"] for row in rows
+        }
+
     async def first_timed_news_observation(
         self, origin: NewsObservation, *, title: str | None = None
     ) -> NewsObservation | None:

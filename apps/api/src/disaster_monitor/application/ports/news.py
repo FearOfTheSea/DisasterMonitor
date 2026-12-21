@@ -39,6 +39,10 @@ class NewsCandidateStore(Protocol):
 
     async def read_news_observation(self, observation_id: str) -> NewsObservation: ...
 
+    async def latest_news_updates(
+        self, source_id: str, stories: set[tuple[str, str]]
+    ) -> dict[tuple[str, str], datetime]: ...
+
     async def first_timed_news_observation(
         self, origin: NewsObservation, *, title: str | None = None
     ) -> NewsObservation | None: ...
