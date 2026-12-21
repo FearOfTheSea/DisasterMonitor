@@ -11,6 +11,7 @@ from disaster_monitor.domain.discovery import (
     assess_article,
     group_reports,
 )
+from disaster_monitor.domain.events import point_event_geometry
 from disaster_monitor.domain.evidence_types import SourceReference
 
 NOW = datetime(2026, 10, 18, 12, tzinfo=UTC)
@@ -280,3 +281,35 @@ def test_headline_change_does_not_duplicate_an_explicit_body_location():
     first = report("Floods struck Riverton.", title="Floods struck Riverton")
     other = replace(first, source=replace(first.source, title="Floods strike Lakeview"))
     assert events(first, other) == events(first)
+
+
+def test_quang_ngai_floods_need_source_geography_and_occurrence_time():
+    def local(title, slug):
+        article = report(title, title, f"https://daily.example/{slug}")
+        return replace(
+            article,
+            location="Quảng Ngãi",
+            event_time=NOW,
+            geometry=point_event_geometry(15.12, 108.8, article.source),
+        )
+
+    river = local("Nước sông Trà Khúc tràn bờ ở Quảng Ngãi", "river")
+    roads = local("Nhiều tuyến đường ở Quảng Ngãi bị ngập sâu sau mưa lớn", "roads")
+    warning = local("Dự báo nhiều tuyến đường ở Quảng Ngãi có thể bị ngập sâu", "alert")
+    observed, forecast = events(river, roads, warning)
+    assert observed.identity_status == "associated"
+    assert {r.article for r in observed.reports} == {river, roads}
+    assert forecast.identity_status == "candidate"
+    assert forecast.reports[0].mention.role == "forecast"
+    shifted = replace(roads, event_time=NOW + timedelta(seconds=60))
+    assert len(events(river, shifted)) == len(events(shifted, river)) == 1
+    for other in (
+        replace(roads, event_time=NOW + timedelta(seconds=61)),
+        replace(shifted, geometry=None),
+        replace(roads, geometry=None),
+        replace(roads, geometry=replace(roads.geometry, estimated=True)),
+        replace(roads, geometry=point_event_geometry(16, 108, roads.source)),
+        replace(roads, location="Quảng Trị"),
+        replace(roads, event_time=None),
+    ):
+        assert len(events(river, other)) == 2

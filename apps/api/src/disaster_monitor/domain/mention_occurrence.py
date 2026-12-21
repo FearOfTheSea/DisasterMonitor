@@ -4,7 +4,10 @@ import re
 from typing import Literal
 
 from disaster_monitor.domain.disaster_types import Disaster
-from disaster_monitor.domain.hazards.news_classification import disasters_in_text
+from disaster_monitor.domain.hazards.news_classification import (
+    disasters_in_text,
+    reported_regional_flood,
+)
 from disaster_monitor.domain.regional_accounts import (
     regional_fatality_account,
     regional_forecast,
@@ -277,6 +280,8 @@ def occurrence_role(text: str, *, historical: bool = False) -> MentionRole:
         return "forecast"
     if _ONGOING.search(text):
         return "ongoing"
+    if reported_regional_flood(text):
+        return "reported"
     closure = _HAZARD_CLOSURE.search(text)
     if closure:
         prefix = source_clauses(text[: closure.start()])[-1]

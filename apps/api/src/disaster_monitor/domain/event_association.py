@@ -5,9 +5,28 @@ from dataclasses import replace
 from typing import Literal
 
 from disaster_monitor.domain.discovery import AssessedReport, DiscoveryEvent
+from disaster_monitor.domain.event_mentions import EventMention
 from disaster_monitor.domain.events import EventGeometryKind, geographic_distance_km
 from disaster_monitor.domain.mention_extraction import extract_mentions
 from disaster_monitor.domain.mention_occurrence import same_occurrence_detail
+
+
+def _nearby_onset(a: EventMention, b: EventMention) -> bool:
+    return bool(
+        a.geometry
+        and b.geometry
+        and not a.geometry.estimated
+        and not b.geometry.estimated
+        and a.geometry.kind == b.geometry.kind == EventGeometryKind.POINT
+        and a.time
+        and b.time
+        and a.time.start
+        and b.time.start
+        and a.time.precision == b.time.precision == "exact"
+        and abs((a.time.start - b.time.start).total_seconds()) <= 60
+        and geographic_distance_km(a.geometry.coordinates[0], b.geometry.coordinates[0])
+        <= 5
+    )
 
 
 def _compatible(first: AssessedReport, other: AssessedReport) -> bool:
@@ -45,7 +64,7 @@ def _compatible(first: AssessedReport, other: AssessedReport) -> bool:
     if a.time and b.time and a.time.start and b.time.start:
         end_a, end_b = a.time.end or a.time.start, b.time.end or b.time.start
         if end_a < b.time.start or end_b < a.time.start:
-            return False
+            return _nearby_onset(a, b)
         # Adjacent day ranges are different event days.
         if (
             end_a == b.time.start or end_b == a.time.start
@@ -113,15 +132,7 @@ def _reason(first: AssessedReport, other: AssessedReport) -> str | None:
         ):
             return None
         return "Same specific named place, hazard and compatible reported event day."
-    if (
-        a.geometry
-        and b.geometry
-        and a.geometry.kind == b.geometry.kind == EventGeometryKind.POINT
-        and a.time.precision == b.time.precision == "exact"
-        and abs((a.time.start - b.time.start).total_seconds()) <= 60
-        and geographic_distance_km(a.geometry.coordinates[0], b.geometry.coordinates[0])
-        <= 5
-    ):
+    if _nearby_onset(a, b):
         return "Compatible source points within 5 km and exact onset within one minute."
     return None
 

@@ -123,11 +123,15 @@ _UNCONFIRMED_FLOOD = re.compile(
 )
 
 
+def reported_regional_flood(text: str) -> bool:
+    return bool(_FLOOD_EFFECT.search(text) and not _UNCONFIRMED_FLOOD.search(text))
+
+
 def reported_headline_impact(title: str) -> bool:
     return bool(
         COUNTED_DEATHS.search(title)
         or _REPORTED_IMPACT.search(title)
-        or _FLOOD_EFFECT.search(title)
+        or reported_regional_flood(title)
     )
 
 
