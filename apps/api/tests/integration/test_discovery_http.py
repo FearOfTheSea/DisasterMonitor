@@ -26,6 +26,7 @@ from disaster_monitor.presentation.http.api import create_schema_app
 from disaster_monitor.presentation.http.discovery_routes import scan_response
 
 NOW = datetime(2026, 10, 17, 12, tzinfo=UTC)
+PAIRED_PERIODS = "September 9–12 and September 24–29"
 
 
 def test_scan_coverage_names_checked_acquisition_sources_without_article_worker():
@@ -76,6 +77,10 @@ def test_scan_coverage_names_checked_acquisition_sources_without_article_worker(
         ("Floods destroy 500 homes every year", "uncertain", None),
         ("Floods leave 500 displaced every year", "uncertain", None),
         ("Floods destroy 500 homes in 2018", "historical", None),
+        ("Retrospective: Floods displaced 300 families", "historical", None),
+        ("Looking back at floods that destroyed 300 homes", "historical", None),
+        (f"{PAIRED_PERIODS} floods displaced 300 families", "historical", None),
+        (f"Floods could displace 300 families on {PAIRED_PERIODS}", "forecast", None),
         ("Floods kill 10 people in 2029", "uncertain", None),
         ("If floods leave 500 displaced", "forecast", None),
         (
@@ -128,8 +133,13 @@ def test_flood_context_remains_visible_without_inflating_incident_counts(
     assert len(snapshot.incidents) == flood.records_seen == len(titles)
     unconfirmed = snapshot.incidents[0]
     assert unconfirmed.event_time is None and unconfirmed.event_time_basis == "unknown"
-    assert unconfirmed.discovery_reports[0].mention_role == role
-    assert unconfirmed.discovery_reports[0].event_time == NOW
+    account = unconfirmed.discovery_reports[0]
+    assert account.mention_role == role
+    if PAIRED_PERIODS in context:
+        assert account.event_date_wording == PAIRED_PERIODS
+        assert account.event_time is account.event_date_end is None
+    else:
+        assert account.event_time == NOW
     assert response.assessment_counts["events_with_onset"] == int(bool(observed))
     assert flood.incident_count == snapshot.total_incident_count == int(bool(observed))
     assert flood.state == ("events_found" if observed else "no_matching_records")

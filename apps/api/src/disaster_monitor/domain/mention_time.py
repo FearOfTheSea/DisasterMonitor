@@ -227,9 +227,26 @@ def _publication_reference(source: SourceReference) -> datetime | None:
     return publication
 
 
+_MONTH = rf"(?:{MONTH_WORDING})"
+_DAY_RANGE = r"\d{1,2}\s*(?:[-–—]|to)\s*\d{1,2}"
+_TRAILING_MONTH = rf"(?:\s+{_MONTH}|/(?:0?[1-9]|1[0-2]))"
+_MULTIPLE_PERIODS = re.compile(
+    rf"\b(?:{_MONTH}\s+{_DAY_RANGE}\s*(?:and|&|,)\s*(?:{_MONTH}\s+)?{_DAY_RANGE}"
+    rf"|{_DAY_RANGE}{_TRAILING_MONTH}?\s*(?:and|và|&|,)\s*{_DAY_RANGE}{_TRAILING_MONTH})\b",
+    re.I,
+)
+
+
+def is_retrospective(text: str) -> bool:
+    return bool(
+        re.search(r"\b(?:retrospectives?|looking back at)\b", text, re.I)
+        or (_MULTIPLE_PERIODS.search(text) and occurrence_role(text) != "forecast")
+    )
+
+
 def historical_occurrence(text: str, source: SourceReference) -> bool:
     publication = _publication_reference(source)
-    if _distinct_earlier_period(text) is not None:
+    if is_retrospective(text) or _distinct_earlier_period(text) is not None:
         return True
     month = _month_period(text)
     dated_years = (
@@ -256,6 +273,9 @@ def historical_occurrence(text: str, source: SourceReference) -> bool:
 
 
 def mention_time(text: str, source: SourceReference) -> MentionTime | None:
+    # A combined account does not identify one period for the reported toll.
+    if periods := _MULTIPLE_PERIODS.search(text):
+        return MentionTime(periods[0])
     matches = list(DAY_MONTH_DATE.finditer(text)) + list(MONTH_DAY_DATE.finditer(text))
     matches = [m for m in matches if date_is_occurrence(text, m.start(), m.end())]
     if not matches:
