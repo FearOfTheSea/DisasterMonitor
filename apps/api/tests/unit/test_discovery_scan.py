@@ -518,6 +518,39 @@ async def test_feed_scans_retain_corrections_without_displacing_a_second_source(
         assert captures.index(updated) < captures.index(first)
 
 
+@pytest.mark.parametrize("same_url", [True, False])
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_failed_read_does_not_displace_publisher_evidence(
+    tmp_path, same_url, limit
+):
+    report = article()
+    source = replace(
+        report.source,
+        published_at=None,
+        publication_precision="unknown",
+        retrieved_at=NOW + timedelta(minutes=1),
+        canonical_url=report.source.canonical_url
+        if same_url
+        else "https://other.example/news",
+    )
+    failed = DiscoveryArticle(
+        source, "", indexed_at=NOW, access_issue="Publisher unavailable"
+    )
+    captures = (report, failed) if same_url else (failed, report)
+    run = await run_scan(
+        FileDiscoveryStore(tmp_path),
+        *(
+            DiscoveryBatch(articles=(item,), successful_operations=1)
+            for item in captures
+        ),
+        maximum_reports=limit,
+    )
+    assert run.reports[0].article == report
+    assert run.reports[0].eligibility == "eligible"
+    assert run.truncated == (limit == 1)
+    assert [r.article for r in run.reports[1:]] == ([failed] if limit == 2 else [])
+
+
 async def test_repeat_geocoded_capture_preserves_real_location_changes_only():
     first = article()
 

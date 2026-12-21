@@ -25,14 +25,25 @@ def publication_notice(reports: tuple[AssessedReport, ...]) -> str | None:
     )
 
 
-def _edition_order(article: DiscoveryArticle) -> tuple[datetime, bool, datetime, bool]:
-    source = article.source
-    published = (
-        source.published_at if source.publication_precision != "unknown" else None
+def _unavailable(article: DiscoveryArticle) -> bool:
+    # A failed publisher read is an index lead, not a new publisher edition.
+    return (
+        article.source.known_publication is None
+        and article.source.updated_at is None
+        and bool(article.access_issue)
+        and not article.text.strip()
     )
+
+
+def _edition_order(
+    article: DiscoveryArticle,
+) -> tuple[bool, datetime, bool, datetime, bool]:
+    source = article.source
+    published = source.known_publication
     publisher_clock = source.updated_at or published
     # On a tied capture, a missing publisher clock cannot outrank a dated edition.
     return (
+        not _unavailable(article),
         source.retrieved_at,
         publisher_clock is not None,
         publisher_clock or source.retrieved_at,
@@ -69,6 +80,7 @@ async def assess_article_versions(
 
     assessed = {article_key(report.article): report for report in retained}
     reports = []
+    newest.sort(key=_unavailable)
     for article in (newest + older)[:limit]:
         old = assessed.get(article_key(article)) if assessed else None
         reports.append(
