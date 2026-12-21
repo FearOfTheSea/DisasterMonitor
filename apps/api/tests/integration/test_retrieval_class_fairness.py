@@ -32,7 +32,7 @@ async def prepare(path, *, budget=5):
     leads = []
     for priority, title, hint in (
         (3, "Flood killed two residents", None),
-        (2, "Flood survivors rebuild their homes", None),
+        (2, "Nhiều tuyến đường ở Quảng Ngãi bị ngập sâu", None),
         (1, "Regional news", "flood; death-related index theme"),
         (0, "Regional conditions bulletin", None),
     ):

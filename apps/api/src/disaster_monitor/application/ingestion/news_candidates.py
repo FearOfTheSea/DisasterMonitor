@@ -23,9 +23,9 @@ from disaster_monitor.domain.discovery_claim_scope import (
 from disaster_monitor.domain.hazards.news_classification import (
     COUNTED_DEATHS,
     HEADLINE_HAZARD,
-    HEADLINE_PEOPLE,
     classify_major_disaster_headline,
     reported_headline_impact,
+    without_denied_impacts,
 )
 from disaster_monitor.domain.mention_occurrence import occurrence_role
 from disaster_monitor.domain.news import (
@@ -61,19 +61,6 @@ _CAUTION = re.compile(
     r"(?:did not|didn’t|didn't) (?:occur|happen|strike|hit))\b",
     re.I,
 )
-# Remove only the denied outcome so independent observed effects can still
-# qualify. The retained headline and publisher attribution stay unchanged.
-_DENIED_IMPACT = re.compile(
-    r"\b(?:(?:no(?: one)?|not one|nobody|none|zero|0+|without)"
-    rf"(?: reports? of)?(?: (?P<hazard>{HEADLINE_HAZARD}))?"
-    rf"(?: (?:{HEADLINE_PEOPLE}|were|was|are|is|have|has|been|"
-    r"reported|confirmed|known|forced|emergency|mass)){0,4} "
-    r"(?:deaths?|dead|die[ds]?|drown(?:s|ed)?|killed|missing|"
-    r"evacuat(?:ed|ions?)|displaced)|"
-    r"(?:did not|didn['’]t|does not|doesn['’]t) kill|"
-    rf"kill(?:s|ed)? (?:no (?:one|{HEADLINE_PEOPLE})|nobody|zero|0+))\b",
-    re.I,
-)
 _INDEX_IMPACT = re.compile(
     r"\b(?:kills?|dead|deaths?|evacuated|displaced|missing|"
     rf"{HEADLINE_HAZARD} (?:burns|destroys|damages) (?:homes|houses|buildings)|"
@@ -88,9 +75,7 @@ def _promotion(observation: NewsObservation) -> tuple[Disaster, datetime] | None
     clock = observation.evidence_time
     if clock is None or clock > observation.observed_at:
         return None
-    title = _DENIED_IMPACT.sub(
-        r" \g<hazard> ", unicodedata.normalize("NFC", item.title)
-    )
+    title = without_denied_impacts(unicodedata.normalize("NFC", item.title))
     disaster = classify_major_disaster_headline(title)
     if disaster is None:
         return None

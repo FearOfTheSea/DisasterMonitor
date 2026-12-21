@@ -3,7 +3,11 @@
 import re
 
 from disaster_monitor.domain.discovery_claim_scope import has_competing_cause
-from disaster_monitor.domain.hazards.news_classification import disasters_in_text
+from disaster_monitor.domain.hazards.news_classification import (
+    disasters_in_text,
+    reported_regional_flood,
+    without_denied_impacts,
+)
 from disaster_monitor.domain.mention_occurrence import occurrence_role
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.domain.regional_accounts import regional_fatality_account
@@ -87,10 +91,10 @@ _UNCERTAIN_ACCOUNT = re.compile(
 
 
 def _has_fatality_hint(text: str) -> bool:
-    hint = fatality_analysis_text(text)
+    hint = without_denied_impacts(fatality_analysis_text(text))
     if _FATALITY_HINT.search(hint):
         return (
-            not _NO_FATALITY_HINT.search(hint)
+            not _NO_FATALITY_HINT.search(text)
             and not only_nonhuman_deaths(hint)
             and occurrence_role(hint) != "forecast"
         )
@@ -105,7 +109,7 @@ def _specific_disaster_account(text: str) -> bool:
     # Requiring hazard context in the same source sentence prevents a hazard
     # headline from lending context to an unrelated fatality in a sidebar.
     for sentence in source_sentences(text):
-        hint = fatality_analysis_text(sentence)
+        hint = without_denied_impacts(fatality_analysis_text(sentence))
         if (
             not disasters_in_text(hint)
             or _NO_FATALITY_HINT.search(hint)
@@ -124,12 +128,13 @@ def _specific_disaster_account(text: str) -> bool:
 
 
 def _consequence_headline(text: str) -> bool:
-    if (
-        not disasters_in_text(text)
-        or _NO_FATALITY_HINT.search(text)
-        or occurrence_role(text) == "forecast"
-    ):
+    if not disasters_in_text(text) or _NO_FATALITY_HINT.search(text):
         return False
+    role = occurrence_role(text)
+    if role == "forecast":
+        return False
+    if role == "reported" and reported_regional_flood(text):
+        return True
     if _CONSEQUENCE_HINT.search(text) or (
         _POST_DISASTER_FOLLOWUP.search(text) and not _FOLLOWUP_EXERCISE.search(text)
     ):

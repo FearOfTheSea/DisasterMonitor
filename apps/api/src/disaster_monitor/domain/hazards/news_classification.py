@@ -79,6 +79,19 @@ HEADLINE_PEOPLE = (
     r"(?:people|persons?|children|child|women|woman|men|man|firefighters?|"
     r"residents?|workers?|rescuers?)"
 )
+# Remove only the denied outcome so independent observed effects can still
+# qualify. The retained headline and publisher attribution stay unchanged.
+_DENIED_IMPACT = re.compile(
+    r"\b(?:(?:no(?: one)?|not one|nobody|none|zero|0+|without)"
+    rf"(?: reports? of)?(?: (?P<hazard>{HEADLINE_HAZARD}))?"
+    rf"(?: (?:{HEADLINE_PEOPLE}|were|was|are|is|have|has|been|"
+    r"reported|confirmed|known|forced|emergency|mass)){0,4} "
+    r"(?:deaths?|dead|die[ds]?|drown(?:s|ed)?|killed|missing|"
+    r"evacuat(?:ed|ions?)|displaced)|"
+    r"(?:did not|didn['’]t|does not|doesn['’]t) kill|"
+    rf"kill(?:s|ed)? (?:no (?:one|{HEADLINE_PEOPLE})|nobody|zero|0+))\b",
+    re.I,
+)
 _MAJOR_IMPACT = re.compile(
     r"\b(?:major|catastrophic|deadly|powerful|widespread|emergency|"
     r"evacuat(?:e|es|ed|ion|ions)|kill(?:s|ed)?|dead|deaths?|missing|"
@@ -121,6 +134,10 @@ _UNCONFIRMED_FLOOD = re.compile(
     r"hết ngập)\b",
     re.I,
 )
+
+
+def without_denied_impacts(text: str) -> str:
+    return _DENIED_IMPACT.sub(r" \g<hazard> ", text)
 
 
 def reported_regional_flood(text: str) -> bool:
