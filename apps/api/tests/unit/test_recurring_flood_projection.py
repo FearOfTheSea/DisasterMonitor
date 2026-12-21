@@ -87,12 +87,12 @@ class Feed:
         return self.items
 
 
-def projection(repo, events):
+def projection(repo, events, *, clock=lambda: BACKFILL):
     provider = FakeWorldwideProvider("river", ProviderBatch(events))
     return ActiveIncidentsService(
         ProviderRegistry((_registration("River", provider, Disaster.FLOOD),)),
         country_catalog=StaticCountryCatalog(),
-        clock=lambda: BACKFILL,
+        clock=clock,
         candidate_store=repo,
         projection_store=repo,
     )
@@ -139,10 +139,15 @@ async def test_repeated_floods_keep_their_own_evidence_and_occurrence_windows(
     assert len(repo.news_observations) == len(rows)
 
     events = (episode(9, 12, 12), episode(24, 29, 28))
-    service = projection(repo, events[::-1] if reverse else events)
+    now = BACKFILL
+    service = projection(repo, events[::-1] if reverse else events, clock=lambda: now)
     query = ActiveIncidentsQuery(time_window_days=30, hazard=Disaster.FLOOD)
     recent = await service.refresh(query)
     assert len(recent.incidents) == recent.total_incident_count == 2
+    now += timedelta(minutes=15)
+    refreshed = await service.refresh(query)
+    assert refreshed.incidents == recent.incidents
+    now += timedelta(minutes=15)
     assert {obs.item.title for obs in repo.news_observations.values()} == {
         row.title for row in rows
     }

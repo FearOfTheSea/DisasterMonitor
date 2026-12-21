@@ -280,7 +280,6 @@ class ActiveIncidentsService:
         bounded_query = query
         now = self._clock()
         previous = await self._previous_snapshot()
-        previous_incidents = previous.incidents if previous else ()
         live_projection = _acquisition_key(query) == _acquisition_key(
             ActiveIncidentsQuery()
         )
@@ -310,6 +309,19 @@ class ActiveIncidentsService:
             and timedelta(0) <= now - previous.retrieved_at < _RETENTION
         ):
             prior = previous
+        # Wider views aren't persisted as the scheduled live projection.
+        # Keep their detection and change clocks on refresh and history reads,
+        # without using them as fallback provider rows during an outage.
+        references = [previous] if previous and previous.retrieved_at <= now else []
+        if not live_projection:
+            for cached in (self._latest_snapshot, prior):
+                if cached and timedelta(0) <= now - cached.retrieved_at < _RETENTION:
+                    references.append(cached)
+        previous_incidents = tuple(
+            item
+            for snapshot in sorted(references, key=lambda row: row.retrieved_at)
+            for item in snapshot.incidents
+        )
         failed_hazards = {
             result.coverage.disaster
             for result in results
