@@ -17,7 +17,7 @@ from disaster_monitor.application.ingestion.news_candidates import (
 from disaster_monitor.application.ingestion.news_jobs import NewsFeedScheduler
 from disaster_monitor.application.ingestion.watch_jobs import IncidentWatchWorker
 from disaster_monitor.application.sources.provider_registry import ProviderRegistry
-from disaster_monitor.domain.disaster import Disaster
+from disaster_monitor.domain.disaster import Disaster, SourceAuthority
 from disaster_monitor.domain.disaster_types import EventTimePrecision
 from disaster_monitor.domain.events import EventMeasurement, MeasurementKind
 from disaster_monitor.domain.news import NewsFeedItem
@@ -38,7 +38,7 @@ def nov(day, hour=0):
     return datetime(2026, 11, day, hour, tzinfo=UTC)
 
 
-def episode(start, last, high_water):
+def episode(start, last, high_water, *, authority=SourceAuthority.SCIENTIFIC_AUTHORITY):
     event = _event(
         "river",
         Disaster.FLOOD,
@@ -52,6 +52,7 @@ def episode(start, last, high_water):
         event.source,
         canonical_url=f"https://river.example/{high_water}",
         title="Sông Vệ high water",
+        authority=authority,
         published_at=nov(high_water, 12),
         updated_at=None,
         retrieved_at=BACKFILL,
@@ -80,31 +81,47 @@ def report(key, when, title):
     )
 
 
-class Feed:
+class FloodReplay:
     source_id = "synthetic-flood-news"
+
+    def __init__(self):
+        self.repo = InMemoryOperationalRepository()
+        self.now = BACKFILL
+        self.scheduler = NewsFeedScheduler(self.repo, (self.source_id,))
+        ingest = NewsCandidateIngestion(self, self.repo, clock=self.clock)
+        self.worker = IncidentWatchWorker(
+            self.repo, None, news_refreshers={self.source_id: ingest}, clock=self.clock
+        )
+
+    def clock(self):
+        return self.now
 
     async def fetch_since(self, *, since, now):
         return self.items
 
+    async def poll(self, *items):
+        self.items = items
+        assert await self.scheduler.enqueue_due(now=self.now) == 1
+        job = await self.worker.run_once("news")
+        assert self.repo.jobs[job.job_id].status.value == "succeeded"
 
-def projection(repo, events, *, clock=lambda: BACKFILL):
-    provider = FakeWorldwideProvider("river", ProviderBatch(events))
-    return ActiveIncidentsService(
-        ProviderRegistry((_registration("River", provider, Disaster.FLOOD),)),
-        country_catalog=StaticCountryCatalog(),
-        clock=clock,
-        candidate_store=repo,
-        projection_store=repo,
-    )
+    def projection(self, *events):
+        provider = FakeWorldwideProvider("river", ProviderBatch(events))
+        return ActiveIncidentsService(
+            ProviderRegistry((_registration("River", provider, Disaster.FLOOD),)),
+            country_catalog=StaticCountryCatalog(),
+            clock=self.clock,
+            candidate_store=self.repo,
+            projection_store=self.repo,
+        )
 
 
-@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("arrival", ["backfill", "reverse", "split"])
 @pytest.mark.parametrize("local", [False, True])
 async def test_repeated_floods_keep_their_own_evidence_and_occurrence_windows(
-    reverse, local
+    arrival, local
 ):
-    repo = InMemoryOperationalRepository()
-    feed = Feed()
+    feed = FloodReplay()
     rows = (
         report("warning", nov(10), "Flood warning"),
         report("first", nov(11, 23), "Floods displace 100 families"),
@@ -128,27 +145,30 @@ async def test_repeated_floods_keep_their_own_evidence_and_occurrence_windows(
         rows = tuple(
             replace(row, title=title) for row, title in zip(rows, titles, strict=True)
         )
-    feed.items = rows[::-1] if reverse else rows
-    ingest = NewsCandidateIngestion(feed, repo, clock=lambda: BACKFILL)
-    await NewsFeedScheduler(repo, (feed.source_id,)).enqueue_due(now=BACKFILL)
-    worker = IncidentWatchWorker(
-        repo, None, news_refreshers={feed.source_id: ingest}, clock=lambda: BACKFILL
-    )
-    job = await worker.run_once("news")
-    assert repo.jobs[job.job_id].status.value == "succeeded"
-    assert len(repo.news_observations) == len(rows)
-
     events = (episode(9, 12, 12), episode(24, 29, 28))
-    now = BACKFILL
-    service = projection(repo, events[::-1] if reverse else events, clock=lambda: now)
+    service = feed.projection(*(events if arrival == "backfill" else events[::-1]))
     query = ActiveIncidentsQuery(time_window_days=30, hazard=Disaster.FLOOD)
+    if arrival == "split":
+        # The Nov 11 report arrives one poll after the Nov 12 story.
+        await feed.poll(rows[3], rows[2])
+        initial = await service.refresh(query)
+        assert [i.detection.news_break_at for i in initial.incidents] == [
+            rows[3].published_at,
+            rows[2].published_at,
+        ]
+        feed.now += NewsFeedScheduler.interval
+        await feed.poll(rows[0], rows[1], rows[4])
+    else:
+        await feed.poll(*(rows if arrival == "backfill" else rows[::-1]))
     recent = await service.refresh(query)
     assert len(recent.incidents) == recent.total_incident_count == 2
-    now += timedelta(minutes=15)
+    feed.now += NewsFeedScheduler.interval
+    await feed.poll(rows[-1])
+    assert len(feed.repo.news_observations) == len(rows)
     refreshed = await service.refresh(query)
     assert refreshed.incidents == recent.incidents
-    now += timedelta(minutes=15)
-    assert {obs.item.title for obs in repo.news_observations.values()} == {
+    feed.now += NewsFeedScheduler.interval
+    assert {obs.item.title for obs in feed.repo.news_observations.values()} == {
         row.title for row in rows
     }
     for event, stories in zip(events, (rows[1:3], rows[3:4]), strict=True):
@@ -162,6 +182,7 @@ async def test_repeated_floods_keep_their_own_evidence_and_occurrence_windows(
         }
         assert incident.detection.news_break_at == stories[0].published_at
         assert incident.detection.first_observed_at == BACKFILL
+        assert incident.detection.verified_at == BACKFILL
         history = await service.execute(
             replace(
                 query,
@@ -184,25 +205,26 @@ async def test_repeated_floods_keep_their_own_evidence_and_occurrence_windows(
 
 
 @pytest.mark.parametrize(
-    "uncertain", ["overlap", "estimated", "missing", "partial_place", "end", "index"]
+    "uncertain",
+    ["overlap", "estimated", "missing", "partial_place", "secondary", "end", "index"],
 )
 async def test_flood_period_requires_one_located_match_and_dated_evidence(uncertain):
-    repo = InMemoryOperationalRepository()
-    feed = Feed()
+    feed = FloodReplay()
     when = {"end": nov(13), "index": None}.get(uncertain, nov(11))
-    feed.items = (report("story", when, "Floods damage 20 homes"),)
-    await NewsCandidateIngestion(feed, repo, clock=lambda: BACKFILL).refresh()
+    await feed.poll(report("story", when, "Floods damage 20 homes"))
     event = episode(9, 12, 12)
     events = (event,)
     if uncertain == "overlap":
         events += (episode(10, 13, 11),)
+    elif uncertain == "secondary":
+        events = (episode(9, 12, 12, authority=SourceAuthority.SECONDARY),)
     elif uncertain == "estimated":
         events = (replace(event, geometry=replace(event.geometry, estimated=True)),)
     elif uncertain == "missing":
         events = (replace(event, geometry=None),)
     elif uncertain == "partial_place":
         events = (replace(event, location="Quảng Ngãi"),)
-    snapshot = await projection(repo, events).refresh(
+    snapshot = await feed.projection(*events).refresh(
         ActiveIncidentsQuery(time_window_days=30)
     )
     assert len(snapshot.incidents) == len(events) + 1
@@ -212,17 +234,15 @@ async def test_flood_period_requires_one_located_match_and_dated_evidence(uncert
 
 
 async def test_wider_evidence_lookup_does_not_expand_news_coverage():
-    repo = InMemoryOperationalRepository()
-    feed = Feed()
-    feed.items = (
+    feed = FloodReplay()
+    await feed.poll(
         report("local", nov(25), "Floods damage 20 homes"),
         replace(
             report("elsewhere", nov(26), "Floods displace 100 families"),
             title="Floods displace 100 families in Da Nang",
         ),
     )
-    await NewsCandidateIngestion(feed, repo, clock=lambda: BACKFILL).refresh()
-    snapshot = await projection(repo, (episode(24, 29, 28),)).refresh(
+    snapshot = await feed.projection(episode(24, 29, 28)).refresh(
         ActiveIncidentsQuery(time_window_days=7)
     )
     (incident,) = snapshot.incidents
@@ -230,28 +250,25 @@ async def test_wider_evidence_lookup_does_not_expand_news_coverage():
     flood = next(c for c in snapshot.coverage if c.disaster is Disaster.FLOOD)
     assert flood.incident_count == 1
     assert not any("Provisional news" in warning for warning in snapshot.warnings)
-    assert len(await repo.latest_incident_candidates(since=nov(24))) == 2
+    assert len(await feed.repo.latest_incident_candidates(since=nov(24))) == 2
 
 
 async def test_corrected_location_cannot_verify_another_story_at_the_old_place():
-    repo = InMemoryOperationalRepository()
-    feed = Feed()
+    feed = FloodReplay()
     original = report("road", nov(11), "Floods damage 20 homes")
-    feed.items = (original, report("families", nov(11), "Floods displace 100 families"))
-    now = BACKFILL
-    ingest = NewsCandidateIngestion(feed, repo, clock=lambda: now)
-    await ingest.refresh()
-    now += timedelta(minutes=10)
-    feed.items = (
+    await feed.poll(
+        original, report("families", nov(11), "Floods displace 100 families")
+    )
+    feed.now += NewsFeedScheduler.interval
+    await feed.poll(
         replace(
             original,
             title="Floods damage 20 homes in Bình Sơn, Quảng Ngãi",
-            updated_at=now,
+            updated_at=feed.now,
         ),
     )
-    await ingest.refresh()
     event = replace(episode(9, 12, 12), location="Bình Sơn, Quảng Ngãi")
-    snapshot = await projection(repo, (event,), clock=lambda: now).refresh(
+    snapshot = await feed.projection(event).refresh(
         ActiveIncidentsQuery(time_window_days=30)
     )
     (provider,) = [i for i in snapshot.incidents if not i.is_news_candidate]
@@ -264,44 +281,36 @@ async def test_corrected_location_cannot_verify_another_story_at_the_old_place()
 
 
 async def test_publisher_correction_cannot_backdate_verification_of_another_period():
-    repo = InMemoryOperationalRepository()
-    feed = Feed()
+    feed = FloodReplay()
     story = report("flood", nov(11), "Floods damage 20 homes")
-    feed.items = (story,)
-    now = BACKFILL
-    ingest = NewsCandidateIngestion(feed, repo, clock=lambda: now)
-    await ingest.refresh()
-    service = projection(
-        repo, (episode(9, 12, 12), episode(24, 29, 28)), clock=lambda: now
-    )
+    await feed.poll(story)
+    service = feed.projection(episode(9, 12, 12), episode(24, 29, 28))
     query = ActiveIncidentsQuery(time_window_days=30)
     later, earlier = (await service.refresh(query)).incidents
-    assert earlier.detection.verified_at == now
+    assert earlier.detection.verified_at == feed.now
     assert later.detection.verified_at is None
 
-    now += timedelta(minutes=10)
-    feed.items = (replace(story, published_at=nov(28), updated_at=now),)
-    await ingest.refresh()
+    feed.now += NewsFeedScheduler.interval
+    await feed.poll(replace(story, published_at=nov(28), updated_at=feed.now))
     later, earlier = (await service.refresh(query)).incidents
     assert earlier.detection.verified_at is None
     assert later.detection.first_observed_at == BACKFILL
     assert later.detection.news_break_at == nov(28)
-    assert later.detection.verified_at == now
+    assert later.detection.verified_at == feed.now
 
 
 async def test_historical_news_coverage_needs_publication_inside_the_requested_dates():
-    repo = InMemoryOperationalRepository()
-    feed = Feed()
+    feed = FloodReplay()
     inside = report("inside", nov(12), "Floods destroy 20 homes")
-    feed.items = (replace(inside, published_at=None, indexed_at=nov(8)),)
-    await NewsCandidateIngestion(feed, repo, clock=lambda: nov(8)).refresh()
-    feed.items = (
+    feed.now = nov(8)
+    await feed.poll(replace(inside, published_at=None, indexed_at=feed.now))
+    feed.now = BACKFILL
+    await feed.poll(
         inside,
         report("later", nov(28), "Floods destroy 30 homes"),
         replace(report("index", None, "Floods destroy 40 homes"), indexed_at=nov(11)),
     )
-    await NewsCandidateIngestion(feed, repo, clock=lambda: BACKFILL).refresh()
-    service = projection(repo, ())
+    service = feed.projection()
     query = ActiveIncidentsQuery(
         view=IncidentView.HISTORICAL, occurrence_start=nov(9), occurrence_end=nov(12)
     )
