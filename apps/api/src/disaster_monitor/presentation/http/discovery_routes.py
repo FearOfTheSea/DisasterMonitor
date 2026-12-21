@@ -92,6 +92,14 @@ def scan_response(
     counts = Counter(e.disaster for e in occurrences)
     context = {e.disaster for e in run.events} - counts.keys()
     providers = _checked_providers(run)
+    # A finished collection can retain alternate coverage after some requests
+    # failed. Failures are scan-wide, with no reliable per-hazard attribution.
+    complete = run.status == "completed" and not run.truncated
+    detail = (
+        "Some acquisition requests failed. Retained reports remain unverified."
+        if run.failed_operations
+        else "Reports remain attributed and unverified."
+    )
     records: Counter[Disaster] = Counter()
     for report in run.reports:
         hazards = {m.disaster for m in report.mentions}
@@ -154,10 +162,10 @@ def scan_response(
             coverage=[
                 DisasterIncidentCoverageResponse(
                     disaster=disaster,
-                    state="degraded"
-                    if run.status in ("running", "incomplete")
-                    else "unavailable"
+                    state="unavailable"
                     if run.status == "failed"
+                    else "degraded"
+                    if not complete or run.failed_operations
                     else "events_found"
                     if counts[disaster]
                     else "no_matching_records",
@@ -167,9 +175,9 @@ def scan_response(
                         "Only context records were identified for this hazard. "
                         "No reported or ongoing occurrence was established."
                         if disaster in context
-                        else "Reports remain attributed and unverified."
+                        else detail
                     ),
-                    scan_complete=run.status == "completed",
+                    scan_complete=complete,
                     truncated=run.truncated,
                     records_seen=records[disaster],
                 )

@@ -22,6 +22,7 @@ from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.operations.sqlite_collection import (
     SQLiteCollectionJournal,
 )
+from disaster_monitor.presentation.http.discovery_routes import scan_response
 
 NOW = datetime(2026, 10, 19, 12, tzinfo=UTC)
 
@@ -501,6 +502,7 @@ async def test_unknown_publication_is_article_uncertainty_not_collection_failure
     assert result.status == "completed"
     assert result.collection.state == "finished"
     assert result.reports[0].eligibility == "unknown_publication"
+    assert any("1 report lacks a publication date" in issue for issue in result.issues)
     assert not result.events
     await service.aclose()
 
@@ -640,6 +642,11 @@ async def test_blocked_article_keeps_bounded_searches_and_actual_report_attribut
     assert result.collection.articles_unavailable == 1
     assert result.collection.leads_acquired == 2
     assert result.status == "completed"
+    snapshot = scan_response(result).snapshot
+    flood = next(c for c in snapshot.coverage if c.disaster.value == "flood")
+    assert flood.incident_count == 1
+    assert flood.state == "degraded"
+    assert flood.scan_complete and not flood.truncated
     await service.aclose()
 
 

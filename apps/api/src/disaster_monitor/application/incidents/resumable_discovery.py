@@ -17,6 +17,7 @@ from disaster_monitor.application.incidents.collection_planning import (
 )
 from disaster_monitor.application.incidents.discovery_report_versions import (
     assess_article_versions,
+    publication_notice,
 )
 from disaster_monitor.application.ports.collection import (
     COLLECTION_RATE_LIMIT_MINIMUM_SECONDS,
@@ -448,6 +449,8 @@ class ResumableDiscovery:
                 else "incomplete"
             )
             notices = progress.notices
+            if notice := publication_notice(reports):
+                notices = (*notices, notice)
             if interrupted and progress.can_continue:
                 notices = (*notices, _COLLECTION_INTERRUPTED)
             if progress.searches_pending or progress.articles_pending:

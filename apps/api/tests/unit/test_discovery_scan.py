@@ -182,7 +182,9 @@ def test_duplicates_syndication_and_separate_nearby_events():
     assert groups[0].geometry is None
 
 
-def test_unknown_dates_attach_only_to_an_already_eligible_explicit_event():
+async def test_unknown_dates_attach_only_to_an_already_eligible_explicit_event(
+    tmp_path,
+):
     first = article(event_key="event-a")
     unknown = replace(
         first,
@@ -190,11 +192,18 @@ def test_unknown_dates_attach_only_to_an_already_eligible_explicit_event():
             first.source, published_at=None, canonical_url="https://unknown.example/a"
         ),
     )
-    unrelated = replace(unknown, event_key="other")
-    interval = ReportingInterval.at_start(7, NOW)
-    groups = group_reports(
-        tuple(assess_article(a, interval) for a in (unknown, first, unrelated))
+    unrelated = replace(
+        unknown,
+        event_key="other",
+        source=replace(unknown.source, canonical_url="https://unknown.example/b"),
     )
+    interval = ReportingInterval.at_start(7, NOW)
+    result = await run_scan(
+        FileDiscoveryStore(tmp_path),
+        DiscoveryBatch(articles=(unknown, first, unrelated), successful_operations=1),
+    )
+    assert any("2 reports lack a publication date" in issue for issue in result.issues)
+    groups = result.events
     assert len(groups) == 1
     assert len(groups[0].reports) == 2
     assert any(r.article.source.published_at is None for r in groups[0].reports)

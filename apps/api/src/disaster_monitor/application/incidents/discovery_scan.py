@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from disaster_monitor.application.incidents.discovery_report_versions import (
     assess_article_versions,
+    publication_notice,
 )
 from disaster_monitor.application.incidents.discovery_reprocessing import (
     reprocess_retained_run,
@@ -348,16 +349,8 @@ class DiscoveryScanService:
                 status = "failed"
             elif run.failed_operations or run.truncated or run.issues:
                 status = "incomplete"
-            unknown = sum(r.eligibility == "unknown_publication" for r in run.reports)
-            if unknown:
-                run = replace(
-                    run,
-                    issues=(
-                        *run.issues,
-                        f"{unknown} reports have unknown publication times "
-                        "and are excluded from window results.",
-                    ),
-                )
+            if notice := publication_notice(run.reports):
+                run = replace(run, issues=(*run.issues, notice))
                 if status == "completed":
                     status = "incomplete"
             run = replace(run, status=status, finished_at=self._clock())

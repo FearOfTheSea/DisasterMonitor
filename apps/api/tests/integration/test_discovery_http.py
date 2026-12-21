@@ -90,6 +90,18 @@ def test_flood_forecasts_remain_visible_without_inflating_incident_counts(observ
     assert response.associated_event_count == 0
 
 
+def test_truncated_snapshot_cannot_claim_a_complete_empty_search():
+    run = DiscoveryRun(
+        str(uuid4()),
+        ReportingInterval.at_start(1, NOW),
+        status="completed",
+        truncated=True,
+    )
+    for coverage in scan_response(run).snapshot.coverage:
+        assert coverage.state == "degraded"
+        assert coverage.truncated and not coverage.scan_complete
+
+
 async def test_combined_episode_scope_survives_storage_and_http_projection(tmp_path):
     class Feed:
         source_id = "controlled"

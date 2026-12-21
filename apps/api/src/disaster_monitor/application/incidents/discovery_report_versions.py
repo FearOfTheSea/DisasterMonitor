@@ -14,6 +14,17 @@ from disaster_monitor.domain.discovery import (
 )
 
 
+def publication_notice(reports: tuple[AssessedReport, ...]) -> str | None:
+    missing = sum(report.eligibility == "unknown_publication" for report in reports)
+    if not missing:
+        return None
+    subject = "1 report lacks" if missing == 1 else f"{missing} reports lack"
+    return (
+        f"{subject} a publication date. Undated reports can supplement a matching "
+        "event but cannot establish that it falls within the reporting window."
+    )
+
+
 def _edition_order(article: DiscoveryArticle) -> tuple[datetime, bool, datetime, bool]:
     source = article.source
     published = (
