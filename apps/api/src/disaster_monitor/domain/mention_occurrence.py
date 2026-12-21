@@ -304,7 +304,8 @@ def occurrence_role(text: str, *, historical: bool = False) -> MentionRole:
     if _ONGOING.search(text):
         return "ongoing"
     # A reported impact establishes occurrence, without dating physical onset.
-    if has_counted_impact(without_denied_impacts(text)):
+    text = without_denied_impacts(text)
+    if has_counted_impact(text):
         if re.search(rf"\b(?:what if|if (?:flash )?{HEADLINE_HAZARD})\b", text, re.I):
             return "forecast"
         if counted_impact_years(text) or re.search(

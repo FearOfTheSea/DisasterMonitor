@@ -78,6 +78,11 @@ def test_scan_coverage_names_checked_acquisition_sources_without_article_worker(
         ("Floods destroy 500 homes in 2018", "historical", None),
         ("Floods kill 10 people in 2029", "uncertain", None),
         ("If floods leave 500 displaced", "forecast", None),
+        (
+            "Floods in Riverton never killed 300 people",
+            "uncertain",
+            "Floods kill 10",
+        ),
         ("Floods could destroy 500 homes", "forecast", None),
         (
             "Flood kills 0 people",

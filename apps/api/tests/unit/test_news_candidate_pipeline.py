@@ -438,6 +438,12 @@ async def test_precautionary_evacuations_and_denials_remain_observations(
         "Earthquake drill leaves 7 injured",
         "Wildfire could destroy 200 homes",
         "Flood leaves 0 homeless",
+        "Floods in Riverton Could Displace 300 Families",
+        "Floods in Riverton Never Displaced 500 People",
+        "Floods in Riverton Never Killed 300 People",
+        "Floods in Riverton Have Not Killed 300 People",
+        "Floods in Riverton: conflict displaces 500 families",
+        "Floods in Riverton, storms destroy 200 homes",
         "Zero families displaced by floods",
         "0,000 dead after floods",
         "Floods, 0 people displaced",
@@ -569,6 +575,12 @@ async def test_counted_impacts_keep_places_distinct_from_the_cause(story):
         "12 killed in floods near Riverton",
         "Four dead in floods near Riverton",
         "500 houses were destroyed in flash floods near Riverton",
+        "Floods in Riverton have displaced 300 families",
+        "Floods in New Delhi displace more than 500 families",
+        "Flooding across Quảng Ngãi destroys 300 homes",
+        "Earthquake near Antakya leaves 500 injured",
+        "Flash floods in San José kill 4 people",
+        "Floods in The Hague kill at least 10",
     )
     repo = InMemoryOperationalRepository()
     feed = BatchFeed(
@@ -587,7 +599,12 @@ async def test_counted_impacts_keep_places_distinct_from_the_cause(story):
     await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
     candidates = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
     assert {c.location: len(c.sources) for c in candidates} == {
-        "Riverton": 5,
+        "Riverton": 6,
+        "New Delhi": 1,
+        "Quảng Ngãi": 1,
+        "Antakya": 1,
+        "San José": 1,
+        "The Hague": 1,
         titles[2]: 1,
         titles[3]: 1,
     }

@@ -21,6 +21,7 @@ from disaster_monitor.domain.discovery_claim_scope import (
     scoped_disaster_text,
 )
 from disaster_monitor.domain.hazards.news_classification import (
+    ACTIVE_COUNTED_IMPACT,
     COUNTED_IMPACT,
     HEADLINE_HAZARD,
     classify_major_disaster_headline,
@@ -409,6 +410,9 @@ def _observation(
 def _location(title: str) -> str:
     # "In floods" describes the cause. Only look for a place outside that
     # phrase, keeping the full headline as the fallback when none is named.
+    active = ACTIVE_COUNTED_IMPACT.search(title)
+    if active and active["place"]:
+        return active["place"]
     context = COUNTED_IMPACT.sub(" ", title)
     for pattern in _LOCATION_PATTERNS:
         match = pattern.search(context)

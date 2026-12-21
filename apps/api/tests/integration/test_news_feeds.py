@@ -216,6 +216,9 @@ async def test_scheduled_flood_headlines_require_observed_impact():
         "Major flood destroys homes in Riverton",
         "Three people died in floods near Lakeside",
         "Two children drowned in flash floods near Hilltown",
+        "Flooding across Quảng Ngãi destroys 300 homes",
+        "Floods in New Delhi displace more than 500 families",
+        "1,000 people displaced by floods near Lakeside",
     )
     controls = (
         "Avís per risc de desbordament del barranc del Poio",
@@ -224,6 +227,9 @@ async def test_scheduled_flood_headlines_require_observed_impact():
         "Cảnh báo nước sông Hồng tràn bờ, nhiều tuyến đường ngập sâu",
         "Dự báo nhiều tuyến đường ở Huế có thể bị ngập sâu",
         "Major flood warning in Riverton",
+        "Flooding across Quảng Ngãi could destroy 300 homes",
+        "Floods in New Delhi may displace more than 500 families",
+        "If 1,000 people displaced by floods near Lakeside need help",
         "No one died in floods near Hilltown",
         "La Generalitat demana a la població que es quede a casa",
         "Không có tuyến đường nào bị ngập sâu ở Huế",

@@ -89,7 +89,8 @@ _DENIED_IMPACT = re.compile(
     r"reported|confirmed|known|forced|emergency|mass)){0,4} "
     r"(?:deaths?|dead|die[ds]?|drown(?:s|ed)?|killed|missing|"
     r"evacuat(?:ed|ions?)|displaced|injured)|"
-    r"(?:did not|didn['’]t|does not|doesn['’]t) kill|"
+    r"(?:never|not|didn['’]t|doesn['’]t|hasn['’]t|haven['’]t) (?:been )?"
+    r"(?:kill(?:ed)?|displace[ds]?|injure[ds]?|destroy(?:ed)?|damage[ds]?)|"
     rf"kill(?:s|ed)? (?:no (?:one|{HEADLINE_PEOPLE})|nobody|zero|0+))\b",
     re.I,
 )
@@ -119,13 +120,23 @@ COUNTED_IMPACT = re.compile(
     rf") (?:(?:a|an|the) )?(?:flash )?{HEADLINE_HAZARD}\b",
     re.I,
 )
-_ACTIVE_COUNTED_IMPACT = re.compile(
-    rf"\b{HEADLINE_HAZARD} (?:(?:have|has) )?(?:"
+# Allow a short named place between the hazard and its effect. Exclude
+# modal and negative verbs even when a publisher uses title case.
+_PLACE_WORD = (
+    r"(?!(?:may|might|could|should|would|will|never|not|no|can|to|has|have|"
+    r"expected|likely|possible|forecast|warning|risk|and|or)\b)"
+    r"(?-i:[A-ZÀ-ÖØ-ÞĐ])[\w’'-]*"
+)
+ACTIVE_COUNTED_IMPACT = re.compile(
+    rf"\b{HEADLINE_HAZARD} "
+    rf"(?:(?:in|across|near) (?P<place>{_PLACE_WORD}(?: {_PLACE_WORD}){{0,3}}) )?"
+    r"(?:(?:have|has) )?(?:"
     r"(?:burns?|destroys?|damages?|destroyed|damaged|burned) "
     rf"{_QUANTITY} {_BUILDINGS}|"
     rf"(?:displaces?|displaced) {_QUANTITY} (?:people|families|residents)|"
     rf"(?:leaves?|left) {_QUANTITY} (?:people )?(?:homeless|injured|displaced|dead)|"
-    rf"(?:kills?|killed) {_QUANTITY} {HEADLINE_PEOPLE})\b",
+    rf"(?:kills?|killed) {_QUANTITY}(?: {HEADLINE_PEOPLE}|"
+    r"(?=$|[,;:.!?]| (?:in|near|across)\b)))\b",
     re.I,
 )
 _REPORTED_IMPACT = re.compile(
@@ -161,14 +172,14 @@ def reported_regional_flood(text: str) -> bool:
 
 
 def has_counted_impact(text: str) -> bool:
-    return bool(COUNTED_IMPACT.search(text) or _ACTIVE_COUNTED_IMPACT.search(text))
+    return bool(COUNTED_IMPACT.search(text) or ACTIVE_COUNTED_IMPACT.search(text))
 
 
 def counted_impact_years(text: str) -> tuple[int, ...]:
     """Only years directly adjoining a counted impact, excluding comparison dates."""
     return tuple(
         int(year[1])
-        for pattern in (COUNTED_IMPACT, _ACTIVE_COUNTED_IMPACT)
+        for pattern in (COUNTED_IMPACT, ACTIVE_COUNTED_IMPACT)
         for match in pattern.finditer(text)
         if (
             year := re.match(
