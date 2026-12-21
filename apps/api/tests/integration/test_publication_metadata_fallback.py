@@ -87,3 +87,24 @@ def test_same_local_publication_day_can_be_refined_by_an_explicit_offset_clock()
     assert article.source.published_at == datetime.fromisoformat(
         "2026-10-30T00:15:00+08:00"
     )
+
+
+@pytest.mark.parametrize("key", ["article:published_time", "datePublished"])
+@pytest.mark.parametrize("first", ["unavailable", "2026-10-30 09:39", "2026-10-30"])
+def test_repeated_publisher_tag_can_supply_a_usable_clock(key, first):
+    stamp = "2026-10-30T00:15:00+08:00"
+    article = parse(
+        f'<meta property="{key}" content="{first}">'
+        f'<meta property="{key}" content="{stamp}">'
+    )
+    assert article.source.publication_precision == "exact"
+    assert article.source.published_at == datetime.fromisoformat(stamp)
+
+
+def test_repeated_update_is_not_a_publication_clock():
+    article = parse(
+        '<meta property="article:modified_time" content="unavailable">'
+        '<meta property="article:modified_time" content="2026-10-30T00:15:00Z">'
+    )
+    assert article.source.updated_at == datetime(2026, 10, 30, 0, 15, tzinfo=UTC)
+    assert article.source.published_at is None
