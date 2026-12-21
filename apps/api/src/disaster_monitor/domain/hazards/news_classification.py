@@ -83,12 +83,12 @@ HEADLINE_PEOPLE = (
 # Remove only the denied outcome so independent observed effects can still
 # qualify. The retained headline and publisher attribution stay unchanged.
 _DENIED_IMPACT = re.compile(
-    r"\b(?:(?:no(?: one)?|not one|nobody|none|zero|0+|without)"
+    r"\b(?:(?:no(?: one)?|not one|nobody|none|zero|(?<!\d[.,])0+(?:[.,]0+)*|without)"
     rf"(?: reports? of)?(?: (?P<hazard>{HEADLINE_HAZARD}))?"
     rf"(?: (?:{HEADLINE_PEOPLE}|were|was|are|is|have|has|been|"
     r"reported|confirmed|known|forced|emergency|mass)){0,4} "
     r"(?:deaths?|dead|die[ds]?|drown(?:s|ed)?|killed|missing|"
-    r"evacuat(?:ed|ions?)|displaced)|"
+    r"evacuat(?:ed|ions?)|displaced|injured)|"
     r"(?:did not|didn['’]t|does not|doesn['’]t) kill|"
     rf"kill(?:s|ed)? (?:no (?:one|{HEADLINE_PEOPLE})|nobody|zero|0+))\b",
     re.I,
@@ -104,19 +104,27 @@ _MAJOR_IMPACT = re.compile(
 # Require an explicit outcome for these additional signals. An evacuation is
 # evidence for a provisional lead, not a physical onset or a fatality count.
 _COUNT = r"[1-9]\d*(?:,\d{3})*"
-COUNTED_DEATHS = re.compile(
-    rf"\b(?!zero\b|0+\b){REPORTED_NUMBER} "
+_BUILDINGS = r"(?:homes|houses|buildings)"
+_PASSIVE = r"(?:(?:were|was|are|is|have been|has been) )?"
+_QUANTITY = rf"(?:(?:at least|more than|over|nearly|about) )?{_COUNT}"
+# Keep the counted subject, effect and causal hazard together. The whole
+# phrase can then be excluded from place extraction ("in floods").
+COUNTED_IMPACT = re.compile(
+    rf"\b(?!zero\b|0+\b){REPORTED_NUMBER} (?:"
     rf"(?:{HEADLINE_PEOPLE} )?(?:(?:have|has) )?"
-    r"(?:die[ds]?|drown(?:s|ed)?) (?:in|during|after|as|when|battling) "
-    rf"(?:(?:a|an|the) )?(?:flash )?{HEADLINE_HAZARD}\b",
+    r"(?:die[ds]?|drown(?:s|ed)?) (?:in|during|after|as|when|battling)|"
+    rf"(?:(?:{HEADLINE_PEOPLE}|families) )?{_PASSIVE}"
+    r"(?:displaced|injured|killed|dead) (?:by|in|after|during|following)|"
+    rf"{_BUILDINGS} {_PASSIVE}(?:destroyed|damaged|burned) (?:by|in|during)"
+    rf") (?:(?:a|an|the) )?(?:flash )?{HEADLINE_HAZARD}\b",
     re.I,
 )
 _REPORTED_IMPACT = re.compile(
-    rf"\b(?:{HEADLINE_HAZARD} (?:"
+    rf"\b(?:{HEADLINE_HAZARD} (?:(?:have|has) )?(?:"
     r"(?:burns?|destroys?|damages?|destroyed|damaged|burned) "
-    rf"{_COUNT} (?:homes|houses|buildings)|"
-    rf"(?:displaces?|displaced) {_COUNT} (?:people|families|residents)|"
-    rf"(?:leaves?|left) {_COUNT} (?:people )?(?:homeless|injured|displaced))|"
+    rf"{_QUANTITY} {_BUILDINGS}|"
+    rf"(?:displaces?|displaced) {_QUANTITY} (?:people|families|residents)|"
+    rf"(?:leaves?|left) {_QUANTITY} (?:people )?(?:homeless|injured|displaced))|"
     rf"(?:thousands|hundreds) flee (?:a |the )?{HEADLINE_HAZARD}|"
     rf"{_COUNT} người (?:mất tích|được sơ tán)|"
     rf"oblig(?:an?|aron|ó) a evacuar a {_COUNT} personas|"
@@ -149,7 +157,7 @@ def reported_regional_flood(text: str) -> bool:
 
 def reported_headline_impact(title: str) -> bool:
     return bool(
-        COUNTED_DEATHS.search(title)
+        COUNTED_IMPACT.search(title)
         or _REPORTED_IMPACT.search(title)
         or reported_regional_flood(title)
     )

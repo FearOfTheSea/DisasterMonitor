@@ -21,7 +21,7 @@ from disaster_monitor.domain.discovery_claim_scope import (
     scoped_disaster_text,
 )
 from disaster_monitor.domain.hazards.news_classification import (
-    COUNTED_DEATHS,
+    COUNTED_IMPACT,
     HEADLINE_HAZARD,
     classify_major_disaster_headline,
     reported_headline_impact,
@@ -49,7 +49,8 @@ _CAUTION = re.compile(
     r"\b(?:warnings?|alerts?|watches|watch|advisories|advisory|risks?|threats?|"
     r"forecasts?|drills?|exercises?|possible|potential|may(?!\s+\d)|might|would|could|will|"
     r"anniversary|years? ago|scenarios?|simulations?|models? (?:shows?|predicts?)|"
-    rf"if (?:at least )?{REPORTED_NUMBER}|what if|last year|"
+    rf"if (?:(?:at least|over|more than|nearly|about) )?{REPORTED_NUMBER}|"
+    r"what if|last year|every year|each year|annually|"
     r"before (?:it|they) (?:strikes?|hits?)|"
     r"(?:deny|denies|denied) (?:reports?|claims?)(?: that| of)|"
     r"no evidence (?:that|of)|"
@@ -61,6 +62,7 @@ _CAUTION = re.compile(
     r"(?:did not|didn’t|didn't) (?:occur|happen|strike|hit))\b",
     re.I,
 )
+_HAZARD_YEAR = re.compile(rf"\b{HEADLINE_HAZARD} (?:in|of) ((?:19|20)\d{{2}})\b", re.I)
 _INDEX_IMPACT = re.compile(
     r"\b(?:kills?|dead|deaths?|evacuated|displaced|missing|"
     rf"{HEADLINE_HAZARD} (?:burns|destroys|damages) (?:homes|houses|buildings)|"
@@ -84,7 +86,11 @@ def _promotion(observation: NewsObservation) -> tuple[Disaster, datetime] | None
         title = scoped_disaster_text(title, title, disaster)
         if classify_major_disaster_headline(title) != disaster:
             return None
-    if _CAUTION.search(title):
+    # Allow a previous-year report to arrive across the New Year boundary.
+    if _CAUTION.search(title) or any(
+        int(year) not in (clock.year - 1, clock.year)
+        for year in _HAZARD_YEAR.findall(title)
+    ):
         return None
     role = occurrence_role(title)
     if role in ("forecast", "historical"):
@@ -406,7 +412,7 @@ def _observation(
 def _location(title: str) -> str:
     # "In floods" describes the cause. Only look for a place outside that
     # phrase, keeping the full headline as the fallback when none is named.
-    context = COUNTED_DEATHS.sub(" ", title)
+    context = COUNTED_IMPACT.sub(" ", title)
     for pattern in _LOCATION_PATTERNS:
         match = pattern.search(context)
         if match:

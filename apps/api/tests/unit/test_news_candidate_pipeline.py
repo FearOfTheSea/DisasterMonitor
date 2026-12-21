@@ -438,6 +438,26 @@ async def test_precautionary_evacuations_and_denials_remain_observations(
         "Earthquake drill leaves 7 injured",
         "Wildfire could destroy 200 homes",
         "Flood leaves 0 homeless",
+        "Zero families displaced by floods",
+        "0,000 dead after floods",
+        "Floods, 0 people displaced",
+        "0 people injured after earthquake",
+        "No homes destroyed by wildfires",
+        "No one injured after earthquake near Riverton",
+        "Not one person injured by flooding",
+        "400 families displaced by floods every year",
+        "1,000 homes destroyed in floods in 2018",
+        "1,000 homes destroyed in floods in 2029",
+        "What happens if more than 300 families displaced by floods require shelter?",
+        "Forecast: 200 homes destroyed by wildfires",
+        "Drill simulates 50 people injured in a quake",
+        "More than 300 people displaced by conflict seek shelter from floods",
+        "200 cattle displaced by flooding",
+        "Up to 200 homes could be destroyed by floods",
+        "If 300 families displaced by floods need food, how can we help?",
+        "At least 100 homes feared destroyed by floods",
+        "Three homes damaged in a fire after earthquake",
+        "Floods displace more than 200 cattle",
         "No deaths reported after earthquake",
         "No reports of deaths after the earthquake",
         "No flood deaths in Riverton",
@@ -506,6 +526,21 @@ async def test_precautionary_evacuations_and_denials_remain_observations(
         "Flash floods displace 200 families",
         "Flood leaves 200 homeless",
         "Quake leaves 7 injured",
+        "More than 3,000 people displaced by floods in Riverton",
+        "1,000 dead after floods",
+        "No deaths as 3,000 people displaced by floods",
+        "1,000 homes destroyed in floods in 2026",
+        "200,000 evacuated in wildfire",
+        "1,000,000 residents missing after earthquake",
+        "3,200 displaced after flash flooding near Riverton",
+        "15 families displaced by wildfires",
+        "40 people injured after earthquake in Riverton",
+        "At least 100 residents have been displaced by flooding",
+        "Over 600 homes destroyed by wildfires near Riverton",
+        "Flash floods displace more than 500 families",
+        "Floods leave at least 200 homeless",
+        "Wildfire destroys over 30 homes",
+        "Floods have displaced 1200 residents in Kathmandu",
         "Four die in floods as officials investigate if a dam failed",
         "5 die after earthquake strikes Riverton",
         "At least 12 people have died in the landslide",
@@ -524,12 +559,15 @@ async def test_indexed_headline_reports_physical_impact(story, title):
     assert result.candidates_inserted == 1
 
 
-async def test_counted_deaths_keep_places_distinct_from_the_cause(story):
+async def test_counted_impacts_keep_places_distinct_from_the_cause(story):
     titles = (
         "Four people died in flash floods near Riverton",
         "Two children drown in floods in Riverton",
         "Five people died in floods",
         "Six people died in floods",
+        "12 killed in floods near Riverton",
+        "Four dead in floods near Riverton",
+        "500 houses were destroyed in flash floods near Riverton",
     )
     repo = InMemoryOperationalRepository()
     feed = BatchFeed(
@@ -548,7 +586,7 @@ async def test_counted_deaths_keep_places_distinct_from_the_cause(story):
     await NewsCandidateIngestion(feed, repo, clock=lambda: NOW).refresh()
     candidates = await repo.latest_incident_candidates(since=NOW - timedelta(days=1))
     assert {c.location: len(c.sources) for c in candidates} == {
-        "Riverton": 2,
+        "Riverton": 5,
         titles[2]: 1,
         titles[3]: 1,
     }
