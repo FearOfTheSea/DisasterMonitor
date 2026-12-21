@@ -3,7 +3,7 @@
 import re
 import unicodedata
 
-from disaster_monitor.domain.disaster_types import Disaster
+from disaster_monitor.domain.disaster_types import Disaster, EventTimePrecision
 from disaster_monitor.domain.hazards.nonliteral_hazards import (
     mask_nonliteral_hazard_context,
 )
@@ -12,6 +12,8 @@ from disaster_monitor.domain.hazards.regional_vocabulary import (
     REGIONAL_HAZARDS,
     TURKISH_LANDSLIDE_ENDING,
     UNSEGMENTED_HAZARDS,
+    VIETNAMESE_LOCALITY,
+    VIETNAMESE_ROAD_EFFECT,
 )
 from disaster_monitor.domain.regional_accounts import regional_fatality_account
 from disaster_monitor.domain.reported_number_wording import REPORTED_NUMBER
@@ -156,7 +158,7 @@ _UNCONFIRMED_FLOOD = re.compile(
     r"cap carretera|si (?:el (?:riu|barranc)|la rambla|es desborda)|cada any|"
     r"(?:không|chưa) (?:(?:còn|từng) )?"
     r"(?:(?:có|ghi nhận) (?:tuyến )?đường|(?:bị )?ngập|tràn)|"
-    r"hết ngập)\b",
+    r"(?:dễ|thường|từng) (?:bị )?ngập|mỗi năm|hằng năm|hàng năm|hết ngập)\b",
     re.I,
 )
 
@@ -164,6 +166,31 @@ _UNCONFIRMED_FLOOD = re.compile(
 def without_denied_impacts(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     return _DENIED_IMPACT.sub(r" \g<hazard> ", text)
+
+
+_FLOOD_PLACE = re.compile(
+    rf"\b(?:đường\s+({VIETNAMESE_LOCALITY})\s+{VIETNAMESE_ROAD_EFFECT}\b|"
+    rf"(?:tràn bờ|{VIETNAMESE_ROAD_EFFECT})\s+({VIETNAMESE_LOCALITY})[.!]?\s*$)",
+    re.I,
+)
+
+
+def uses_occurrence_window(disaster: Disaster, precision: EventTimePrecision) -> bool:
+    """Flood reports can corroborate a measured period across publication days."""
+    return disaster is Disaster.FLOOD and precision is EventTimePrecision.RANGE
+
+
+def regional_flood_place(title: str) -> str | None:
+    """Compare a qualified locality only when directly tied to the impact."""
+    title = unicodedata.normalize("NFC", title)
+    places = _FLOOD_PLACE.findall(title)
+    if len(places) != 1 or not reported_regional_flood(title):
+        return None
+    before, after = places[0]
+    place = re.sub(
+        r"^(?:ở|tại)\s+(?:(?:xã|huyện|phường)\s+)?", "", before or after, flags=re.I
+    )
+    return re.sub(r",\s+tỉnh\s+", ", ", place, flags=re.I)
 
 
 def reported_regional_flood(text: str) -> bool:

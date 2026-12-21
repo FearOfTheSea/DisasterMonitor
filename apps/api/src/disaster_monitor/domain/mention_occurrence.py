@@ -291,7 +291,9 @@ def has_later_physical_occurrence(text: str) -> bool:
 
 def occurrence_role(text: str, *, historical: bool = False) -> MentionRole:
     text = unicodedata.normalize("NFC", text)
-    if historical or re.search(r"\b(?:năm ngoái|l[’']any passat)\b", text, re.I):
+    if historical or re.search(
+        r"\b(?:năm ngoái|nhìn lại|l[’']any passat)\b", text, re.I
+    ):
         return "historical"
     if _ADVISORY.search(text) and not disasters_in_text(_ADVISORY.sub(" ", text)):
         return "forecast"

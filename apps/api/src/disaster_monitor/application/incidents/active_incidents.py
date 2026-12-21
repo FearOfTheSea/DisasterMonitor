@@ -85,6 +85,7 @@ from disaster_monitor.domain.event_identifiers import (
     EventIdentifierRole,
     event_identifier_role,
 )
+from disaster_monitor.domain.hazards.news_classification import uses_occurrence_window
 from disaster_monitor.domain.hazards.taxonomy import DEFAULT_HAZARD_TAXONOMY
 from disaster_monitor.domain.news import IncidentCandidateStatus
 
@@ -348,13 +349,16 @@ class ActiveIncidentsService:
                 ),
             )
         )
+        # A history slice can start midway through a measured flood. Keep
+        # earlier corroboration attached to the same provider occurrence.
+        news_start = bounded_query.occurrence_start or now - timedelta(
+            days=bounded_query.acquisition_days
+        )
+        for incident in provider_incidents:
+            if uses_occurrence_window(incident.disaster, incident.event_time_precision):
+                news_start = min(news_start, incident.event_time)
         candidates = (
-            await self._candidate_store.latest_incident_candidates(
-                since=(
-                    bounded_query.occurrence_start
-                    or now - timedelta(days=bounded_query.acquisition_days)
-                )
-            )
+            await self._candidate_store.latest_incident_candidates(since=news_start)
             if self._candidate_store is not None
             else ()
         )

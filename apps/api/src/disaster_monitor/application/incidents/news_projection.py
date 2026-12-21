@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import datetime
 
@@ -11,8 +11,15 @@ from disaster_monitor.application.incidents.models import (
     DisasterIncidentCoverage,
     IncidentCoverageState,
 )
-from disaster_monitor.domain.disaster import ProviderTier
-from disaster_monitor.domain.disaster_types import ObservationKind
+from disaster_monitor.domain.disaster import ProviderTier, SourceAuthority
+from disaster_monitor.domain.disaster_types import (
+    ObservationKind,
+)
+from disaster_monitor.domain.events import EventGeometryKind
+from disaster_monitor.domain.hazards.news_classification import (
+    regional_flood_place,
+    uses_occurrence_window,
+)
 from disaster_monitor.domain.news import (
     IncidentCandidate,
     IncidentCandidateStatus,
@@ -58,6 +65,7 @@ def merge_news_candidates(
         if item.news_candidate_id or item.is_news_candidate
     }
     pending = []
+    episodes: dict[int, list[IncidentCandidate]] = defaultdict(list)
     for candidate in candidates:
         if candidate.status is IncidentCandidateStatus.REJECTED:
             continue
@@ -70,9 +78,19 @@ def merge_news_candidates(
             if published is not None
             and _candidate_matches_incident(candidate, incident, published)
         ]
-        pending.append(
-            (candidate, published, matches[0] if len(matches) == 1 else None)
-        )
+        match = matches[0] if len(matches) == 1 else None
+        if match is not None and uses_occurrence_window(
+            candidate.disaster, incidents[match].event_time_precision
+        ):
+            episodes[match].append(candidate)
+        else:
+            pending.append((candidate, published, match))
+
+    # Day-keyed leads can corroborate one measured period. Combine only
+    # their projection, leaving each source revision in the news ledger.
+    for index, reports in episodes.items():
+        combined = _episode_evidence(reports)
+        pending.append((combined, earliest_publication(combined.sources), index))
 
     # Each provider row carries one candidate ID and detection timeline.
     # Competing reports must not overwrite one another in iteration order.
@@ -185,20 +203,69 @@ def coverage_with_news_candidates(
     return tuple(result)
 
 
+def _episode_evidence(reports: list[IncidentCandidate]) -> IncidentCandidate:
+    if len(reports) == 1:
+        return reports[0]
+    first = min(
+        reports,
+        key=lambda r: (
+            r.first_observed_at,
+            r.candidate_created_at,
+            r.news_break_at,
+            r.candidate_id,
+        ),
+    )
+    return replace(
+        first,
+        sources=tuple(s for report in reports for s in report.sources),
+        news_break_at=min(r.news_break_at for r in reports),
+    )
+
+
 def _candidate_matches_incident(
     candidate: IncidentCandidate, incident: ActiveIncident, published: datetime
 ) -> bool:
     if candidate.disaster is not incident.disaster:
         return False
-    if abs((published - incident.event_time).total_seconds()) > 72 * 3600:
+    period = uses_occurrence_window(incident.disaster, incident.event_time_precision)
+    if period:
+        # A report must fall within one independently located occurrence.
+        # Neither a nearby date nor an estimated point establishes identity.
+        end = incident.event_time_end
+        geometry = incident.geometry
+        if (
+            end is None
+            or incident.observation_kind is not ObservationKind.PHYSICAL_EVENT
+            or incident.source_authority
+            not in (
+                SourceAuthority.NATIONAL_AUTHORITY,
+                SourceAuthority.SCIENTIFIC_AUTHORITY,
+            )
+            or geometry is None
+            or geometry.kind is not EventGeometryKind.POINT
+            or geometry.estimated
+            or not all(
+                source.publication_precision == "exact"
+                and source.published_at is not None
+                and incident.event_time <= source.published_at < end
+                for source in candidate.sources
+            )
+        ):
+            return False
+    elif abs((published - incident.event_time).total_seconds()) > 72 * 3600:
         return False
     # Shared administrative terms cannot resolve contradictory place names.
     # Allow a provider to add context around the complete reported place.
+    location = candidate.location
+    if period:
+        location = regional_flood_place(location) or location
     short, long = sorted(
-        (_place_words(candidate.location), _place_words(incident.location)), key=len
+        (_place_words(location), _place_words(incident.location)), key=len
     )
     if len({word for word in short if len(word) >= 4}) < 2:
         return False
+    if period:
+        return short == long
     return f" {' '.join(short)} " in f" {' '.join(long)} "
 
 

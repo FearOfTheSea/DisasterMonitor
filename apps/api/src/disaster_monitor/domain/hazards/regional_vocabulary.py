@@ -57,6 +57,12 @@ SPANISH_RIVER_RISE = (
 # Keep a watercourse or road next to the reported effect. An overflowing
 # venue or a generic instruction to stay indoors is not flood evidence.
 _OVERFLOW = r"(?:es desborda|s['’]ha desbordat)"
+_VN_NAME = r"[\w'-]+(?:\s+[\w'-]+){0,3}?"
+VIETNAMESE_LOCALITY = (
+    rf"(?:ở|tại)\s+(?:(?:xã|huyện|phường)\s+)?{_VN_NAME},\s+"
+    rf"(?:tỉnh\s+)?{_VN_NAME}"
+)
+VIETNAMESE_ROAD_EFFECT = r"(?:ngập (?:sâu|nặng)|bị ngập|chìm trong biển nước)"
 REGIONAL_FLOOD_IMPACT = (
     r"(?:riu|barranc|rambla)(?:\s+[\w’'-]+){0,5}\s+"
     rf"{_OVERFLOW}|{_OVERFLOW} (?:el (?:riu|barranc)|la rambla)|"
@@ -64,8 +70,8 @@ REGIONAL_FLOOD_IMPACT = (
     r"inund(?:a|en|at) (?:les |diverses )?(?:carreteres|vies|carrers)|"
     r"sông(?:\s+[\w'-]+){0,4}\s+(?:đã )?tràn bờ|"
     r"gây ngập (?:nhiều |các |hàng loạt )?tuyến đường|"
-    r"đường(?:\s+[\w'-]+){0,5}\s+"
-    r"(?:ngập (?:sâu|nặng)|bị ngập|chìm trong biển nước)"
+    rf"đường(?:(?:\s+[\w'-]+){{0,5}}|\s+{VIETNAMESE_LOCALITY})\s+"
+    rf"{VIETNAMESE_ROAD_EFFECT}"
 )
 
 REGIONAL_HAZARDS = {

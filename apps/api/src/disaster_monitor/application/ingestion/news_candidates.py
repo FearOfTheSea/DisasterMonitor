@@ -30,6 +30,7 @@ from disaster_monitor.domain.hazards.news_classification import (
     without_denied_impacts,
 )
 from disaster_monitor.domain.mention_occurrence import occurrence_role
+from disaster_monitor.domain.mention_time import MONTH_WORDING
 from disaster_monitor.domain.news import (
     IncidentCandidate,
     IncidentCandidateStatus,
@@ -47,10 +48,17 @@ class NewsIngestionResult:
     candidates_inserted: int
 
 
+_MONTH = rf"(?:{MONTH_WORDING})"
+_DAY_RANGE = r"\d{1,2}\s*(?:[-–—]|to)\s*\d{1,2}"
+_MULTIPLE_PERIODS = re.compile(
+    rf"\b{_MONTH}\s+{_DAY_RANGE}\s*(?:and|&|,)\s*(?:{_MONTH}\s+)?{_DAY_RANGE}\b",
+    re.I,
+)
 _CAUTION = re.compile(
     r"\b(?:warnings?|alerts?|watches|watch|advisories|advisory|risks?|threats?|"
     r"forecasts?|drills?|exercises?|possible|potential|may(?!\s+\d)|might|would|could|will|"
-    r"anniversary|years? ago|scenarios?|simulations?|models? (?:shows?|predicts?)|"
+    r"anniversary|retrospectives?|looking back at|years? ago|"
+    r"scenarios?|simulations?|models? (?:shows?|predicts?)|"
     rf"if (?:(?:at least|over|more than|nearly|about) )?{REPORTED_NUMBER}|"
     r"what if|last year|every year|each year|annually|"
     r"before (?:it|they) (?:strikes?|hits?)|"
@@ -78,6 +86,10 @@ def _promotion(observation: NewsObservation) -> tuple[Disaster, datetime] | None
     item = observation.item
     clock = observation.evidence_time
     if clock is None or clock > observation.observed_at:
+        return None
+    # One publication cannot anchor a separate incident for a retrospective
+    # spanning multiple occurrence windows. Keep the original observation.
+    if _MULTIPLE_PERIODS.search(item.title):
         return None
     title = without_denied_impacts(item.title)
     disaster = classify_major_disaster_headline(title)
