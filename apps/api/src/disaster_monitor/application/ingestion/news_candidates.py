@@ -21,11 +21,10 @@ from disaster_monitor.domain.discovery_claim_scope import (
     scoped_disaster_text,
 )
 from disaster_monitor.domain.hazards.news_classification import (
-    ACTIVE_COUNTED_IMPACT,
-    COUNTED_IMPACT,
     HEADLINE_HAZARD,
     classify_major_disaster_headline,
     counted_impact_years,
+    headline_location,
     reported_headline_impact,
     without_denied_impacts,
 )
@@ -114,14 +113,6 @@ def _promotion(observation: NewsObservation) -> tuple[Disaster, datetime] | None
     return None
 
 
-_LOCATION_PATTERNS = (
-    re.compile(r"\b(?:near|in|across)\s+([^:;]+?)(?:\s+(?:as|after|amid)\b|$)", re.I),
-    re.compile(
-        r"\b(?:hits?|strikes?|forces evacuations near)\s+([^:;]+?)"
-        r"(?:\s+(?:as|after|amid)\b|$)",
-        re.I,
-    ),
-)
 _EVENT_NOISE = frozenset(
     "a an and as after amid across forces in near of on the to wildfire fire "
     "flood flooding earthquake quake landslide mudslide hurricane typhoon "
@@ -282,7 +273,7 @@ def _prior_candidate_id(
     signal = _promotion(edition)
     if not signal or signal[0] != disaster:
         return None
-    identity = _candidate_id(disaster, _location(edition.item.title), signal[1])
+    identity = _candidate_id(disaster, headline_location(edition.item.title), signal[1])
     prior = latest.get(identity)
     if prior and any(
         source.source_id == edition.source_id
@@ -302,7 +293,7 @@ def _candidate(
     prior_id: str | None,
 ) -> IncidentCandidate | None:
     item = observation.item
-    location = _location(item.title)
+    location = headline_location(item.title)
     candidate_id = prior_id or _candidate_id(disaster, location, clock)
     existing = latest.get(candidate_id)
     source = SourceReference(
@@ -411,23 +402,6 @@ def _observation(
         item=item,
         observed_at=observed_at,
     )
-
-
-def _location(title: str) -> str:
-    # "In floods" describes the cause. Only look for a place outside that
-    # phrase, keeping the full headline as the fallback when none is named.
-    title = unicodedata.normalize("NFC", title)
-    active = ACTIVE_COUNTED_IMPACT.search(title)
-    if active and active["place"]:
-        return active["place"]
-    context = COUNTED_IMPACT.sub(" ", title)
-    for pattern in _LOCATION_PATTERNS:
-        match = pattern.search(context)
-        if match:
-            value = match.group(1).strip(" .,-")
-            if value:
-                return value
-    return title.strip()
 
 
 def _candidate_id(disaster: Disaster, location: str, clock: datetime) -> str:

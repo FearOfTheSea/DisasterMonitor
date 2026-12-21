@@ -231,3 +231,59 @@ async def test_wider_evidence_lookup_does_not_expand_news_coverage():
     assert flood.incident_count == 1
     assert not any("Provisional news" in warning for warning in snapshot.warnings)
     assert len(await repo.latest_incident_candidates(since=nov(24))) == 2
+
+
+async def test_corrected_location_cannot_verify_another_story_at_the_old_place():
+    repo = InMemoryOperationalRepository()
+    feed = Feed()
+    original = report("road", nov(11), "Floods damage 20 homes")
+    feed.items = (original, report("families", nov(11), "Floods displace 100 families"))
+    now = BACKFILL
+    ingest = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    await ingest.refresh()
+    now += timedelta(minutes=10)
+    feed.items = (
+        replace(
+            original,
+            title="Floods damage 20 homes in Bình Sơn, Quảng Ngãi",
+            updated_at=now,
+        ),
+    )
+    await ingest.refresh()
+    event = replace(episode(9, 12, 12), location="Bình Sơn, Quảng Ngãi")
+    snapshot = await projection(repo, (event,), clock=lambda: now).refresh(
+        ActiveIncidentsQuery(time_window_days=30)
+    )
+    (provider,) = [i for i in snapshot.incidents if not i.is_news_candidate]
+    assert provider.evidence_sources == (event.source,)
+    (unresolved,) = [i for i in snapshot.incidents if i.is_news_candidate]
+    assert {s.title for s in unresolved.evidence_sources} == {
+        feed.items[0].title,
+        f"Floods displace 100 families in {PLACE}",
+    }
+
+
+async def test_publisher_correction_cannot_backdate_verification_of_another_period():
+    repo = InMemoryOperationalRepository()
+    feed = Feed()
+    story = report("flood", nov(11), "Floods damage 20 homes")
+    feed.items = (story,)
+    now = BACKFILL
+    ingest = NewsCandidateIngestion(feed, repo, clock=lambda: now)
+    await ingest.refresh()
+    service = projection(
+        repo, (episode(9, 12, 12), episode(24, 29, 28)), clock=lambda: now
+    )
+    query = ActiveIncidentsQuery(time_window_days=30)
+    later, earlier = (await service.refresh(query)).incidents
+    assert earlier.detection.verified_at == now
+    assert later.detection.verified_at is None
+
+    now += timedelta(minutes=10)
+    feed.items = (replace(story, published_at=nov(28), updated_at=now),)
+    await ingest.refresh()
+    later, earlier = (await service.refresh(query)).incidents
+    assert earlier.detection.verified_at is None
+    assert later.detection.first_observed_at == BACKFILL
+    assert later.detection.news_break_at == nov(28)
+    assert later.detection.verified_at == now

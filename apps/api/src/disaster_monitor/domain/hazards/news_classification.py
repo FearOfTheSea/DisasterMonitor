@@ -182,6 +182,14 @@ def without_denied_impacts(text: str) -> str:
     return _DENIED_IMPACT.sub(r" \g<hazard> ", text)
 
 
+_LOCATION_PATTERNS = (
+    re.compile(r"\b(?:near|in|across)\s+([^:;]+?)(?:\s+(?:as|after|amid)\b|$)", re.I),
+    re.compile(
+        r"\b(?:hits?|strikes?|forces evacuations near)\s+([^:;]+?)"
+        r"(?:\s+(?:as|after|amid)\b|$)",
+        re.I,
+    ),
+)
 _FLOOD_PLACE = re.compile(
     rf"\b(?:đường\s+({VIETNAMESE_LOCALITY})\s+{VIETNAMESE_ROAD_EFFECT}\b|"
     rf"(?:tràn bờ|{VIETNAMESE_ROAD_EFFECT})\s+({VIETNAMESE_LOCALITY})[.!]?\s*$)",
@@ -192,6 +200,23 @@ _FLOOD_PLACE = re.compile(
 def uses_occurrence_window(disaster: Disaster, precision: EventTimePrecision) -> bool:
     """Flood reports can corroborate a measured period across publication days."""
     return disaster is Disaster.FLOOD and precision is EventTimePrecision.RANGE
+
+
+def headline_location(title: str) -> str:
+    # "In floods" describes the cause. Only look for a place outside that
+    # phrase, keeping the full headline as the fallback when none is named.
+    title = unicodedata.normalize("NFC", title)
+    active = ACTIVE_COUNTED_IMPACT.search(title)
+    if active and active["place"]:
+        return active["place"]
+    context = COUNTED_IMPACT.sub(" ", title)
+    for pattern in _LOCATION_PATTERNS:
+        match = pattern.search(context)
+        if match:
+            value = match.group(1).strip(" .,-")
+            if value:
+                return value
+    return title.strip()
 
 
 def regional_flood_place(title: str) -> str | None:

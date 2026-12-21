@@ -17,6 +17,7 @@ from disaster_monitor.domain.disaster_types import (
 )
 from disaster_monitor.domain.events import EventGeometryKind
 from disaster_monitor.domain.hazards.news_classification import (
+    headline_location,
     regional_flood_place,
     uses_occurrence_window,
 )
@@ -61,7 +62,7 @@ def merge_news_candidates(
 ) -> tuple[ActiveIncident, ...]:
     merged = list(incidents)
     previous_by_id = {
-        (item.disaster, item.news_candidate_id or item.event_id): item.detection
+        (item.disaster, item.news_candidate_id or item.event_id): item
         for item in previous_incidents
         if item.news_candidate_id or item.is_news_candidate
     }
@@ -100,23 +101,13 @@ def merge_news_candidates(
     for candidate, published, match_index in pending:
         if match_index is not None and claims[match_index] > 1:
             match_index = None
-        previous = previous_by_id.get(
-            (candidate.disaster, candidate.candidate_id), IncidentDetectionTimeline()
-        )
-        timeline = IncidentDetectionTimeline(
-            news_break_at=published if published == candidate.news_break_at else None,
-            first_observed_at=candidate.first_observed_at,
-            # Revision creation orders the ledger. The timeline records when
-            # this candidate first existed, even after new publisher edits.
-            candidate_created_at=previous.candidate_created_at
-            or candidate.candidate_created_at,
-            verified_at=(
-                previous.verified_at or candidate.verified_at or visible_at
-                if match_index is not None
-                else candidate.verified_at
-            ),
-            monitor_visible_at=previous.monitor_visible_at or visible_at,
-            assistant_ready_at=previous.assistant_ready_at or visible_at,
+        prior = previous_by_id.get((candidate.disaster, candidate.candidate_id))
+        timeline = _detection_timeline(
+            candidate,
+            published,
+            incidents[match_index] if match_index is not None else None,
+            prior,
+            visible_at,
         )
         if match_index is not None:
             incident = incidents[match_index]
@@ -205,6 +196,40 @@ def coverage_with_news_candidates(
     return tuple(result)
 
 
+def _detection_timeline(
+    candidate: IncidentCandidate,
+    published: datetime | None,
+    matched: ActiveIncident | None,
+    prior: ActiveIncident | None,
+    visible_at: datetime,
+) -> IncidentDetectionTimeline:
+    previous = prior.detection if prior else IncidentDetectionTimeline()
+    # Detection follows the story. Verification belongs to the specific
+    # provider occurrence that corroborated it before a publisher edit.
+    verified_at = candidate.verified_at
+    if matched is not None:
+        if (
+            prior
+            and prior.event_id == matched.event_id
+            and prior.source.source_id == matched.source.source_id
+            and published is not None
+            and _candidate_matches_incident(candidate, prior, published)
+        ):
+            verified_at = previous.verified_at or verified_at
+        verified_at = verified_at or visible_at
+    return IncidentDetectionTimeline(
+        news_break_at=published if published == candidate.news_break_at else None,
+        first_observed_at=candidate.first_observed_at,
+        # Revision creation orders the ledger. The timeline records when
+        # this candidate first existed, even after new publisher edits.
+        candidate_created_at=previous.candidate_created_at
+        or candidate.candidate_created_at,
+        verified_at=verified_at,
+        monitor_visible_at=previous.monitor_visible_at or visible_at,
+        assistant_ready_at=previous.assistant_ready_at or visible_at,
+    )
+
+
 def _episode_evidence(reports: list[IncidentCandidate]) -> IncidentCandidate:
     if len(reports) == 1:
         return reports[0]
@@ -267,7 +292,13 @@ def _candidate_matches_incident(
     if len({word for word in short if len(word) >= 4}) < 2:
         return False
     if period:
-        return short == long
+        # A correction can move one story without moving the other sources
+        # in its day-keyed candidate. Every headline must support this place.
+        return short == long and all(
+            _place_words(regional_flood_place(s.title) or headline_location(s.title))
+            == short
+            for s in candidate.sources
+        )
     return f" {' '.join(short)} " in f" {' '.join(long)} "
 
 
