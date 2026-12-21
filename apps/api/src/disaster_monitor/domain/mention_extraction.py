@@ -710,7 +710,9 @@ def _extract_section_mentions(
                 if event_time
                 else None,
                 geometry=geometry,
-                role=occurrence_role(report_text or source.title),
+                role="forecast"
+                if occurrence_role(source.title) == "forecast"
+                else occurrence_role(report_text or source.title),
                 notices=(
                     "Headline-only hazard context; event fields may remain unresolved.",
                 ),

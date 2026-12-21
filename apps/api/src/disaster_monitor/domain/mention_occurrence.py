@@ -6,6 +6,7 @@ from typing import Literal
 
 from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.hazards.news_classification import (
+    HEADLINE_HAZARD,
     disasters_in_text,
     reported_regional_flood,
 )
@@ -18,6 +19,10 @@ from disaster_monitor.domain.source_sentences import source_clauses
 
 MentionRole = Literal["reported", "ongoing", "historical", "forecast", "uncertain"]
 
+_ADVISORY = re.compile(
+    rf"\b{HEADLINE_HAZARD} (?:warnings?|alerts?|watch(?:es)?|advisory|advisories)\b",
+    re.I,
+)
 _PREPARATION = re.compile(
     r"\b(?:risk of|risks? near|forecast|could|may occur|"
     r"expected\s+(?:to|in|across|near|over|on)|"
@@ -278,6 +283,8 @@ def occurrence_role(text: str, *, historical: bool = False) -> MentionRole:
     text = unicodedata.normalize("NFC", text)
     if historical or re.search(r"\b(?:năm ngoái|l[’']any passat)\b", text, re.I):
         return "historical"
+    if _ADVISORY.search(text) and not disasters_in_text(_ADVISORY.sub(" ", text)):
+        return "forecast"
     if _PREPARATION.search(text) or regional_forecast(text):
         return "forecast"
     if _ONGOING.search(text):

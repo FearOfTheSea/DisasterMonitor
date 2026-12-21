@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.discovery_accident_accounts import scoped_accident_account
 from disaster_monitor.domain.hazards.news_classification import disasters_in_text
+from disaster_monitor.domain.mention_occurrence import occurrence_role
 from disaster_monitor.domain.regional_accounts import (
     has_french_fatal_mass_wording,
     has_regional_weather_toll,
@@ -252,12 +253,18 @@ def scoped_disaster_text(
     if disaster is None:
         return ""
     headline_context = disasters_in_text(title) == (disaster,)
+    warning = headline_context and occurrence_role(title) == "forecast"
+    observed = False
     context = (text if source_context is None else source_context)[:20_000]
     mixed_weather_context = bool(_LIGHTNING_FATALITY.search(context)) or bool(
         _WEATHER_ACCOUNT.search(context) and _FATAL_WORD.search(context)
     )
     retained = []
     for sentence in source_sentences(text[:20_000]):
+        # A warning title alone cannot attribute an unqualified casualty.
+        # An explicit occurrence in the preceding sentence can supply context.
+        linked = headline_context and (not warning or observed)
+        observed = False
         sentence = scoped_accident_account(sentence, disaster)
         if not sentence:
             continue
@@ -272,6 +279,8 @@ def scoped_disaster_text(
             if not hazards and has_regional_weather_toll(clause):
                 # A local headline does not allocate a wider rain/storm toll.
                 continue
-            if hazards == (disaster,) or (not hazards and headline_context):
+            if warning and hazards == (disaster,):
+                observed = occurrence_role(clause) in ("reported", "ongoing")
+            if hazards == (disaster,) or (not hazards and linked):
                 retained.append(clause)
     return " ".join(retained)

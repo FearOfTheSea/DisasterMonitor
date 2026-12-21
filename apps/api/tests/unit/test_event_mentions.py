@@ -319,3 +319,27 @@ def test_quang_ngai_floods_need_source_geography_and_occurrence_time(form):
         replace(roads, event_time=None),
     ):
         assert len(events(river, other)) == 2
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Flood warning in Riverton", "Dự báo nhiều tuyến đường ở Quảng Ngãi bị ngập sâu"],
+)
+def test_forecast_title_cannot_attribute_an_unqualified_toll(title):
+    interval = ReportingInterval.at_start(7, NOW)
+    warning = report("Officials said two people died.", title)
+    assessed = assess_article(warning, interval)
+    (mention,) = assessed.mentions
+    assert mention.role == "forecast"
+    assert not mention.claims and not assessed.has_fatality_evidence
+    assert assessed.article == warning
+
+    same_clause = replace(
+        warning, text="Two people died as flood warnings were issued."
+    )
+    assert not assess_article(same_clause, interval).has_fatality_evidence
+
+    observed = replace(warning, text="Floods hit Riverton. Two people died.")
+    impact = assess_article(observed, interval)
+    assert impact.mentions[0].role == "reported"
+    assert impact.has_fatality_evidence
