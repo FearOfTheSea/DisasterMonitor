@@ -193,7 +193,16 @@ class NewsCandidateIngestion:
                 item.published_at is None or _superseded(observation, updated)
             ):
                 continue
-            candidate = _candidate(observation, disaster, clock, now, latest, origin)
+            prior_id = None
+            if observation != origin:
+                prior_id = _prior_candidate_id(origin, disaster, latest)
+                if prior_id is None:
+                    # A warning or undated edition can precede the first impact.
+                    # Revisions may change both the headline and evidence day.
+                    for edition in await self._store.timed_news_observations(origin):
+                        if prior_id := _prior_candidate_id(edition, disaster, latest):
+                            break
+            candidate = _candidate(observation, disaster, clock, now, latest, prior_id)
             if candidate and await self._store.append_incident_candidate(candidate):
                 latest[candidate.candidate_id] = candidate
                 candidates_inserted += 1
@@ -220,28 +229,6 @@ class NewsCandidateIngestion:
                 replace(
                     observation, observation_id=f"{observation.observation_id}:indexed"
                 )
-            )
-        # A corrected headline may have its own edition ID. Anchor subsequent
-        # edits to the first usable timestamp, regardless of which edition had it.
-        if (
-            saved != origin
-            and origin.evidence_time is None
-            and saved.evidence_time is not None
-        ):
-            origin = await self._store.first_timed_news_observation(origin) or saved
-        # A timed warning may precede the first impact headline on the same
-        # URL. Anchor enrichment to that headline, never to the warning.
-        if (
-            saved != origin
-            and saved.item.published_at
-            and origin.item.title != saved.item.title
-            and _promotion(origin) is None
-        ):
-            origin = (
-                await self._store.first_timed_news_observation(
-                    origin, title=saved.item.title
-                )
-                or saved
             )
         return saved, inserted, origin
 
@@ -278,29 +265,38 @@ def _superseded(observation: NewsObservation, update: datetime | None) -> bool:
     return clock is None or clock < update
 
 
+def _prior_candidate_id(
+    edition: NewsObservation,
+    disaster: Disaster,
+    latest: dict[str, IncidentCandidate],
+) -> str | None:
+    # The store scopes editions to the same source, external ID and URL.
+    # Only carry forward a candidate that actually cited this story.
+    signal = _promotion(edition)
+    if not signal or signal[0] != disaster:
+        return None
+    identity = _candidate_id(disaster, _location(edition.item.title), signal[1])
+    prior = latest.get(identity)
+    if prior and any(
+        source.source_id == edition.source_id
+        and source.canonical_url == edition.item.canonical_url
+        for source in prior.sources
+    ):
+        return identity
+    return None
+
+
 def _candidate(
     observation: NewsObservation,
     disaster: Disaster,
     clock: datetime,
     now: datetime,
     latest: dict[str, IncidentCandidate],
-    origin: NewsObservation,
+    prior_id: str | None,
 ) -> IncidentCandidate | None:
     item = observation.item
     location = _location(item.title)
-    candidate_id = _candidate_id(disaster, location, clock)
-    # The original observation is keyed by source, external ID and URL.
-    # Only carry its identity across days if that story was actually promoted.
-    anchor = origin.evidence_time
-    if observation != origin and anchor is not None:
-        prior_id = _candidate_id(disaster, _location(origin.item.title), anchor)
-        prior = latest.get(prior_id)
-        if prior and any(
-            s.source_id == observation.source_id
-            and s.canonical_url == item.canonical_url
-            for s in prior.sources
-        ):
-            candidate_id = prior_id
+    candidate_id = prior_id or _candidate_id(disaster, location, clock)
     existing = latest.get(candidate_id)
     source = SourceReference(
         source_id=observation.source_id,

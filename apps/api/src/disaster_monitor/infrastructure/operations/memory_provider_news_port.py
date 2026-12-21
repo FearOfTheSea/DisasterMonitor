@@ -85,21 +85,21 @@ class ProviderNewsMemoryPort(MemoryState):
                 updates[key] = max(item.updated_at, updates.get(key, item.updated_at))
         return updates
 
-    async def first_timed_news_observation(
-        self, origin: NewsObservation, *, title: str | None = None
-    ) -> NewsObservation | None:
-        return min(
-            (
-                obs
-                for obs in self.news_observations.values()
-                if obs.source_id == origin.source_id
-                and obs.item.external_id == origin.item.external_id
-                and obs.item.canonical_url == origin.item.canonical_url
-                and (title is None or obs.item.title == title)
-                and obs.evidence_time is not None
-            ),
-            key=lambda obs: (obs.observed_at, obs.observation_id),
-            default=None,
+    async def timed_news_observations(
+        self, origin: NewsObservation
+    ) -> tuple[NewsObservation, ...]:
+        return tuple(
+            sorted(
+                (
+                    obs
+                    for obs in self.news_observations.values()
+                    if obs.source_id == origin.source_id
+                    and obs.item.external_id == origin.item.external_id
+                    and obs.item.canonical_url == origin.item.canonical_url
+                    and obs.evidence_time is not None
+                ),
+                key=lambda obs: (obs.observed_at, obs.observation_id),
+            )
         )
 
     async def append_incident_candidate(self, candidate: IncidentCandidate) -> bool:

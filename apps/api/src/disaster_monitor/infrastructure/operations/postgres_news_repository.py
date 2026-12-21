@@ -55,11 +55,7 @@ class PostgresNewsRepository(PostgresRepositoryBase):
         )
         if row is None:
             raise KeyError(observation_id)
-        source_id = row.pop("source_id")
-        observed_at = row.pop("observed_at")
-        return NewsObservation(
-            observation_id, source_id, NewsFeedItem(**row), observed_at
-        )
+        return _observation(observation_id, **row)
 
     async def latest_news_updates(
         self, source_id: str, stories: set[tuple[str, str]]
@@ -82,26 +78,21 @@ class PostgresNewsRepository(PostgresRepositoryBase):
             (row["external_id"], row["canonical_url"]): row["latest"] for row in rows
         }
 
-    async def first_timed_news_observation(
-        self, origin: NewsObservation, *, title: str | None = None
-    ) -> NewsObservation | None:
-        row = await self._fetchone(
+    async def timed_news_observations(
+        self, origin: NewsObservation
+    ) -> tuple[NewsObservation, ...]:
+        rows = await self._fetchall(
             """
-            SELECT observation_id FROM news_observation
+            SELECT observation_id, source_id, external_id, publisher, title,
+                   canonical_url, published_at, updated_at, indexed_at, observed_at
+            FROM news_observation
             WHERE source_id=%s AND external_id=%s AND canonical_url=%s
-              AND (%s::text IS NULL OR title=%s)
               AND (published_at IS NOT NULL OR indexed_at <= observed_at)
-            ORDER BY observed_at, observation_id LIMIT 1
+            ORDER BY observed_at, observation_id
             """,
-            (
-                origin.source_id,
-                origin.item.external_id,
-                origin.item.canonical_url,
-                title,
-                title,
-            ),
+            (origin.source_id, origin.item.external_id, origin.item.canonical_url),
         )
-        return await self.read_news_observation(row["observation_id"]) if row else None
+        return tuple(_observation(**row) for row in rows)
 
     async def append_incident_candidate(self, candidate: IncidentCandidate) -> bool:
         return await self._insert(
@@ -180,3 +171,9 @@ def _candidate(row: dict[str, Any]) -> IncidentCandidate:
         verified_at=cast(datetime | None, row["verified_at"]),
         rejected_at=cast(datetime | None, row["rejected_at"]),
     )
+
+
+def _observation(
+    observation_id: str, source_id: str, observed_at: datetime, **item: Any
+) -> NewsObservation:
+    return NewsObservation(observation_id, source_id, NewsFeedItem(**item), observed_at)

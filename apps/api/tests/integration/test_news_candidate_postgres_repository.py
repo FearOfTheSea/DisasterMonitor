@@ -96,21 +96,16 @@ async def test_unknown_publication_and_distinct_indexing(store):
         assert await repository.append_news_observation(
             replace(observation, observation_id=identity + suffix, item=item)
         )
-    assert await repository.first_timed_news_observation(observation) is None
+    assert await repository.timed_news_observations(observation) == ()
     assert await repository.append_news_observation(observation)
-    assert await repository.first_timed_news_observation(observation) == observation
-    assert (
-        await repository.first_timed_news_observation(
-            observation, title="Earlier warning"
-        )
-        is None
+    later = replace(
+        observation,
+        observation_id=identity + "later",
+        observed_at=now + timedelta(minutes=1),
+        item=replace(observation.item, title="Updated report"),
     )
-    assert (
-        await repository.first_timed_news_observation(
-            observation, title=observation.item.title
-        )
-        == observation
-    )
+    assert await repository.append_news_observation(later)
+    assert await repository.timed_news_observations(observation) == (observation, later)
     assert await repository.read_news_observation(identity) == observation
 
 
@@ -298,6 +293,55 @@ def test_mixed_legacy_candidate_uses_the_dated_source_for_reconciliation():
     assert len(merge_news_candidates((provider,), (mixed,), visible_at=now)) == 2
 
 
+class ReplayFeed:
+    source_id = "test-news"
+
+    def __init__(self, *items):
+        self.items = items
+
+    async def fetch_since(self, *, since, now):
+        return self.items
+
+
+async def test_reworded_impact_after_warning_keeps_detection_across_midnight(store):
+    key = uuid4().hex
+    midnight = datetime(2026, 9, 9, tzinfo=UTC)
+    now = midnight - timedelta(minutes=5)
+    warning = NewsFeedItem(
+        key,
+        "Daily",
+        f"Flood warning in {key}",
+        f"https://daily.example/{key}",
+        None,
+        None,
+        indexed_at=now,
+    )
+    feed = ReplayFeed(warning)
+    service = NewsCandidateIngestion(feed, store, clock=lambda: now)
+    assert (await service.refresh()).candidates_inserted == 0
+    detected = now = midnight + timedelta(minutes=5)
+    lead = replace(
+        warning, title=f"Flood destroys 20 homes in {key}", indexed_at=midnight
+    )
+    feed.items = (lead,)
+    assert (await service.refresh()).candidates_inserted == 1
+    now += timedelta(minutes=5)
+    published = midnight - timedelta(minutes=2)
+    revised = replace(
+        lead, title=f"Flood displaces 300 families in {key}", published_at=published
+    )
+    feed.items = (revised,)
+    assert (await service.refresh()).candidates_inserted == 1
+    feed.items = (lead, revised)
+    assert (await service.refresh()).candidates_inserted == 0
+    candidates = await store.latest_incident_candidates(since=published)
+    (candidate,) = [c for c in candidates if c.location == key]
+    assert candidate.first_observed_at == detected
+    assert candidate.news_break_at == candidate.event_time == published
+    assert candidate.sources[0].title == revised.title
+    assert candidate.status is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
+
+
 @pytest.mark.parametrize("indexed", [False, True])
 async def test_retry_cannot_revive_an_impact_superseded_by_a_warning(store, indexed):
     now = datetime.now(UTC)
@@ -318,14 +362,7 @@ async def test_retry_cannot_revive_an_impact_superseded_by_a_warning(store, inde
     if indexed:
         stale = replace(stale, published_at=None, updated_at=None, indexed_at=now)
 
-    class Feed:
-        source_id = "test-news"
-        items = (stale, warning)
-
-        async def fetch_since(self, *, since, now):
-            return self.items
-
-    feed = Feed()
+    feed = ReplayFeed(stale, warning)
     service = NewsCandidateIngestion(feed, store, clock=lambda: now)
     first = await service.refresh()
     assert first.observations_inserted == 2 and first.candidates_inserted == 0
