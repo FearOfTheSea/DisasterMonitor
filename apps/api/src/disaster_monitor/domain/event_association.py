@@ -1,7 +1,9 @@
 """Explainable association of physical mentions, with ambiguity retained."""
 
 import hashlib
+from collections.abc import Iterator
 from dataclasses import replace
+from datetime import datetime
 from typing import Literal
 
 from disaster_monitor.domain.discovery import AssessedReport, DiscoveryEvent
@@ -170,21 +172,25 @@ def _event_ids(
     return identities
 
 
-def _publication_rank(report: AssessedReport) -> tuple[bool, bool, bool]:
+def _mention_rank(
+    report: AssessedReport, mention: EventMention
+) -> tuple[bool, bool, bool, datetime, bool, bool]:
+    # A newer capture can correct a point. On a tied capture prefer source
+    # coordinates and timing together, without combining different editions.
     return (
         report.eligibility == "eligible",
         report.eligibility != "unknown_publication",
         report.article.source.publication_precision == "exact",
+        report.article.source.retrieved_at,
+        bool(mention.geometry and not mention.geometry.estimated),
+        bool(mention.time and mention.time.start),
     )
 
 
-def associate_mentions(
-    reports: tuple[AssessedReport, ...], previous: tuple[DiscoveryEvent, ...]
-) -> tuple[DiscoveryEvent, ...]:
-    groups: list[list[AssessedReport]] = []
-    reasons: list[list[str]] = []
-    deferred: list[AssessedReport] = []
+def _select_mentions(reports: tuple[AssessedReport, ...]) -> Iterator[AssessedReport]:
+    """Select one capture per text revision without using ambiguous points."""
     selected: dict[str, AssessedReport] = {}
+    conflicting_points: set[str] = set()
     for report in reports:
         if report.eligibility in ("outside_interval", "unclassified"):
             continue
@@ -205,15 +211,53 @@ def associate_mentions(
         for item in mentions:
             # Publication precision is not part of a text revision's ID.
             prior = selected.get(item.mention_id)
-            if prior is None or _publication_rank(report) > _publication_rank(prior):
-                selected[item.mention_id] = replace(
-                    report,
-                    disaster=item.disaster,
-                    mention=item,
-                    mentions=(),
-                    mention_count=count,
-                )
-    for projected in selected.values():
+            if prior and prior.mention:
+                rank = _mention_rank(report, item)
+                previous_rank = _mention_rank(prior, prior.mention)
+                if rank == previous_rank:
+                    left, right = item.geometry, prior.mention.geometry
+                    if (
+                        left
+                        and right
+                        and left.kind == right.kind == EventGeometryKind.POINT
+                        and left.coordinates != right.coordinates
+                    ):
+                        conflicting_points.add(item.mention_id)
+                if rank <= previous_rank:
+                    continue
+                conflicting_points.discard(item.mention_id)
+            selected[item.mention_id] = replace(
+                report,
+                disaster=item.disaster,
+                mention=item,
+                mentions=(),
+                mention_count=count,
+            )
+    for key, projected in selected.items():
+        if key in conflicting_points:
+            mention = projected.mention
+            assert mention
+            projected = replace(
+                projected,
+                mention=replace(
+                    mention,
+                    geometry=None,
+                    notices=(
+                        *mention.notices,
+                        "Conflicting source points omitted for this capture.",
+                    ),
+                ),
+            )
+        yield projected
+
+
+def associate_mentions(
+    reports: tuple[AssessedReport, ...], previous: tuple[DiscoveryEvent, ...]
+) -> tuple[DiscoveryEvent, ...]:
+    groups: list[list[AssessedReport]] = []
+    reasons: list[list[str]] = []
+    deferred: list[AssessedReport] = []
+    for projected in _select_mentions(reports):
         if projected.eligibility == "unknown_publication":
             deferred.append(projected)
         else:

@@ -391,21 +391,8 @@ def test_same_headline_and_country_without_event_identity_remain_separate():
 
 
 def test_precise_shared_point_and_onset_associate_different_headlines():
-    from disaster_monitor.domain.events import (
-        EventCoordinate,
-        EventGeometry,
-        EventGeometryKind,
-    )
-
     first = article(event_time=NOW, location="Riverton")
-    first = replace(
-        first,
-        geometry=EventGeometry(
-            EventGeometryKind.POINT,
-            first.source,
-            coordinates=(EventCoordinate(12, 105),),
-        ),
-    )
+    first = replace(first, geometry=point_event_geometry(12, 105, first.source))
     second = replace(
         first,
         source=replace(
@@ -420,11 +407,38 @@ def test_precise_shared_point_and_onset_associate_different_headlines():
         source=replace(second.source, canonical_url="https://third.example/story"),
     )
     interval = ReportingInterval.at_start(7, NOW)
-    groups = group_reports(
-        tuple(assess_article(item, interval) for item in (first, second, separate))
+    for duplicate in (
+        replace(first, geometry=None),
+        replace(first, geometry=replace(first.geometry, estimated=True)),
+        replace(first, event_time=None),
+        replace(
+            first,
+            source=replace(first.source, retrieved_at=NOW - timedelta(minutes=1)),
+            geometry=point_event_geometry(15, 105, first.source),
+        ),
+    ):
+        for pair in ((first, duplicate), (duplicate, first)):
+            reports = tuple(
+                assess_article(a, interval) for a in (*pair, second, separate)
+            )
+            shared, other = group_reports(reports)
+            assert [r.article for r in shared.reports] == [first, second]
+            assert [r.article for r in other.reports] == [separate]
+
+
+def test_conflicting_points_on_one_capture_cannot_locate_another_story():
+    item = article(event_time=NOW, location="Riverton")
+    first = replace(item, geometry=point_event_geometry(12, 105, item.source))
+    other = replace(item, geometry=point_event_geometry(15, 105, item.source))
+    second = replace(
+        first, source=replace(item.source, canonical_url="https://daily.example/2")
     )
-    assert len(groups) == 2
-    assert len(groups[0].reports) == 2
+    interval = ReportingInterval.at_start(7, NOW)
+    for pair in ((first, other), (other, first)):
+        reports = tuple(assess_article(a, interval) for a in (*pair, second))
+        unresolved, independent = group_reports(reports)
+        assert unresolved.geometry is None
+        assert independent.geometry == second.geometry
 
 
 def test_nearby_events_and_country_only_metadata_do_not_merge():
