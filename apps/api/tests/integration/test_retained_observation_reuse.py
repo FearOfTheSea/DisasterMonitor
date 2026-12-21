@@ -124,13 +124,29 @@ async def test_changed_metadata_still_requests_a_new_capture(tmp_path, change):
 
 
 @pytest.mark.parametrize("field", ["published_at", "updated_at"])
-async def test_changed_publisher_calendar_requires_refresh(tmp_path, field):
+@pytest.mark.parametrize("different", ["next_lead", "capture", "neither"])
+async def test_changed_publisher_calendar_requires_refresh(tmp_path, field, different):
     original = ARTICLE.source.published_at
     lead = replace(LEAD, **{field: original})
-    article = replace(ARTICLE, source=replace(ARTICLE.source, **{field: original}))
-    store = await seed(tmp_path / "collection.sqlite", lead=lead, article=article)
     previous_day = original.astimezone(timezone(timedelta(hours=-10)))
-    await index(store, "after", (replace(lead, **{field: previous_day}),))
+    captured = previous_day if different == "capture" else original
+    article = replace(ARTICLE, source=replace(ARTICLE.source, **{field: captured}))
+    store = await seed(tmp_path / "collection.sqlite", lead=lead, article=article)
+    if different == "next_lead":
+        lead = replace(lead, **{field: previous_day})
+    await index(store, "after", (lead,))
+    work = await store.claim("retrieve", "publisher", now=NOW)
+    assert (work is None) == (different == "neither")
+
+
+async def test_index_time_after_capture_cannot_suppress_refresh(tmp_path):
+    lead = replace(LEAD, indexed_at=NOW)
+    store = await seed(
+        tmp_path / "collection.sqlite",
+        lead=lead,
+        article=replace(ARTICLE, indexed_at=NOW),
+    )
+    await index(store, "after", (lead,))
     assert await store.claim("retrieve", "publisher", now=NOW) is not None
 
 
@@ -138,6 +154,11 @@ async def test_changed_publisher_calendar_requires_refresh(tmp_path, field):
     "article",
     [
         replace(ARTICLE, text=""),
+        replace(ARTICLE, source=replace(ARTICLE.source, published_at=NOW)),
+        replace(ARTICLE, source=replace(ARTICLE.source, updated_at=NOW)),
+        replace(
+            ARTICLE, source=replace(ARTICLE.source, updated_at=NOW - timedelta(days=8))
+        ),
         replace(ARTICLE, indexed_at=NOW),
         replace(
             ARTICLE,
