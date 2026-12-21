@@ -7,8 +7,11 @@ from typing import Literal
 from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.hazards.news_classification import (
     HEADLINE_HAZARD,
+    counted_impact_years,
     disasters_in_text,
+    has_counted_impact,
     reported_regional_flood,
+    without_denied_impacts,
 )
 from disaster_monitor.domain.regional_accounts import (
     regional_fatality_account,
@@ -23,12 +26,19 @@ _ADVISORY = re.compile(
     rf"\b{HEADLINE_HAZARD} (?:warnings?|alerts?|watch(?:es)?|advisory|advisories)\b",
     re.I,
 )
+_DENIED_OCCURRENCE = re.compile(
+    rf"\b(?:no (?:reports? of )?(?:flash )?{HEADLINE_HAZARD}|"
+    rf"{HEADLINE_HAZARD} (?:was|were|has|have|is|are) not (?:been )?"
+    r"(?:observed|reported|recorded|confirmed))\b",
+    re.I,
+)
 _PREPARATION = re.compile(
     r"\b(?:risk of|risks? near|forecast|could|may occur|"
     r"expected\s+(?:to|in|across|near|over|on)|"
     r"preparedness|preparing|preparations|simulation|drill|warning of|"
+    rf"what if (?:flash )?{HEADLINE_HAZARD}|"
     r"ahead of|projected path|should needs arise|on standby|"
-    r"(?:may|might|will)\s+(?:\w+\s+){0,2}(?:hit|strike|occur|cause|trigger))\b",
+    r"(?:may|might|will)\s+(?:\w+\s+){0,2}(?:hit|strike|occur|cause|trigger|leave|displace|destroy|kill))\b",
     re.I,
 )
 _OCCURRENCE = re.compile(
@@ -233,7 +243,7 @@ def is_response_context(text: str) -> bool:
 
 def occurrence_years(text: str) -> tuple[int, ...]:
     """Bare years require a local physical occurrence, not a recordkeeping baseline."""
-    years = []
+    years = list(counted_impact_years(text))
     for match in re.finditer(r"\b(?:in|during) ((?:19|20)\d{2})\b", text, re.I):
         before = re.split(r"[,;.!?]", text[: match.start()])[-1]
         after = re.split(r"[,;.!?]", text[match.end() :].lstrip(" ,"))[0]
@@ -287,8 +297,24 @@ def occurrence_role(text: str, *, historical: bool = False) -> MentionRole:
         return "forecast"
     if _PREPARATION.search(text) or regional_forecast(text):
         return "forecast"
+    if _DENIED_OCCURRENCE.search(text) and not disasters_in_text(
+        _DENIED_OCCURRENCE.sub(" ", text)
+    ):
+        return "uncertain"
     if _ONGOING.search(text):
         return "ongoing"
+    # A reported impact establishes occurrence, without dating physical onset.
+    if has_counted_impact(without_denied_impacts(text)):
+        if re.search(rf"\b(?:what if|if (?:flash )?{HEADLINE_HAZARD})\b", text, re.I):
+            return "forecast"
+        if counted_impact_years(text) or re.search(
+            r"\b(?:(?:every|each) year|annually)\b",
+            text,
+            re.I,
+        ):
+            return "uncertain"
+        if not _PRESENT_HYPOTHETICAL.search(text):
+            return "reported"
     if reported_regional_flood(text):
         return "reported"
     closure = _HAZARD_CLOSURE.search(text)

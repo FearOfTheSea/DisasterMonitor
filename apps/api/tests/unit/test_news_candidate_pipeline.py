@@ -446,6 +446,7 @@ async def test_precautionary_evacuations_and_denials_remain_observations(
         "No one injured after earthquake near Riverton",
         "Not one person injured by flooding",
         "400 families displaced by floods every year",
+        "Floods destroy 500 homes in 2018",
         "1,000 homes destroyed in floods in 2018",
         "1,000 homes destroyed in floods in 2029",
         "What happens if more than 300 families displaced by floods require shelter?",

@@ -119,12 +119,17 @@ COUNTED_IMPACT = re.compile(
     rf") (?:(?:a|an|the) )?(?:flash )?{HEADLINE_HAZARD}\b",
     re.I,
 )
-_REPORTED_IMPACT = re.compile(
-    rf"\b(?:{HEADLINE_HAZARD} (?:(?:have|has) )?(?:"
+_ACTIVE_COUNTED_IMPACT = re.compile(
+    rf"\b{HEADLINE_HAZARD} (?:(?:have|has) )?(?:"
     r"(?:burns?|destroys?|damages?|destroyed|damaged|burned) "
     rf"{_QUANTITY} {_BUILDINGS}|"
     rf"(?:displaces?|displaced) {_QUANTITY} (?:people|families|residents)|"
-    rf"(?:leaves?|left) {_QUANTITY} (?:people )?(?:homeless|injured|displaced))|"
+    rf"(?:leaves?|left) {_QUANTITY} (?:people )?(?:homeless|injured|displaced|dead)|"
+    rf"(?:kills?|killed) {_QUANTITY} {HEADLINE_PEOPLE})\b",
+    re.I,
+)
+_REPORTED_IMPACT = re.compile(
+    r"\b(?:"
     rf"(?:thousands|hundreds) flee (?:a |the )?{HEADLINE_HAZARD}|"
     rf"{_COUNT} người (?:mất tích|được sơ tán)|"
     rf"oblig(?:an?|aron|ó) a evacuar a {_COUNT} personas|"
@@ -155,9 +160,27 @@ def reported_regional_flood(text: str) -> bool:
     return bool(_FLOOD_EFFECT.search(text) and not _UNCONFIRMED_FLOOD.search(text))
 
 
+def has_counted_impact(text: str) -> bool:
+    return bool(COUNTED_IMPACT.search(text) or _ACTIVE_COUNTED_IMPACT.search(text))
+
+
+def counted_impact_years(text: str) -> tuple[int, ...]:
+    """Only years directly adjoining a counted impact, excluding comparison dates."""
+    return tuple(
+        int(year[1])
+        for pattern in (COUNTED_IMPACT, _ACTIVE_COUNTED_IMPACT)
+        for match in pattern.finditer(text)
+        if (
+            year := re.match(
+                r" (?:in|during|of) ((?:19|20)\d{2})\b", text[match.end() :], re.I
+            )
+        )
+    )
+
+
 def reported_headline_impact(title: str) -> bool:
     return bool(
-        COUNTED_IMPACT.search(title)
+        has_counted_impact(title)
         or _REPORTED_IMPACT.search(title)
         or reported_regional_flood(title)
     )

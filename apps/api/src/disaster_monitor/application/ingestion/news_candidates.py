@@ -24,6 +24,7 @@ from disaster_monitor.domain.hazards.news_classification import (
     COUNTED_IMPACT,
     HEADLINE_HAZARD,
     classify_major_disaster_headline,
+    counted_impact_years,
     reported_headline_impact,
     without_denied_impacts,
 )
@@ -89,7 +90,7 @@ def _promotion(observation: NewsObservation) -> tuple[Disaster, datetime] | None
     # Allow a previous-year report to arrive across the New Year boundary.
     if _CAUTION.search(title) or any(
         int(year) not in (clock.year - 1, clock.year)
-        for year in _HAZARD_YEAR.findall(title)
+        for year in (*_HAZARD_YEAR.findall(title), *counted_impact_years(title))
     ):
         return None
     role = occurrence_role(title)

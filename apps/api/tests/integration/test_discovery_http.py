@@ -54,12 +54,43 @@ def test_scan_coverage_names_checked_acquisition_sources_without_article_worker(
     )
 
 
-@pytest.mark.parametrize("observed", [False, True])
-def test_flood_forecasts_remain_visible_without_inflating_incident_counts(observed):
+@pytest.mark.parametrize(
+    ("context", "role", "observed"),
+    [
+        ("Dự báo nhiều tuyến đường ở Quảng Ngãi có thể bị ngập sâu", "forecast", None),
+        (
+            "Dự báo nhiều tuyến đường ở Quảng Ngãi có thể bị ngập sâu",
+            "forecast",
+            "Nước sông Trà Khúc tràn bờ ở Quảng Ngãi",
+        ),
+        ("No flooding reported", "uncertain", "Floods destroy 500 homes"),
+        ("No floods were observed in Riverton", "uncertain", "Flood kills 10 people"),
+        ("Flooding has not been reported", "uncertain", "1,000 dead after floods"),
+        ("Residents reported no flooding", "uncertain", "Floods leave 200 homeless"),
+        ("What if floods leave 500 displaced?", "forecast", None),
+        (
+            "Floods may leave 500 displaced",
+            "forecast",
+            "Flash floods displace more than 500 families",
+        ),
+        ("Floods destroy 500 homes every year", "uncertain", None),
+        ("Floods leave 500 displaced every year", "uncertain", None),
+        ("Floods destroy 500 homes in 2018", "historical", None),
+        ("Floods kill 10 people in 2029", "uncertain", None),
+        ("If floods leave 500 displaced", "forecast", None),
+        ("Floods could destroy 500 homes", "forecast", None),
+        (
+            "Flood kills 0 people",
+            "uncertain",
+            "No flooding reported here but floods hit elsewhere",
+        ),
+    ],
+)
+def test_flood_context_remains_visible_without_inflating_incident_counts(
+    context, role, observed
+):
     interval = ReportingInterval.at_start(7, NOW)
-    titles = ["Dự báo nhiều tuyến đường ở Quảng Ngãi có thể bị ngập sâu"]
-    if observed:
-        titles.append("Nước sông Trà Khúc tràn bờ ở Quảng Ngãi")
+    titles = [context, observed] if observed else [context]
     reports = []
     for i, title in enumerate(titles):
         source = SourceReference(
@@ -80,12 +111,12 @@ def test_flood_forecasts_remain_visible_without_inflating_incident_counts(observ
     snapshot = response.snapshot
     flood = next(c for c in snapshot.coverage if c.disaster.value == "flood")
     assert len(snapshot.incidents) == flood.records_seen == len(titles)
-    warning = snapshot.incidents[0]
-    assert warning.event_time is None and warning.event_time_basis == "unknown"
-    assert warning.discovery_reports[0].mention_role == "forecast"
-    assert warning.discovery_reports[0].event_time == NOW
-    assert response.assessment_counts["events_with_onset"] == int(observed)
-    assert flood.incident_count == snapshot.total_incident_count == int(observed)
+    unconfirmed = snapshot.incidents[0]
+    assert unconfirmed.event_time is None and unconfirmed.event_time_basis == "unknown"
+    assert unconfirmed.discovery_reports[0].mention_role == role
+    assert unconfirmed.discovery_reports[0].event_time == NOW
+    assert response.assessment_counts["events_with_onset"] == int(bool(observed))
+    assert flood.incident_count == snapshot.total_incident_count == int(bool(observed))
     assert flood.state == ("events_found" if observed else "no_matching_records")
     assert response.associated_event_count == 0
 
