@@ -274,7 +274,7 @@ def has_later_physical_occurrence(text: str) -> bool:
 
 
 def occurrence_role(text: str, *, historical: bool = False) -> MentionRole:
-    if historical:
+    if historical or re.search(r"\b(?:năm ngoái|l[’']any passat)\b", text, re.I):
         return "historical"
     if _PREPARATION.search(text) or regional_forecast(text):
         return "forecast"

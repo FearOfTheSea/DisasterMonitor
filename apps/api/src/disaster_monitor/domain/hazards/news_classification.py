@@ -117,7 +117,7 @@ _UNCONFIRMED_FLOOD = re.compile(
     r"\b(?:no (?:hi ha|s['’]ha|es|inunda)|sense (?:carreteres|vies|carrers)|"
     r"cap carretera|si (?:el (?:riu|barranc)|la rambla|es desborda)|cada any|"
     r"(?:không|chưa) (?:(?:còn|từng) )?"
-    r"(?:có (?:tuyến )?đường|(?:bị )?ngập|tràn)|"
+    r"(?:(?:có|ghi nhận) (?:tuyến )?đường|(?:bị )?ngập|tràn)|"
     r"hết ngập)\b",
     re.I,
 )

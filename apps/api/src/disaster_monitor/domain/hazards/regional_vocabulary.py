@@ -63,8 +63,9 @@ REGIONAL_FLOOD_IMPACT = (
     r"(?:carreteres|vies) inundades|carrers inundats|"
     r"inund(?:a|en|at) (?:les |diverses )?(?:carreteres|vies|carrers)|"
     r"sông(?:\s+[\w'-]+){0,4}\s+(?:đã )?tràn bờ|"
-    r"gây ngập (?:nhiều |các )?tuyến đường|"
-    r"đường(?:\s+[\w'-]+){0,5}\s+(?:ngập sâu|bị ngập)"
+    r"gây ngập (?:nhiều |các |hàng loạt )?tuyến đường|"
+    r"đường(?:\s+[\w'-]+){0,5}\s+"
+    r"(?:ngập (?:sâu|nặng)|bị ngập|chìm trong biển nước)"
 )
 
 REGIONAL_HAZARDS = {

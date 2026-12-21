@@ -102,7 +102,7 @@ def _promotion(observation: NewsObservation) -> tuple[Disaster, datetime] | None
     if _CAUTION.search(title):
         return None
     role = occurrence_role(title)
-    if role == "forecast":
+    if role in ("forecast", "historical"):
         return None
     # Only an observed impact or occurrence can qualify an index-only lead.
     if (
