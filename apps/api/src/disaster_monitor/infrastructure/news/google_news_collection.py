@@ -232,6 +232,15 @@ class GoogleNewsCollectionProvider:
             "https://news.google.com/rss/search",
             {"q": dated, "hl": locale[0], "gl": locale[1], "ceid": locale[2]},
         )
+        articles = feed_articles(response.body, locale, observed_at=self._clock())
+        notices = [
+            "Google RSS is a limited index snapshot, not exhaustive reporting. "
+            "Index dates and titles are not publisher evidence."
+        ]
+        if unknown := sum(article.indexed_at is None for article in articles):
+            notices.append(
+                f"Google RSS retained citations with unknown index times ({unknown})."
+            )
         children = tuple(
             replace(
                 partition,
@@ -250,7 +259,7 @@ class GoogleNewsCollectionProvider:
                 window_query_rank=None,
             )
             for article in sorted(
-                feed_articles(response.body, locale),
+                articles,
                 key=lambda item: (
                     citation_resolution_priority(item.title),
                     item.indexed_at or datetime.min.replace(tzinfo=UTC),
@@ -267,10 +276,7 @@ class GoogleNewsCollectionProvider:
         return CollectionPage(
             children=children,
             saturated=True,
-            notices=(
-                "Google RSS is a limited index snapshot, not exhaustive reporting. "
-                "Index dates and titles are not publisher evidence.",
-            ),
+            notices=tuple(notices),
             requested_start=partition.start,
             requested_end=end,
         )

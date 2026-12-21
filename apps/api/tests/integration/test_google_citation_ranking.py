@@ -1,5 +1,6 @@
 """Index hints order resolution without excluding weak or unfamiliar headlines."""
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -102,6 +103,9 @@ async def test_equal_strength_citations_use_index_recency_without_dropping_unkno
         ("OFFSET", "Tue, 15 Sep 2026 11:00:00 +0200"),
         ("TIED", "Tue, 15 Sep 2026 12:00:00 +0200"),
         ("UNKNOWN_B", None),
+        ("MALFORMED", "not a date"),
+        ("NO_ZONE", "Tue, 15 Sep 2026 10:00:00"),
+        ("FUTURE", "Wed, 16 Sep 2026 10:00:00 GMT"),
         ("WEAK", "Tue, 15 Sep 2026 11:00:00 GMT"),
     )
 
@@ -139,10 +143,16 @@ async def test_equal_strength_citations_use_index_recency_without_dropping_unkno
         "google-article:OLD",
         "google-article:UNKNOWN_A",
         "google-article:UNKNOWN_B",
+        "google-article:MALFORMED",
+        "google-article:NO_ZONE",
+        "google-article:FUTURE",
         "google-article:WEAK",
     ]
     assert not page.articles and not page.leads
     assert len(page.children) == len(entries)
+    assert any("unknown index times (5)" in n for n in page.notices)
+    for child in page.children[4:-1]:
+        assert json.loads(child.cursor)["article"]["indexed_at"] is None
     assert all(c.defer_initial_request and c.shared_resource for c in page.children)
     journal = SQLiteCollectionJournal(tmp_path / "recent.sqlite")
     root = CollectionPartition(

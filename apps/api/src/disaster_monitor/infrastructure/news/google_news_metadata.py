@@ -4,7 +4,7 @@ import ipaddress
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urlencode, urlsplit
@@ -68,8 +68,21 @@ def google_article_id(url: str) -> str:
     return parsed.path.rsplit("/", 1)[-1]
 
 
+def _index_time(value: str | None, observed_at: datetime) -> datetime | None:
+    # An unusable index timestamp cannot invalidate a publisher citation.
+    if not value:
+        return None
+    try:
+        stamp = parsedate_to_datetime(value)
+        if stamp.tzinfo and stamp <= observed_at:
+            return stamp.astimezone(UTC)
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
 def feed_articles(
-    body: bytes, locale: tuple[str, str, str]
+    body: bytes, locale: tuple[str, str, str], *, observed_at: datetime
 ) -> tuple[GoogleArticleMetadata, ...]:
     try:
         root = ElementTree.fromstring(body)
@@ -87,14 +100,12 @@ def feed_articles(
         if source is None:
             continue
         try:
-            published = item.findtext("pubDate")
-            stamp = parsedate_to_datetime(published) if published else None
             value = GoogleArticleMetadata(
                 google_article_id(item.findtext("link") or ""),
                 (source.text or "").strip()[:300],
                 (item.findtext("title") or "").strip()[:300],
                 source.get("url") or "",
-                stamp,
+                _index_time(item.findtext("pubDate"), observed_at),
                 locale,
             )
         except (ValueError, TypeError, OverflowError):
