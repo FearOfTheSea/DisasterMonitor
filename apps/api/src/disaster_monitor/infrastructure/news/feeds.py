@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import httpx
 
-from disaster_monitor.application.ports.news import NewsFeedDeferred
+from disaster_monitor.application.ports.news import (
+    NewsCoverageIncomplete,
+    NewsFeedDeferred,
+)
 from disaster_monitor.application.ports.provider_text import has_unstorable_text
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.infrastructure.disaster.errors import ProviderFailure
@@ -40,9 +45,11 @@ class GdeltDocNewsFeed(HttpAdapter):
         *,
         timeout_seconds: float = 10,
         maximum_records: int = 100,
+        minimum_interval: float = 5.2,
         maximum_response_bytes: int = 1_000_000,
         client: httpx.AsyncClient | None = None,
     ) -> None:
+        self._minimum_interval = minimum_interval
         self._maximum_records = maximum_records
         self._maximum_response_bytes = maximum_response_bytes
         super().__init__(client, timeout_seconds)
@@ -50,8 +57,53 @@ class GdeltDocNewsFeed(HttpAdapter):
     async def fetch_since(
         self, *, since: datetime, now: datetime
     ) -> tuple[NewsFeedItem, ...]:
+        received, items = await self._page(since, now, now)
+        if received and not items:
+            raise ValueError("GDELT returned no usable article metadata.")
+        return items
+
+    async def scheduled_batches(
+        self, *, since: datetime, now: datetime
+    ) -> AsyncIterator[tuple[NewsFeedItem, ...]]:
+        """Retain each page before another request can fail or hit cooldown."""
         _validate_window(since, now)
-        params = gdelt_parameters(_DISASTER_QUERY, since, now, self._maximum_records)
+        width = timedelta(minutes=30)
+        floor = max(since, now - 4 * width)
+        gaps = []
+        if since < floor:
+            gaps.append(f"budget {since.isoformat()} to {floor.isoformat()}")
+        pending = []
+        end = now
+        while end > floor:
+            start = max(floor, end - width)
+            pending.append((min(start, end - width / 2), end))
+            end = start
+        # Prioritize the regular poll and then catch up older intervals.
+        for attempt in range(6):
+            if not pending:
+                break
+            start, end = pending.pop(0)
+            if attempt:
+                await asyncio.sleep(self._minimum_interval)
+            received, items = await self._page(start, end, now)
+            if items:
+                yield items
+            capped = received >= self._maximum_records
+            if capped and end - start >= width:
+                middle = start + width / 2
+                pending.extend(((start, middle), (middle, end)))
+            elif capped or received != len(items):
+                reason = "cap" if capped else "invalid metadata"
+                gaps.append(f"{reason} {start.isoformat()} to {end.isoformat()}")
+        gaps.extend(f"budget {a.isoformat()} to {b.isoformat()}" for a, b in pending)
+        if gaps:
+            raise NewsCoverageIncomplete("GDELT incomplete: " + "; ".join(gaps))
+
+    async def _page(
+        self, since: datetime, end: datetime, now: datetime
+    ) -> tuple[int, tuple[NewsFeedItem, ...]]:
+        _validate_window(since, end)
+        params = gdelt_parameters(_DISASTER_QUERY, since, end, self._maximum_records)
         url = self._client.build_request("GET", self.endpoint, params=params).url
         self._check_backoff(str(url), now)
         async with self._client.stream("GET", self.endpoint, params=params) as response:
@@ -76,13 +128,11 @@ class GdeltDocNewsFeed(HttpAdapter):
             body = await read_bounded(response, self._maximum_response_bytes)
         try:
             received, items, _ = gdelt_articles(
-                json.loads(body), start=since, end=now, limit=self._maximum_records
+                json.loads(body), start=since, end=end, limit=self._maximum_records
             )
         except RecursionError as error:
             raise ValueError("Invalid GDELT JSON.") from error
-        if received and not items:
-            raise ValueError("GDELT returned no usable article metadata.")
-        return items
+        return received, items
 
     def _check_backoff(self, url: str, now: datetime) -> None:
         if blocked := active_cooldown(self._client, url):

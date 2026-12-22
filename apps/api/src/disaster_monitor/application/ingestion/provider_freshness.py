@@ -4,6 +4,9 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from itertools import takewhile
 
+from disaster_monitor.application.ingestion.failure_policy import (
+    NEWS_COVERAGE_INCOMPLETE,
+)
 from disaster_monitor.application.ports.incident_projection import (
     IncidentProjectionReader,
 )
@@ -146,7 +149,12 @@ def _freshness_from_activity(
         admission_failures=sum(
             attempt.admission_failure for attempt in active_attempts
         ),
-        truncated=any(attempt.truncated for attempt in active_attempts),
+        truncated=any(attempt.truncated for attempt in active_attempts)
+        or any(
+            job.last_error_code == NEWS_COVERAGE_INCOMPLETE
+            and now - timedelta(days=1) <= job.occurred_at <= now
+            for job in activity.jobs
+        ),
         hazard=next(
             (
                 attempt.hazard

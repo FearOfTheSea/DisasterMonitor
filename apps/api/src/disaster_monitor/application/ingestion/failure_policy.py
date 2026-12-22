@@ -3,8 +3,12 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from disaster_monitor.application.ports.news import NewsFeedDeferred
+from disaster_monitor.application.ports.news import (
+    NewsCoverageIncomplete,
+    NewsFeedDeferred,
+)
 
+NEWS_COVERAGE_INCOMPLETE = "news_coverage_incomplete"
 MAX_RETRY_DELAY_SECONDS = 300
 SOURCE_NOT_REGISTERED_ERROR_CODE = "source_not_registered"
 SCHEDULED_REQUEST_NOT_REGISTERED_ERROR_CODE = "scheduled_request_not_registered"
@@ -53,6 +57,8 @@ def classify_ingestion_failure(
             True,
             max(error.retry_at, failed_at + bounded_retry_delay(attempt_count)),
         )
+    if isinstance(error, NewsCoverageIncomplete):
+        return terminal_failure(NEWS_COVERAGE_INCOMPLETE)
     if isinstance(error, ValueError):
         return IngestionFailureDecision("invalid_payload", False, None)
     return IngestionFailureDecision(

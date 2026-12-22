@@ -18,6 +18,18 @@ class QueueMemoryPort(MemoryState):
         self.jobs[job.job_id] = job
         return True
 
+    async def previous_schedule(self, job: IngestJob) -> datetime | None:
+        return max(
+            (
+                other.created_at
+                for other in self.jobs.values()
+                if other.source_id == job.source_id
+                and other.canonical_request_identity == job.canonical_request_identity
+                and other.created_at < job.created_at
+            ),
+            default=None,
+        )
+
     async def claim(
         self, worker_id: str, *, now: datetime, lease_seconds: int = 300
     ) -> IngestJob | None:

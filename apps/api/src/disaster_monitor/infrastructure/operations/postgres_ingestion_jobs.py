@@ -48,6 +48,17 @@ class PostgresIngestionJobRepository(PostgresRepositoryBase):
             )
             return cursor.rowcount == 1
 
+    async def previous_schedule(self, job: IngestJob) -> datetime | None:
+        row = await self._fetchone(
+            """
+            SELECT created_at FROM ingest_job
+            WHERE source_id=%s AND canonical_request_identity=%s AND created_at < %s
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (job.source_id, job.canonical_request_identity, job.created_at),
+        )
+        return cast(datetime, row["created_at"]) if row else None
+
     async def claim(
         self, worker_id: str, *, now: datetime, lease_seconds: int = 300
     ) -> IngestJob | None:

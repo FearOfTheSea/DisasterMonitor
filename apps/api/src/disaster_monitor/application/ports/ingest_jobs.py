@@ -21,6 +21,8 @@ class IngestJobQueue(Protocol):
 
     async def enqueue(self, job: IngestJob) -> bool: ...
 
+    async def previous_schedule(self, job: IngestJob) -> datetime | None: ...
+
     async def claim(
         self,
         worker_id: str,

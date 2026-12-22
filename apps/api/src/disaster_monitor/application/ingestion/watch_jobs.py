@@ -18,6 +18,7 @@ from disaster_monitor.application.ingestion.jobs import (
     record_terminal_failure,
     scheduled_job,
 )
+from disaster_monitor.application.ingestion.news_jobs import NewsFeedScheduler
 from disaster_monitor.application.ingestion.projection_jobs import (
     IncidentProjectionRefresher,
     WorldwideIncidentProjectionScheduler,
@@ -34,7 +35,7 @@ class IncidentWatchRefresher(Protocol):
 
 
 class NewsFeedRefresher(Protocol):
-    async def refresh(self) -> object: ...
+    async def refresh(self, *, scheduled_since: datetime) -> object: ...
 
 
 class IncidentWatchQueueStore(Protocol):
@@ -103,7 +104,7 @@ class IncidentWatchWorker:
                 return job
             work = self._projection_refresher.refresh
         elif (news_refresher := self._news_refreshers.get(job.source_id)) is not None:
-            work = news_refresher.refresh
+            work = partial(self._refresh_news, job, news_refresher)
         elif job.source_id == IncidentWatchScheduler.source_id:
             work = partial(self._refresh_watch, job.canonical_request_identity)
         else:
@@ -123,6 +124,13 @@ class IncidentWatchWorker:
             work=work,
         )
         return job
+
+    async def _refresh_news(self, job: IngestJob, refresher: NewsFeedRefresher) -> None:
+        # Retries move scheduled_for. The original bucket remains in created_at.
+        previous = await self._repository.previous_schedule(job)
+        await refresher.refresh(
+            scheduled_since=previous or job.created_at - NewsFeedScheduler.interval
+        )
 
     async def _refresh_watch(self, watch_id: str) -> None:
         try:

@@ -14,6 +14,7 @@ from disaster_monitor.application.ports.news import (
     AcknowledgedNewsFeed,
     BreakingNewsFeed,
     NewsCandidateStore,
+    WindowedNewsFeed,
 )
 from disaster_monitor.domain.disaster import Disaster, SourceAuthority, SourceReference
 from disaster_monitor.domain.discovery_claim_scope import (
@@ -137,12 +138,24 @@ class NewsCandidateIngestion:
         self._clock = clock
         self._lookback = lookback
 
-    async def refresh(self) -> NewsIngestionResult:
+    async def refresh(
+        self, *, scheduled_since: datetime | None = None
+    ) -> NewsIngestionResult:
         now = self._clock()
         since = now - self._lookback
         if isinstance(self._feed, AcknowledgedNewsFeed):
             async with self._feed.open_batch(since=since, now=now) as items:
                 return await self._ingest(items, now)
+        if scheduled_since is not None and isinstance(self._feed, WindowedNewsFeed):
+            seen = inserted = promoted = 0
+            async for batch in self._feed.scheduled_batches(
+                since=min(since, scheduled_since), now=now
+            ):
+                result = await self._ingest(batch, self._clock())
+                seen += result.observations_seen
+                inserted += result.observations_inserted
+                promoted += result.candidates_inserted
+            return NewsIngestionResult(seen, inserted, promoted)
         return await self._ingest(
             await self._feed.fetch_since(since=since, now=now), now
         )

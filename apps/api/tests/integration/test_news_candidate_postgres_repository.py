@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from disaster_monitor.application.incidents.news_projection import merge_news_candidates
+from disaster_monitor.application.ingestion.jobs import scheduled_job
 from disaster_monitor.application.ingestion.news_candidates import (
     NewsCandidateIngestion,
 )
@@ -394,3 +395,20 @@ async def test_retry_cannot_revive_an_impact_superseded_by_a_warning(store, inde
         replace(warning, title=stale.title, updated_at=now),
     )
     assert (await service.refresh()).candidates_inserted == 2
+
+
+async def test_news_schedule_lookup_is_scoped_to_earlier_feed_buckets(store):
+    now = datetime.now(UTC)
+    source = "news-" + uuid4().hex
+    current = scheduled_job(
+        source_id=source, request_identity=source, scheduled_for=now
+    )
+    for identity, minutes in ((source, -60), ("other", -15), (source, 0), (source, 15)):
+        await store.enqueue(
+            scheduled_job(
+                source_id=source,
+                request_identity=identity,
+                scheduled_for=now + timedelta(minutes=minutes),
+            )
+        )
+    assert await store.previous_schedule(current) == now - timedelta(hours=1)

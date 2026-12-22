@@ -1,5 +1,6 @@
 """Consumer-owned ports for breaking-news sensing and candidate persistence."""
 
+from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Protocol, runtime_checkable
@@ -10,6 +11,10 @@ from disaster_monitor.domain.news import (
     NewsFeedItem,
     NewsObservation,
 )
+
+
+class NewsCoverageIncomplete(ValueError):
+    """The scheduled scan retained evidence but could not cover its full range."""
 
 
 class NewsFeedDeferred(ValueError):
@@ -24,6 +29,13 @@ class BreakingNewsFeed(Protocol):
     async def fetch_since(
         self, *, since: datetime, now: datetime
     ) -> tuple[NewsFeedItem, ...]: ...
+
+
+@runtime_checkable
+class WindowedNewsFeed(BreakingNewsFeed, Protocol):
+    def scheduled_batches(
+        self, *, since: datetime, now: datetime
+    ) -> AsyncIterator[tuple[NewsFeedItem, ...]]: ...
 
 
 @runtime_checkable
