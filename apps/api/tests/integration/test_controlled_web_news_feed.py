@@ -8,6 +8,7 @@ from disaster_monitor.application.ingestion.news_candidates import (
 )
 from disaster_monitor.application.ingestion.news_jobs import NewsFeedScheduler
 from disaster_monitor.application.ingestion.watch_jobs import IncidentWatchWorker
+from disaster_monitor.application.ports.news import NewsCoverageIncomplete
 from disaster_monitor.domain.web_collection import (
     ApprovedWebSource,
     WebAcquisitionMode,
@@ -314,12 +315,16 @@ def test_non_feed_xml_is_not_a_successful_empty_feed(body):
 
 @pytest.mark.parametrize(
     "date",
-    ["10 Sep 999999999999 07:30:00 GMT", "10 Sep 2026 07:30:00 +999999999999999"],
+    [
+        "10 Sep 999999999999 07:30:00 GMT",
+        "10 Sep 2026 07:30:00 +999999999999999",
+        "0001-01-01T00:00:00+01:00",
+    ],
 )
 def test_invalid_rss_calendar_does_not_hide_valid_siblings(date):
-    malformed = (
-        f"<item><title>Invalid date</title><pubDate>{date}</pubDate></item>".encode()
-    )
+    malformed = f"""<item><title>Invalid date</title><pubDate>{date}</pubDate>
+        <link>https://news.example/articles/invalid</link>
+        <updated>2026-09-10T07:56:00Z</updated></item>""".encode()
     body = RSS.replace(b"<item>", malformed + b"<item>")
     (valid,) = parse_web_metadata(
         _source(), body, since=NOW - timedelta(hours=1), now=NOW
@@ -351,12 +356,8 @@ def test_unusable_update_clock_does_not_override_valid_publication(updated):
     assert item.updated_at is None
 
 
-@pytest.mark.parametrize(
-    "operation", ["append_news_observation", "append_incident_candidate"]
-)
-async def test_failed_write_retries_before_using_feed_validators(
-    make_feed, monkeypatch, operation
-):
+@pytest.fixture
+def conditional_feed(make_feed):
     requests = []
 
     def handler(request):
@@ -373,10 +374,20 @@ async def test_failed_write_retries_before_using_feed_validators(
             },
         )
 
+    feed, store = make_feed(handler)
+    return feed, store, requests
+
+
+@pytest.mark.parametrize(
+    "operation", ["append_news_observation", "append_incident_candidate"]
+)
+async def test_failed_write_retries_before_using_feed_validators(
+    conditional_feed, monkeypatch, operation
+):
     async def interrupted(candidate):
         raise RuntimeError("interrupted")
 
-    feed, store = make_feed(handler)
+    feed, store, requests = conditional_feed
     now = NOW
     service = NewsCandidateIngestion(
         feed, store, clock=lambda: now, lookback=timedelta(hours=1)
@@ -488,3 +499,53 @@ def test_atom_extension_entries_cannot_supply_news_records():
         _source(), body, since=NOW - timedelta(hours=1), now=NOW
     )
     assert item.title == "Floods"
+
+
+async def test_delayed_rss_retry_cannot_acknowledge_a_lost_story(
+    conditional_feed, monkeypatch
+):
+    async def interrupted(candidate):
+        raise RuntimeError("interrupted")
+
+    feed, store, requests = conditional_feed
+    now = NOW + timedelta(minutes=45)
+    service = NewsCandidateIngestion(feed, store, clock=lambda: now)
+    worker = IncidentWatchWorker(
+        store, None, news_refreshers={feed.source_id: service}, clock=lambda: now
+    )
+    await NewsFeedScheduler(store, (feed.source_id,)).enqueue_due(now=NOW)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "append_incident_candidate", interrupted)
+        job = await worker.run_once("news")
+    assert store.jobs[job.job_id].status.value == "retry"
+    assert (await store.read_web_fetch_state(feed.source_id)).etag is None
+    now += timedelta(minutes=5)
+    await worker.run_once("news")
+    assert len(requests) == 2 and "if-none-match" not in requests[1].headers
+    assert (await store.read_web_fetch_state(feed.source_id)).etag == '"one"'
+    (candidate,) = await store.latest_incident_candidates(
+        since=NOW - timedelta(hours=1)
+    )
+    assert candidate.first_observed_at == NOW + timedelta(minutes=45)
+    assert candidate.candidate_created_at == now
+
+
+def test_recent_feed_update_keeps_an_older_publication_clock():
+    body = RSS.replace(b"</item>", b"<updated>2026-09-10T07:58:00Z</updated></item>")
+    (item,) = parse_web_metadata(
+        _source(), body, since=NOW - timedelta(minutes=15), now=NOW
+    )
+    assert item.published_at == NOW - timedelta(minutes=30)
+    assert item.updated_at == NOW - timedelta(minutes=2)
+
+
+async def test_delayed_feed_discloses_expired_range_after_retaining_rows(
+    conditional_feed,
+):
+    feed, store, requests = conditional_feed
+    now = NOW + timedelta(hours=1)
+    service = NewsCandidateIngestion(feed, store, clock=lambda: now)
+    with pytest.raises(NewsCoverageIncomplete, match="07:00"):
+        await service.refresh(scheduled_since=NOW - timedelta(hours=2))
+    assert len(requests) == len(store.news_observations) == 1
+    assert (await store.read_web_fetch_state(feed.source_id)).etag is None

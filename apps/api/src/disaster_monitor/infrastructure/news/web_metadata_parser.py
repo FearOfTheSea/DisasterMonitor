@@ -1,7 +1,7 @@
 """Deterministic metadata-only parsers for admitted news feeds."""
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from xml.etree.ElementTree import Element
 
@@ -74,13 +74,16 @@ def parse_web_batch(
             published = _child_text(entry, "pubDate") or _child_text(entry, "published")
             updated = _publication_time(_child_text(entry, "updated"))
         published_at = _publication_time(published)
-        if not title or not link or published_at is None or published_at < since:
+        if not title or not link or published_at is None:
             continue
         if published_at > now:
             has_future = True
             continue
         if updated and updated > now:
             has_future = True
+            updated = None
+        if published_at < since and (updated is None or updated < since):
+            continue
         records.append(
             NewsFeedItem(
                 external_id=identity or link,
@@ -88,9 +91,7 @@ def parse_web_batch(
                 title=title,
                 canonical_url=link,
                 published_at=published_at,
-                updated_at=updated
-                if updated and published_at <= updated <= now
-                else None,
+                updated_at=updated if updated and published_at <= updated else None,
             )
         )
     return tuple(records), has_future
@@ -142,7 +143,10 @@ def _publication_time(value: str | None) -> datetime | None:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
             return None
-    return parsed if parsed.tzinfo is not None else None
+    try:
+        return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
+    except OverflowError:
+        return None
 
 
 def _local_name(tag: str) -> str:

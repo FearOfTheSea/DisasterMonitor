@@ -10,10 +10,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
+from disaster_monitor.application.ingestion.news_jobs import NewsFeedScheduler
 from disaster_monitor.application.ports.news import (
     AcknowledgedNewsFeed,
     BreakingNewsFeed,
     NewsCandidateStore,
+    NewsCoverageIncomplete,
     WindowedNewsFeed,
 )
 from disaster_monitor.domain.disaster import Disaster, SourceAuthority, SourceReference
@@ -144,8 +146,21 @@ class NewsCandidateIngestion:
         now = self._clock()
         since = now - self._lookback
         if isinstance(self._feed, AcknowledgedNewsFeed):
+            # Keep the original poll's overlap on retries. A rolling feed
+            # requires only one request, even when its worker was delayed.
+            if scheduled_since is not None:
+                overlap = max(timedelta(0), self._lookback - NewsFeedScheduler.interval)
+                since = min(
+                    since, max(scheduled_since - overlap, now - timedelta(hours=2))
+                )
             async with self._feed.open_batch(since=since, now=now) as items:
-                return await self._ingest(items, now)
+                result = await self._ingest(items, self._clock())
+                if scheduled_since is not None and scheduled_since < since:
+                    raise NewsCoverageIncomplete(
+                        f"Feed catch-up limit: {scheduled_since.isoformat()} "
+                        f"to {since.isoformat()}"
+                    )
+                return result
         if scheduled_since is not None and isinstance(self._feed, WindowedNewsFeed):
             seen = inserted = promoted = 0
             async for batch in self._feed.scheduled_batches(
