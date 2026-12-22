@@ -49,12 +49,10 @@ class MemoryProviderStatusReader(EvidenceMemoryPort, ProviderNewsMemoryPort):
 
 
 def _recent_jobs(jobs: list[IngestJob], limit: int) -> tuple[ProviderJobStatus, ...]:
-    jobs.sort(
-        key=lambda job: (job.claimed_at or job.created_at, job.job_id), reverse=True
-    )
+    jobs.sort(key=lambda job: (job.activity_at, job.job_id), reverse=True)
     return tuple(
         ProviderJobStatus(
-            job.claimed_at or job.created_at, job.status, job.last_error_code
+            job.activity_at, job.status, job.last_error_code, job.completed_at
         )
         for job in jobs[:limit]
     )

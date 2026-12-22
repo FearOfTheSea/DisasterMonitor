@@ -158,6 +158,16 @@ class IngestJob:
     fencing_token: int = 0
     last_failed_at: datetime | None = None
     diagnostic: str | None = None
+    completed_at: datetime | None = None
+
+    @property
+    def activity_at(self) -> datetime:
+        return (
+            self.claimed_at
+            or self.completed_at
+            or self.last_failed_at
+            or self.created_at
+        )
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_id or not self.canonical_request_identity:
@@ -168,9 +178,14 @@ class IngestJob:
             raise ValueError("Ingest job attempt limits are invalid.")
         if self.fencing_token < 0:
             raise ValueError("Ingest job fencing tokens cannot be negative.")
-        for value in (self.claimed_at, self.lease_expires_at, self.last_failed_at):
+        for value in (
+            self.claimed_at,
+            self.lease_expires_at,
+            self.last_failed_at,
+            self.completed_at,
+        ):
             if value is not None and value.tzinfo is None:
-                raise ValueError("Ingest job lease and failure times must be aware.")
+                raise ValueError("Ingest job activity times must be aware.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,9 +316,12 @@ def freshness_for(
     stale_projection_age_seconds: int | None = None,
     hazard: str | None = None,
     configured: bool = True,
+    last_scan_at: datetime | None = None,
 ) -> ProviderFreshness:
     """Classify freshness without hiding upstream acquisition failures."""
-    if last_snapshot is None:
+    # Scheduled news polls have completion clocks but no source snapshot.
+    reference = last_snapshot.effective_at if last_snapshot else last_scan_at
+    if reference is None:
         state = (
             FreshnessState.UNAVAILABLE
             if consecutive_failures
@@ -333,7 +351,7 @@ def freshness_for(
             stale_projection_age_seconds,
             hazard,
         )
-    age = max(0, int((now - last_snapshot.effective_at).total_seconds()))
+    age = max(0, int((now - reference).total_seconds()))
     state = (
         FreshnessState.FRESH
         if age <= expected_freshness.total_seconds()
@@ -352,8 +370,8 @@ def freshness_for(
         source_id,
         state,
         last_attempt_at,
-        last_snapshot.retrieved_at,
-        last_snapshot.effective_at,
+        last_snapshot.retrieved_at if last_snapshot else last_scan_at,
+        last_snapshot.effective_at if last_snapshot else None,
         age,
         int(expected_freshness.total_seconds()),
         consecutive_failures,

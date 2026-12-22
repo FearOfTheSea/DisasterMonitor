@@ -1,10 +1,11 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 from conftest import FakeLanguageModel
 
+from disaster_monitor.application.ingestion.news_jobs import NewsFeedScheduler
 from disaster_monitor.application.ingestion.operational_ingestion import (
     SnapshotPersistenceService,
 )
@@ -243,3 +244,42 @@ async def test_country_catalog_status_and_manual_update(tmp_path: Path) -> None:
     assert update_response.status_code == 200
     assert update_response.json()["state"] == "updated"
     assert automation.requested == [CountryCatalogUpdateTrigger.MANUAL]
+
+
+async def test_news_gap_survives_newer_success_in_provider_status(tmp_path):
+    repository = InMemoryOperationalRepository()
+    now = datetime.now(UTC).replace(microsecond=0)
+    scheduler = NewsFeedScheduler(repository, ("gdelt-news",))
+    await scheduler.enqueue_due(now=now - timedelta(days=2))
+    failed_at = now - timedelta(minutes=20)
+    first = await repository.claim("news", now=failed_at)
+    await repository.fail(
+        first.job_id,
+        failed_at=failed_at,
+        retry_at=None,
+        error_code="news_coverage_incomplete",
+    )
+    await scheduler.enqueue_due(now=now - timedelta(minutes=10))
+    second = await repository.claim("news", now=now)
+    await repository.complete(second.job_id, completed_at=now)
+
+    app = create_app(
+        settings=Settings(
+            operational_blob_root=tmp_path,
+            news_sensing_enabled=True,
+            gdelt_news_enabled=True,
+        ),
+        overrides=AppDependencyOverrides(
+            model=FakeLanguageModel(), operational_repository=repository
+        ),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/api/v1/operations/providers")
+    response.raise_for_status()
+    (news,) = [p for p in response.json() if p["source_id"] == "gdelt-news"]
+    assert news["truncated"] and news["health_state"] == "degraded"
+    assert news["consecutive_failures"] == 0
+    assert datetime.fromisoformat(news["last_success_at"]) == now
+    assert news["source_publication_age_seconds"] is None

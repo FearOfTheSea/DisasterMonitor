@@ -593,6 +593,7 @@ def build_app_dependencies(
         provider_freshness=ProviderFreshnessService(
             operational.repository,
             projections=operational.repository,
+            news_source_ids=configured_news_ids,
             source_ids=tuple(
                 registration.source_id
                 for registration in retrieval.provider_registry.registrations

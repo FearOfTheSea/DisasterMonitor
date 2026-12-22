@@ -16,6 +16,7 @@ class ProviderJobStatus:
     occurred_at: datetime
     status: IngestJobStatus
     last_error_code: str | None
+    completed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

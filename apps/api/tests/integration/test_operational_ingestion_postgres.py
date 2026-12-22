@@ -153,6 +153,9 @@ async def test_expired_ingestion_lease_cannot_write_an_outcome_before_reclaim(
         await queue.complete(
             job.job_id, completed_at=expiry, fencing_token=reclaimed.fencing_token
         )
+        activity = await queue.read_provider_activity((job.source_id,), history_limit=1)
+        (completed,) = activity[job.source_id].jobs
+        assert completed.occurred_at == completed.completed_at == expiry
 
 
 @pytest.mark.asyncio

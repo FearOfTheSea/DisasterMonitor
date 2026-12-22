@@ -115,6 +115,7 @@ class QueueMemoryPort(MemoryState):
         self.jobs[job_id] = replace(
             job,
             status=IngestJobStatus.SUCCEEDED,
+            completed_at=completed_at,
             claimed_by=None,
             claimed_at=None,
             lease_expires_at=None,

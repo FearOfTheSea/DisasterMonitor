@@ -47,6 +47,7 @@ class ProviderFreshnessService:
             DEFAULT_PROVIDER_FRESHNESS_EXPECTATIONS
         ),
         source_ids: Iterable[str] = (),
+        news_source_ids: Iterable[str] = (),
         unconfigured_source_ids: Iterable[str] = (),
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -58,6 +59,9 @@ class ProviderFreshnessService:
                 self._expectations.setdefault(
                     source_id, DEFAULT_UNMEASURED_PROVIDER_FRESHNESS
                 )
+        self._news_sources = set(news_source_ids)
+        for source_id in self._news_sources:
+            self._expectations.setdefault(source_id, timedelta(minutes=30))
         self._clock = clock
         self._unconfigured_source_ids = set(unconfigured_source_ids)
 
@@ -82,6 +86,7 @@ class ProviderFreshnessService:
                 expected_freshness=expected,
                 projection_age=projection_age,
                 configured=source_id not in self._unconfigured_source_ids,
+                news_feed=source_id in self._news_sources,
             )
             for source_id, expected in sources
         )
@@ -95,19 +100,31 @@ def _freshness_from_activity(
     expected_freshness: timedelta,
     projection_age: int | None,
     configured: bool,
+    news_feed: bool,
 ) -> ProviderFreshness:
     last_attempt = activity.attempts[0] if activity.attempts else None
-    last_job = activity.jobs[0] if activity.jobs else None
+    jobs = activity.jobs
+    last_scan_at = None
+    if news_feed:
+        jobs = tuple(job for job in jobs if job.status is not IngestJobStatus.QUEUED)
+        last_scan_at = next(
+            (
+                job.completed_at
+                for job in jobs
+                if job.status is IngestJobStatus.SUCCEEDED and job.completed_at
+            ),
+            None,
+        )
+    last_job = jobs[0] if jobs else None
     active_attempts: tuple[ProviderAttempt, ...] = ()
     if last_attempt is None:
         consecutive_failures = sum(
-            1
-            for _ in takewhile(
-                lambda job: job.status in _FAILED_JOB_STATUSES, activity.jobs
-            )
+            1 for _ in takewhile(lambda job: job.status in _FAILED_JOB_STATUSES, jobs)
         )
         last_attempt_at = last_job.occurred_at if last_job is not None else None
-        latest_error_code = last_job.last_error_code if last_job is not None else None
+        latest_error_code = (
+            last_job.last_error_code if last_job and consecutive_failures else None
+        )
     else:
         last_attempt_at = last_attempt.attempted_at
         if last_attempt.outcome in _FAILED_ATTEMPT_OUTCOMES:
@@ -135,6 +152,7 @@ def _freshness_from_activity(
         expected_freshness=expected_freshness,
         last_attempt_at=last_attempt_at,
         last_snapshot=snapshot,
+        last_scan_at=last_scan_at,
         consecutive_failures=consecutive_failures,
         latest_error_code=latest_error_code,
         source_publication_age_seconds=(

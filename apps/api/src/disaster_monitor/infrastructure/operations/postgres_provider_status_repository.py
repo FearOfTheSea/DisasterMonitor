@@ -140,15 +140,18 @@ async def _read_jobs(
 ) -> dict[str, list[ProviderJobStatus]]:
     await cursor.execute(
         """
-        SELECT source_id, occurred_at, status, last_error_code
-        FROM (
-            SELECT source_id, COALESCE(claimed_at, created_at) AS occurred_at,
-                   status, last_error_code,
-                   row_number() OVER (
-                       PARTITION BY source_id
-                       ORDER BY COALESCE(claimed_at, created_at) DESC, job_id DESC
-                   ) AS position
+        WITH activity AS (
+            SELECT source_id, job_id, status, last_error_code, completed_at,
+                   COALESCE(claimed_at, completed_at, last_failed_at, created_at)
+                       AS occurred_at
             FROM ingest_job WHERE source_id = ANY(%s)
+        )
+        SELECT source_id, occurred_at, status, last_error_code, completed_at
+        FROM (
+            SELECT *, row_number() OVER (
+                PARTITION BY source_id ORDER BY occurred_at DESC, job_id DESC
+            ) AS position
+            FROM activity
         ) AS ranked
         WHERE position <= %s
         ORDER BY source_id, position
@@ -162,6 +165,7 @@ async def _read_jobs(
                 cast(datetime, row["occurred_at"]),
                 IngestJobStatus(row["status"]),
                 cast(str | None, row["last_error_code"]),
+                cast(datetime | None, row["completed_at"]),
             )
         )
     return jobs

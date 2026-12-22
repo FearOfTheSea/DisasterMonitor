@@ -19,6 +19,7 @@ from disaster_monitor.domain.news import (
     NewsFeedItem,
     NewsObservation,
 )
+from disaster_monitor.domain.operations import IngestJobStatus
 from disaster_monitor.infrastructure.news.feeds import GdeltDocNewsFeed
 from disaster_monitor.infrastructure.operations.memory_repository import (
     InMemoryOperationalRepository,
@@ -404,11 +405,10 @@ async def test_news_schedule_lookup_is_scoped_to_earlier_feed_buckets(store):
         source_id=source, request_identity=source, scheduled_for=now
     )
     for identity, minutes in ((source, -60), ("other", -15), (source, 0), (source, 15)):
-        await store.enqueue(
-            scheduled_job(
-                source_id=source,
-                request_identity=identity,
-                scheduled_for=now + timedelta(minutes=minutes),
-            )
+        job = scheduled_job(
+            source_id=source,
+            request_identity=identity,
+            scheduled_for=now + timedelta(minutes=minutes),
         )
+        await store.enqueue(replace(job, status=IngestJobStatus.DEAD_LETTER))
     assert await store.previous_schedule(current) == now - timedelta(hours=1)
