@@ -194,3 +194,34 @@ it('cancels a superseded poll and resumes the retained scan after a failed reque
   expect(result.current.run?.status).toBe('completed');
   expect(result.current.error).toBe('New scan was rejected.');
 });
+
+it.each(['Second Daily', 'river closures', 'Quảng Ngãi'])(
+  'finds an event by its additional reporting source or location (%s)',
+  async (term) => {
+    clients.start.mockResolvedValue({
+      ...scan,
+      snapshot: {
+        incidents: [
+          {
+            event_id: 'flood',
+            location: 'Central coast',
+            disaster: 'flood',
+            source: { title: 'Regional update', publisher: 'First Daily' },
+            discovery_reports: [
+              {
+                source: { title: 'River closures reported', publisher: 'Second Daily' },
+                location: 'Quảng Ngãi',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const { result } = renderHook(() => useDiscoveryScan());
+    await act(() => result.current.start());
+    act(() => result.current.setSearch(term));
+    expect(result.current.snapshot?.incidents.map((i) => i.event_id)).toEqual([
+      'flood',
+    ]);
+  },
+);

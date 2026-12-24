@@ -9,7 +9,10 @@ import {
   type DiscoveryScan,
   type ReportingDays,
 } from '@/features/incidents/api/discoveryClient';
-import type { DisasterType } from '@/features/incidents/model/activeIncidents';
+import type {
+  ActiveIncident,
+  DisasterType,
+} from '@/features/incidents/model/activeIncidents';
 
 type ScanSelection = {
   signal: AbortSignal;
@@ -28,6 +31,26 @@ function replaceScanInUrl(scanId?: string) {
   if (scanId) url.searchParams.set('scan', scanId);
   else url.searchParams.delete('scan');
   window.history.replaceState(null, '', url);
+}
+
+function matchesReport(item: ActiveIncident, query: string) {
+  const matches = (text?: string | null) =>
+    text?.normalize().toLowerCase().includes(query);
+  return (
+    matches(item.location) ||
+    matches(item.source.title) ||
+    matches(item.source.publisher) ||
+    matches(item.source.source_id) ||
+    item.discovery_reports?.some(
+      (report) =>
+        matches(report.source?.title) ||
+        matches(report.source?.publisher) ||
+        matches(report.source?.source_id) ||
+        matches(report.mention_excerpt) ||
+        matches(report.location) ||
+        matches(report.event_date_wording),
+    )
+  );
 }
 
 export function useDiscoveryScan() {
@@ -173,7 +196,7 @@ export function useDiscoveryScan() {
   const snapshot = useMemo(() => {
     if (!run) return undefined;
     const value = run.snapshot;
-    const query = search.trim().toLowerCase();
+    const query = search.trim().normalize().toLowerCase();
     return {
       ...value,
       publication_scan: true,
@@ -181,10 +204,7 @@ export function useDiscoveryScan() {
       incidents: value.incidents.filter(
         (item) =>
           (!hazard || item.disaster === hazard) &&
-          (!query ||
-            `${item.location} ${item.source.title} ${item.source.publisher} ${(item.discovery_reports ?? []).map((report) => `${report.mention_excerpt ?? ''} ${report.location ?? ''} ${report.event_date_wording ?? ''}`).join(' ')}`
-              .toLowerCase()
-              .includes(query)),
+          (!query || matchesReport(item, query)),
       ),
     };
   }, [run, search, hazard]);
