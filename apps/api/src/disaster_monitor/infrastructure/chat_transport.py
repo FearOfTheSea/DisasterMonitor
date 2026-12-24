@@ -34,7 +34,13 @@ class ChatProtocol:
         if self.completion_choices:
             choices = payload.get("choices")
             choice = choices[0] if isinstance(choices, list) and choices else None
-            message = choice.get("message") if isinstance(choice, dict) else None
+            if not isinstance(choice, dict):
+                return None
+            if choice.get("finish_reason") in ("length", "content_filter"):
+                raise ModelResponseError(
+                    "The model provider returned a partial answer."
+                )
+            message = choice.get("message")
         else:
             message = payload.get("message")
         return message if isinstance(message, dict) else None

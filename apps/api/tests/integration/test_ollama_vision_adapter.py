@@ -19,6 +19,9 @@ from disaster_monitor.infrastructure.vision.ollama_vision_adapter import (
     ADAPTER_VERSION,
     OllamaVisionAdapter,
 )
+from disaster_monitor.infrastructure.vision.openai_compatible_vision_adapter import (
+    OpenAICompatibleVisionAdapter,
+)
 
 NOW = datetime(2026, 8, 5, 12, tzinfo=UTC)
 PNG = base64.b64decode(
@@ -121,3 +124,30 @@ async def test_adapter_rejects_non_json_content_and_thinking() -> None:
             await adapter.analyze(VisualAnalysisRequest(_asset(), None))
     finally:
         await client.aclose()
+
+
+@pytest.mark.parametrize("reason", ["content_filter", "length"])
+async def test_hosted_vision_discards_partial_even_if_json_is_complete(reason):
+    prediction = {
+        "damage_level": "major_damage",
+        "damage_confidence": 0.81,
+        "damage_cues": ["collapsed roof"],
+        "answer": "a roof is collapsed",
+        "answerable": True,
+        "answer_confidence": 0.78,
+        "answer_cues": ["roof discontinuity"],
+    }
+
+    def handler(request):
+        choice = {
+            "message": {"content": json.dumps(prediction)},
+            "finish_reason": reason,
+        }
+        return httpx.Response(200, json={"choices": [choice]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = OpenAICompatibleVisionAdapter(
+            model_name="vision", base_url="https://vision.test", client=client
+        )
+        with pytest.raises(ModelResponseError):
+            await adapter.analyze(VisualAnalysisRequest(_asset(), "What is visible?"))

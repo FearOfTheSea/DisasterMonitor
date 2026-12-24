@@ -37,7 +37,7 @@ async def general_answer(
     )
     try:
         response = await model.generate(request)
-    except ModelRuntimeError:
+    except (ModelRuntimeError, ModelResponseError):
         raise
     except Exception as error:
         raise ModelRuntimeError(
