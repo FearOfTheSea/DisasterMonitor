@@ -67,6 +67,56 @@ describe('AssistantClient', () => {
     ]);
   });
 
+  it('rejects a follow-up answer from a different conversation', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        conversation_id: 'other',
+        message: 'Unrelated answer',
+        model: 'fixture',
+      }),
+    );
+    await expect(
+      new AssistantClient('/api/v1').ask('What changed?', 'active', {
+        centerLatitude: 0,
+        centerLongitude: 0,
+        zoom: 2,
+      }),
+    ).rejects.toMatchObject({ status: 502 });
+  });
+
+  it.each([
+    ['other', 'other'],
+    ['active', 'other'],
+  ])(
+    'rejects an unrelated transcript or embedded answer (%s, %s)',
+    async (conversation, answer) => {
+      const timestamp = '2026-08-21T10:01:00Z';
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({
+          conversation_id: conversation,
+          created_at: timestamp,
+          updated_at: timestamp,
+          messages: [
+            {
+              id: 'message',
+              role: 'assistant',
+              content: 'An answer',
+              created_at: timestamp,
+              assistant_response: {
+                conversation_id: answer,
+                message: 'An answer',
+                model: 'fixture',
+              },
+            },
+          ],
+        }),
+      );
+      await expect(
+        new AssistantClient('/api/v1').getConversation('active'),
+      ).rejects.toMatchObject({ status: 502 });
+    },
+  );
+
   it('posts the typed question and current map view', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(

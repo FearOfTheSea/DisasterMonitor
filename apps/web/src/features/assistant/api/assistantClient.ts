@@ -53,7 +53,11 @@ export class AssistantClient {
       throw responseError(body, response.status, 'The assistant request failed.');
     }
     const validated = validatedAssistantResponse(body);
-    if (!validated) {
+    if (
+      !validated ||
+      !validated.conversation_id.trim() ||
+      (conversationId !== null && validated.conversation_id !== conversationId)
+    ) {
       throw new AssistantApiError(
         'The API returned an invalid assistant response.',
         502,
@@ -90,7 +94,14 @@ export class AssistantClient {
       signal,
     );
     const validated = validatedConversation(body);
-    if (!validated) {
+    if (
+      !validated ||
+      validated.conversation_id !== conversationId ||
+      validated.messages.some(
+        ({ assistant_response }) =>
+          assistant_response && assistant_response.conversation_id !== conversationId,
+      )
+    ) {
       throw new AssistantApiError('The API returned an invalid conversation.', 502);
     }
     return validated;
