@@ -429,3 +429,33 @@ async def test_retained_section_is_backed_off_after_failed_refresh():
     assert second.retrieved_at == first.retrieved_at
     assert third == second
     assert media.calls == 2
+
+
+@pytest.mark.parametrize(
+    "section", ["impacts", "warnings", "forecast", "exposure", "humanitarian"]
+)
+async def test_related_events_do_not_share_evidence_sections(section):
+    service = StandaloneEvidenceService(Contexts(), clock=lambda: NOW)
+    first = await service.execute("first", section)
+    second = await service.execute("second", section)
+    assert first.physical_event_id == second.physical_event_id
+    assert second.event_id == "second"
+
+
+async def test_new_country_resolution_invalidates_unresolved_impacts():
+    from dataclasses import replace
+
+    class RevisedContext(CountryContexts):
+        resolved = False
+
+        async def read(self, identifier):
+            context = await super().read(identifier)
+            return context if self.resolved else replace(context, event=None)
+
+    contexts = RevisedContext()
+    service = StandaloneEvidenceService(contexts, clock=lambda: NOW)
+    first = await service.execute("selected", "impacts")
+    assert "country_unresolved" in first.reason_codes
+    contexts.resolved = True
+    second = await service.execute("selected", "impacts")
+    assert "country_unresolved" not in second.reason_codes

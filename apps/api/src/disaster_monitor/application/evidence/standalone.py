@@ -6,6 +6,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from math import isfinite
 from typing import cast
 
@@ -99,10 +100,15 @@ class StandaloneEvidenceService:
         ):
             raise ValueError("Unsupported evidence section.")
         context = await self._contexts.read(identifier)
+        # Provider events can share a physical identity while disagreeing on
+        # time, geometry, country, or source revision. Bind both the cache and
+        # concurrent requests to the context that admitted the evidence.
         cache_identity = (
             context.media.collection_version
             if section == "media"
-            else context.media.physical_event_id
+            else sha256(
+                json.dumps(asdict(context), sort_keys=True, default=str).encode()
+            ).hexdigest()
         )
         key = (cache_identity, section, cursor)
         cached = self._cache.get(key)
