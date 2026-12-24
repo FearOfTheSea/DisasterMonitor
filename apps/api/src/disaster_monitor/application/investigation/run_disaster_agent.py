@@ -340,12 +340,17 @@ class RunDisasterAgent:
             logger.exception("Agent diagnostic recorder failed")
 
 
+# Match URLs as a unit so a number inside a citation cannot replace a missing
+# observation. Digits can touch words in translated dates and measurements.
+_GROUNDED_TOKEN = re.compile(
+    r"https?://[^\s)]+|[+−-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:[eE][+-]?\d+)?[%‰]?",
+    re.IGNORECASE,
+)
+
+
 def _preserves_grounded_tokens(original: str, localized: str) -> bool:
-    """Reject localization that drops URLs or source-backed numeric evidence."""
-    protected = re.findall(
-        r"https?://[^\s)]+|(?<![\w.])\d+(?:\.\d+)?(?![\w.])", original
-    )
-    return all(token in localized for token in protected)
+    """Keep the exact sequence of counts, measurements and citations."""
+    return _GROUNDED_TOKEN.findall(original) == _GROUNDED_TOKEN.findall(localized)
 
 
 def _localization_fallback(report: DisasterReport) -> DisasterReport:

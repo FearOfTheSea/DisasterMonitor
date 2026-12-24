@@ -38,13 +38,15 @@ class LocalizerFailure:
 
 
 class FixedRuntime:
+    language = "vi"
+
     async def run(self, question: str, **kwargs) -> AgentExecutionState:
         task = ValidatedDisasterTask(
             question,
             TaskKind.INVESTIGATION,
             True,
             disaster=Disaster.EARTHQUAKE,
-            response_language="vi",
+            response_language=self.language,
         )
         state = AgentExecutionState(
             task,
@@ -174,3 +176,54 @@ async def test_explicit_output_language_reaches_general_model_prompt() -> None:
 
     assert answer.message == "回答"
     assert "language tag ko" in model.requests[0].messages[0].content
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "142 people",
+        "42.5 people",
+        "-42 people",
+        "42% people",
+        "42 people and 9 animals",
+        "42 people and 42 homes",
+    ],
+)
+async def test_translation_cannot_modify_or_add_impact_counts(replacement):
+    class ChangedCount(LocalizerFailure):
+        async def localize_grounded_response(self, report, language):
+            return report.message.replace("42 people", replacement)
+
+    answer = await RunDisasterAgent(
+        FixedRuntime(), UnusedGeneralModel(), agent_model=ChangedCount()
+    ).execute("Câu hỏi", conversation_id="test")
+    assert "42 people were affected." in answer.message
+    assert answer.original_message is None
+    assert any("localization" in warning for warning in answer.warnings)
+
+
+async def test_translation_cannot_extend_a_source_url():
+    class ChangedSource(LocalizerFailure):
+        async def localize_grounded_response(self, report, language):
+            return report.message.replace("/report", "/report-other")
+
+    answer = await RunDisasterAgent(
+        FixedRuntime(), UnusedGeneralModel(), agent_model=ChangedSource()
+    ).execute("Câu hỏi", conversation_id="test")
+    assert "https://example.test/report)" in answer.message
+    assert "report-other" not in answer.message
+
+
+async def test_exact_count_can_be_adjacent_to_translated_words():
+    class JapaneseRuntime(FixedRuntime):
+        language = "ja"
+
+    class JapaneseLocalizer(LocalizerFailure):
+        async def localize_grounded_response(self, report, language):
+            return "被災者42人。Example Agency (https://example.test/report)"
+
+    answer = await RunDisasterAgent(
+        JapaneseRuntime(), UnusedGeneralModel(), agent_model=JapaneseLocalizer()
+    ).execute("質問", conversation_id="test")
+    assert "被災者42人" in answer.message
+    assert answer.original_message is not None
