@@ -173,6 +173,9 @@ class WeatherAlertsService:
             _project_warning(item)
             for item in reconcile_cap_messages(batch.alerts, now=now)
         )
+        active = sum(
+            item.lifecycle_state is WarningLifecycleState.ACTIVE for item in alerts
+        )
         if batch.issue is not None and batch.issue.partial:
             state = WeatherAlertCoverageState.DEGRADED
             detail = (
@@ -182,14 +185,14 @@ class WeatherAlertsService:
         elif batch.issue is not None:
             state = WeatherAlertCoverageState.UNAVAILABLE
             detail = "The authoritative warning source could not be retrieved."
-        elif alerts:
+        elif active:
             state = WeatherAlertCoverageState.ALERTS_FOUND
-            detail = f"{len(alerts)} current warning record(s) were returned."
+            detail = f"{active} active warning record(s) were returned."
         else:
             state = WeatherAlertCoverageState.NO_ACTIVE_ALERTS
             detail = (
-                "The bounded source request succeeded with no current warning records; "
-                "this does not prove that no hazard exists."
+                "The bounded source request succeeded with no active warnings. "
+                "This does not prove that no hazard exists."
             )
         return WeatherAlertsSnapshot(
             retrieved_at=self._retrieved_at or now,

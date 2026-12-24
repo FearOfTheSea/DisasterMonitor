@@ -6,6 +6,8 @@ from datetime import datetime
 from disaster_monitor.domain.warnings import (
     CapAlert,
     CapMessageType,
+    CapScope,
+    CapStatus,
     ReconciledWarning,
     WarningLifecycleState,
 )
@@ -18,6 +20,16 @@ def reconcile_cap_messages(
         raise ValueError("CAP lifecycle evaluation time must be timezone-aware.")
     unique: dict[tuple[str, str, datetime], CapAlert] = {}
     for message in sorted(messages, key=lambda item: (item.sent, item.identifier)):
+        # Only public operational messages can enter the desktop feed or
+        # supersede a real alert. In particular a test cancellation cannot
+        # retire a public warning.
+        if (
+            message.status is not CapStatus.ACTUAL
+            or message.scope is not CapScope.PUBLIC
+            or message.message_type
+            not in {CapMessageType.ALERT, CapMessageType.UPDATE, CapMessageType.CANCEL}
+        ):
+            continue
         existing = unique.get(message.message_key)
         if existing is None:
             unique[message.message_key] = message

@@ -207,3 +207,31 @@ def test_tsunami_warning_association_requires_authority_and_hazard_identity() ->
     assert explicit.confirmed is True
     assert explicit.basis is WarningAssociationBasis.EXPLICIT_INCIDENT_ID
     assert unrelated is None
+
+
+def test_operational_feed_excludes_test_and_private_messages_before_reconciliation():
+    actual = _alert("actual", CapMessageType.ALERT, sent=NOW - timedelta(minutes=1))
+    cancellation = _alert(
+        "test-cancel",
+        CapMessageType.CANCEL,
+        sent=NOW,
+        references=(CapMessageReference(*actual.message_key),),
+    )
+    messages = (
+        actual,
+        replace(cancellation, status=CapStatus.TEST),
+        replace(actual, identifier="exercise", status=CapStatus.EXERCISE),
+        replace(
+            actual,
+            identifier="restricted",
+            scope=CapScope.RESTRICTED,
+            restriction="authorized personnel",
+        ),
+        replace(
+            actual, identifier="private", scope=CapScope.PRIVATE, addresses=("local",)
+        ),
+        replace(actual, identifier="ack", message_type=CapMessageType.ACK),
+        replace(actual, identifier="error", message_type=CapMessageType.ERROR),
+    )
+    reconciled = reconcile_cap_messages(messages, now=NOW)
+    assert [item.alert.identifier for item in reconciled] == ["actual"]

@@ -230,3 +230,21 @@ async def test_partial_cancellation_is_not_undone_by_a_later_outage():
     outage = await service.execute()
     assert outage.retrieved_at == partial.retrieved_at
     assert outage.alerts == partial.alerts
+
+
+async def test_expired_alert_history_does_not_count_as_active_coverage():
+    from dataclasses import replace
+
+    class Expired(FakeWeatherProvider):
+        async def fetch_active_alerts(self, *, now):
+            batch = await super().fetch_active_alerts(now=now)
+            (alert,) = batch.alerts
+            return WeatherAlertBatch(
+                (replace(alert, infos=(replace(alert.infos[0], expires=now),)),)
+            )
+
+    result = await WeatherAlertsService(
+        Expired(), source=FIXTURE_SOURCE, clock=lambda: NOW
+    ).execute()
+    assert result.coverage.state is WeatherAlertCoverageState.NO_ACTIVE_ALERTS
+    assert result.alerts[0].lifecycle_state.value == "expired"
