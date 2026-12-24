@@ -248,3 +248,38 @@ async def test_expired_alert_history_does_not_count_as_active_coverage():
     ).execute()
     assert result.coverage.state is WeatherAlertCoverageState.NO_ACTIVE_ALERTS
     assert result.alerts[0].lifecycle_state.value == "expired"
+
+
+@pytest.mark.parametrize("minutes", [3, -3])
+async def test_disconnected_viewer_does_not_pin_a_completed_warning_batch(minutes):
+    import asyncio
+
+    current = [NOW]
+    started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class Delayed(FakeWeatherProvider):
+        calls = 0
+
+        async def fetch_active_alerts(self, *, now):
+            self.calls += 1
+            started.set()
+            await release.wait()
+            finished.set()
+            return await super().fetch_active_alerts(now=now)
+
+    provider = Delayed()
+    service = WeatherAlertsService(
+        provider, source=FIXTURE_SOURCE, clock=lambda: current[0]
+    )
+    first = asyncio.create_task(service.execute())
+    await started.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+    await finished.wait()
+    await asyncio.sleep(0)
+    current[0] += timedelta(minutes=minutes)
+    snapshot = await service.execute()
+    assert provider.calls == 2
+    assert snapshot.retrieved_at == current[0]

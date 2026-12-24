@@ -125,10 +125,11 @@ class WeatherAlertsService:
         if (
             self._batch
             and self._checked_at
-            and now - self._checked_at < timedelta(minutes=2)
+            and timedelta(0) <= now - self._checked_at < timedelta(minutes=2)
         ):
             return self._batch
-        if self._inflight is None:
+        # A disconnected waiter may leave a completed task past its cache TTL.
+        if self._inflight is None or self._inflight.done():
             self._inflight = asyncio.create_task(self._retrieve(now))
         task = self._inflight
         try:
