@@ -202,3 +202,42 @@ async def test_persistent_projection_failure_does_not_strand_other_scans(tmp_pat
         assert await store.active_scans() == ("broken",)
     finally:
         await service.aclose()
+
+
+async def test_composed_startup_closes_interrupted_pre_journal_scan(tmp_path):
+    from uuid import uuid4
+
+    from disaster_monitor.infrastructure.configuration import Settings
+    from disaster_monitor.infrastructure.discovery_composition import (
+        build_discovery_services,
+    )
+    from disaster_monitor.infrastructure.geography.static_country_catalog import (
+        StaticCountryCatalog,
+    )
+    from disaster_monitor.infrastructure.operations.file_discovery_store import (
+        FileDiscoveryStore,
+    )
+
+    settings = Settings(
+        _env_file=None,
+        news_sensing_enabled=False,
+        discovery_scan_store_path=tmp_path / "legacy",
+        discovery_collection_path=tmp_path / "current.sqlite",
+    )
+    legacy = FileDiscoveryStore(settings.discovery_scan_store_path)
+    run = DiscoveryRun(
+        str(uuid4()), ReportingInterval.at_start(7, NOW), successful_operations=2
+    )
+    await legacy.save(run)
+    services = build_discovery_services(settings, StaticCountryCatalog())
+    await services.lifecycle.startup()
+    try:
+        restored = await services.scans.get(run.scan_id)
+        assert restored.status == "incomplete"
+        assert restored.successful_operations == 2
+        assert any("interrupted" in notice for notice in restored.issues)
+        reassessment = await services.scans.reprocess(run.scan_id)
+        await services.scans.wait(reassessment.scan_id)
+        assert (await services.scans.get(reassessment.scan_id)).status == "incomplete"
+    finally:
+        await services.lifecycle.shutdown()

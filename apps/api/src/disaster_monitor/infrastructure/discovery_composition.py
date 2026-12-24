@@ -77,9 +77,10 @@ def build_discovery_services(
     scans: DiscoveryScanService | None = None,
 ) -> DiscoveryServices:
     path = settings.discovery_collection_path
+    legacy = FileDiscoveryStore(settings.discovery_scan_store_path)
     journal = SQLiteCollectionJournal(
         path,
-        legacy=FileDiscoveryStore(settings.discovery_scan_store_path),
+        legacy=legacy,
         pass_seconds=settings.discovery_pass_seconds,
         maximum_leads=settings.discovery_capacity_records,
         maximum_bytes=settings.discovery_storage_max_bytes,
@@ -106,7 +107,9 @@ def build_discovery_services(
         else None
     )
     provider_shutdown: tuple[AsyncHook, ...] = ()
+    legacy_startup: tuple[AsyncHook, ...] = ()
     if scans is None:
+        legacy_startup = (legacy.recover,)
         providers = _build_collection_providers(settings, country_catalog)
         provider_shutdown = tuple(provider.aclose for provider in providers)
         country_names = frozenset(
@@ -144,7 +147,7 @@ def build_discovery_services(
         capture_reader=capture_reader,
         place_resolver=place_resolver,
         lifecycle=AppLifecycle(
-            startup_hooks=(scans.recover,),
+            startup_hooks=(*legacy_startup, scans.recover),
             shutdown_hooks=(
                 scans.aclose,
                 *provider_shutdown,
