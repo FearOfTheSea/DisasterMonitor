@@ -189,6 +189,13 @@ export function DisasterMap({
       setCatalogUnavailable(true);
     }
   }, []);
+  const activeWarnings = useMemo(
+    () =>
+      weatherAlerts?.alerts.filter(
+        (alert) => (alert.lifecycle_state ?? 'active') === 'active',
+      ) ?? [],
+    [weatherAlerts?.alerts],
+  );
   const incidentFeatures = useMemo(
     () => activeIncidentMapFeatures(activeIncidents),
     [activeIncidents],
@@ -318,8 +325,8 @@ export function DisasterMap({
   }, [incidentFeatures]);
 
   useEffect(() => {
-    adapter.current?.setWeatherAlerts(weatherAlerts?.alerts ?? []);
-  }, [weatherAlerts]);
+    adapter.current?.setWeatherAlerts(activeWarnings);
+  }, [activeWarnings]);
 
   useEffect(() => {
     if (!view || sameMapView(view, lastReportedView.current)) {
@@ -392,7 +399,7 @@ export function DisasterMap({
             weatherAlerts?.coverage.state === 'alerts_found' ||
             weatherAlerts?.coverage.state === 'no_active_alerts',
           availabilityLabel: weatherAlerts
-            ? `${weatherAlerts.alerts.length} active alert${weatherAlerts.alerts.length === 1 ? '' : 's'} · ${weatherAlerts.coverage.state.replaceAll('_', ' ')}`
+            ? `${activeWarnings.length} active alert${activeWarnings.length === 1 ? '' : 's'} · ${weatherAlerts.coverage.state.replaceAll('_', ' ')}`
             : 'Coverage not loaded',
           sourceDetail: weatherAlerts
             ? `${weatherAlerts.coverage.publisher}. ${weatherAlerts.coverage.geographic_scope}`
@@ -431,6 +438,7 @@ export function DisasterMap({
       }) as const,
     [
       activeIncidents.length,
+      activeWarnings.length,
       commonOperationalPicture,
       correlationCount,
       cycloneLayers,

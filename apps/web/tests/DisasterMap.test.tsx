@@ -695,12 +695,24 @@ describe('DisasterMap assistant focus', () => {
       <DisasterMap
         onViewChange={vi.fn()}
         onSelectIncident={vi.fn()}
-        weatherAlerts={snapshot}
+        weatherAlerts={{
+          ...snapshot,
+          alerts: [
+            ...snapshot.alerts,
+            ...(['expired', 'cancelled'] as const).map((state) => ({
+              ...snapshot.alerts[0]!,
+              provider_alert_id: state,
+              event: state + ' warning',
+              lifecycle_state: state,
+            })),
+          ],
+        }}
       />,
     );
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'Layers' }));
     expect(adapterMocks.setWeatherAlerts).toHaveBeenLastCalledWith(snapshot.alerts);
+    expect(screen.getByText('1 active alert · alerts found')).toBeVisible();
     await userEvent
       .setup()
       .click(screen.getByRole('button', { name: 'Browse authoritative alerts' }));
@@ -710,5 +722,7 @@ describe('DisasterMap assistant focus', () => {
       'official warning areas, not observed disaster event footprints',
     );
     expect(screen.getByText('Tornado Warning')).toBeVisible();
+    expect(screen.getByText('expired warning')).toBeVisible();
+    expect(screen.getByText('cancelled warning')).toBeVisible();
   });
 });
