@@ -28,6 +28,7 @@ export async function requestDiscoveryScan(
       `${API_BASE_URL}/discovery-scans?reporting_detail=on_selection`,
       jsonRequest({ reporting_days: days }, { signal }),
     ),
+    { days },
   );
 }
 
@@ -42,6 +43,7 @@ export async function fetchDiscoveryScan(
         signal,
       },
     ),
+    { id },
   );
 }
 
@@ -72,18 +74,30 @@ export async function continueDiscoveryScan(
         signal,
       },
     ),
+    { id },
   );
 }
 
-async function readScan(response: Response): Promise<DiscoveryScan> {
+async function readScan(
+  response: Response,
+  expected: { id?: string; days?: ReportingDays } = {},
+): Promise<DiscoveryScan> {
   const body = await readApiResponse(
     response,
     'DiscoveryScanResponse',
     'Discovery returned an invalid scan response.',
   );
   const { interval_start, interval_end, reporting_days, snapshot } = body;
+  if (
+    !body.scan_id.trim() ||
+    (expected.id !== undefined &&
+      body.scan_id.toLowerCase() !== expected.id.toLowerCase()) ||
+    (snapshot.snapshot_version != null && snapshot.snapshot_version !== body.scan_id)
+  )
+    throw new Error('Discovery returned results for a different scan.');
   const period = { reporting_days };
   if (
+    (expected.days !== undefined && expected.days !== reporting_days) ||
     !matchesApiSchema('DiscoveryScanRequest', period) ||
     Date.parse(interval_end) - Date.parse(interval_start) !==
       reporting_days * 86_400_000

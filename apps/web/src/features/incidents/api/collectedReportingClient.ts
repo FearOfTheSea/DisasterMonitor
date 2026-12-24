@@ -36,6 +36,9 @@ export async function fetchCollectedReporting(
     (version !== null && page.version !== version) ||
     page.items.length > 25 ||
     end > page.total ||
+    page.items.some(
+      (item) => !item.capture_id.trim() || (unlinkedOnly && item.event_linked),
+    ) ||
     new Set(page.items.map((item) => item.capture_id)).size !== page.items.length ||
     (page.next_offset === null
       ? end !== page.total

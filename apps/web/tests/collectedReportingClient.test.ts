@@ -44,6 +44,8 @@ it('binds the catalog request to its scan and selection', async () => {
 
 it.each([
   { ...page, offset: 1 },
+  { ...page, items: [{ ...item, event_linked: true }] },
+  { ...page, items: [{ ...item, capture_id: '' }] },
   { ...page, unlinked_only: false },
   { ...page, version: 'unversioned' },
   { ...page, items: [], next_offset: 1 },

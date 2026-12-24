@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   fetchDiscoveryScan,
+  continueDiscoveryScan,
   requestDiscoveryScan,
 } from '@/features/incidents/api/discoveryClient';
 import { SPARSE_INCIDENT_RESPONSE } from './fixtures/incidents';
@@ -113,4 +114,32 @@ it('requests source details on selection when restoring a retained result index'
   const url = new URL(fetcher.mock.calls[0][0]);
   expect(url.pathname).toBe(`/api/v1/discovery-scans/${run.scan_id}`);
   expect(url.searchParams.get('reporting_detail')).toBe('on_selection');
+});
+
+it.each([fetchDiscoveryScan, continueDiscoveryScan])(
+  'rejects another scan when reading or continuing a saved scan',
+  async (request) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(run)));
+    await expect(request('00000000-0000-4000-8000-000000000002')).rejects.toThrow(
+      /different scan/,
+    );
+  },
+);
+
+it('rejects a snapshot from another scan', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(
+      Response.json({
+        ...run,
+        snapshot: { ...run.snapshot, snapshot_version: 'another-scan' },
+      }),
+    ),
+  );
+  await expect(fetchDiscoveryScan(run.scan_id)).rejects.toThrow(/different scan/);
+});
+
+it('requires the selected reporting duration even for internally consistent results', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(run)));
+  await expect(requestDiscoveryScan(30)).rejects.toThrow(/reporting interval/);
 });
