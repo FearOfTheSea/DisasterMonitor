@@ -1,8 +1,11 @@
 """Protect the restart policy of long-running Compose services."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
+
+import pytest
 
 COMPOSE_FILE = Path(__file__).resolve().parents[4] / "compose.yaml"
 LOCAL_MODEL_COMPOSE_FILE = (
@@ -23,9 +26,10 @@ def test_long_running_compose_services_have_restart_policy() -> None:
         assert services[name]["restart"] == "unless-stopped", name
 
 
-def test_model_is_private_gpu_service_and_api_waits_for_model_pull() -> None:
+def test_hosted_stack_requires_no_gpu_or_local_model() -> None:
     default_result = subprocess.run(
         ["docker", "compose", "-f", str(COMPOSE_FILE), "config", "--format", "json"],
+        env={**os.environ, "MODEL_PROVIDER": "openai-compatible"},
         check=True,
         capture_output=True,
         text=True,
@@ -33,6 +37,18 @@ def test_model_is_private_gpu_service_and_api_waits_for_model_pull() -> None:
     default_services = json.loads(default_result.stdout)["services"]
     assert "ollama" not in default_services
     assert "ollama-pull" not in default_services
+    for name in ("api", "worker"):
+        assert (
+            default_services[name]["environment"]["MODEL_PROVIDER"]
+            == "openai-compatible"
+        )
+        assert "deploy" not in default_services[name]
+
+
+@pytest.mark.skipif(
+    not LOCAL_MODEL_COMPOSE_FILE.exists(), reason="optional local GPU overlay"
+)
+def test_model_is_private_gpu_service_and_api_waits_for_model_pull() -> None:
 
     result = subprocess.run(
         [
