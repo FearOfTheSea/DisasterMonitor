@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -16,6 +16,10 @@ from disaster_monitor.application.disaster import (
     ProviderBatch,
 )
 from disaster_monitor.application.dto import ModelToolCall
+from disaster_monitor.application.incidents.models import ActiveIncidentsSnapshot
+from disaster_monitor.application.incidents.projection_codec import (
+    snapshot_to_projection,
+)
 from disaster_monitor.application.ports.incident_projection import (
     IncidentProjectionRecord,
 )
@@ -66,6 +70,10 @@ async def test_health_endpoint_does_not_need_the_model() -> None:
         (True, True, "missing", "degraded"),
         (True, True, "unreadable", "unavailable"),
         (True, True, "present", "ready"),
+        (True, True, "invalid", "unavailable"),
+        (True, True, "old", "degraded"),
+        (True, True, "retained", "degraded"),
+        (True, True, "future", "degraded"),
     ],
 )
 @pytest.mark.asyncio
@@ -84,7 +92,21 @@ async def test_monitoring_readiness_reports_configuration_and_projection_state(
                 raise OSError("Fixture storage unavailable")
             if projection == "missing":
                 return None
-            return IncidentProjectionRecord("projection", "v1", NOW, NOW, "{}")
+            if projection == "invalid":
+                return IncidentProjectionRecord("projection", "v1", NOW, NOW, "{}")
+            now = datetime.now(UTC)
+            age = {"old": 5, "future": -30}.get(projection, 0)
+            return snapshot_to_projection(
+                ActiveIncidentsSnapshot(
+                    retrieved_at=now - timedelta(minutes=age),
+                    incidents=(),
+                    coverage=(),
+                    warnings=(),
+                    snapshot_version="v1",
+                    is_stale=projection == "retained",
+                ),
+                created_at=now,
+            )
 
     repository = ReadinessRepository()
     app = create_app(
@@ -102,7 +124,9 @@ async def test_monitoring_readiness_reports_configuration_and_projection_state(
     assert response.json()["status"] == expected_status
     assert response.json()["durable_storage"] is durable
     assert response.json()["scheduler_worker_configured"] is (durable and enabled)
-    assert response.json()["projection_available"] is (expected_status == "ready")
+    assert response.json()["projection_available"] is (
+        durable and enabled and projection in {"present", "old", "retained", "future"}
+    )
     assert repository.projection_reads == int(durable and enabled)
 
 

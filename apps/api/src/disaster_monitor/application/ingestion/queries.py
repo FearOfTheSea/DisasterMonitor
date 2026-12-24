@@ -1,8 +1,15 @@
 """Operational status queries independent of the HTTP transport."""
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from disaster_monitor.application.incidents.projection_codec import (
+    projection_to_snapshot,
+)
+from disaster_monitor.application.ingestion.projection_jobs import (
+    WorldwideIncidentProjectionScheduler,
+)
 from disaster_monitor.application.ports.incident_projection import (
     IncidentProjectionReader,
 )
@@ -70,17 +77,42 @@ class MonitoringReadinessQuery:
                     "scheduler/worker monitoring is unavailable."
                 ),
             )
-        projection_available = projection is not None
+        if projection is None:
+            return MonitoringReadiness(
+                status="degraded",
+                durable_storage=True,
+                scheduler_worker_configured=True,
+                projection_available=False,
+                detail=(
+                    "Durable storage is configured, but no incident projection "
+                    "has been written by the worker yet."
+                ),
+            )
+        try:
+            snapshot = projection_to_snapshot(projection)
+        except ValueError:
+            return MonitoringReadiness(
+                status="unavailable",
+                durable_storage=True,
+                scheduler_worker_configured=True,
+                projection_available=False,
+                detail="The stored incident projection is invalid. Check worker logs.",
+            )
+        age = datetime.now(UTC) - snapshot.retrieved_at
+        current = (
+            not snapshot.is_stale
+            and timedelta(0) <= age < WorldwideIncidentProjectionScheduler.interval
+        )
         return MonitoringReadiness(
-            status="ready" if projection_available else "degraded",
+            status="ready" if current else "degraded",
             durable_storage=True,
             scheduler_worker_configured=True,
-            projection_available=projection_available,
+            projection_available=True,
             detail=(
-                "A durable incident projection is available; scheduler and worker "
-                "heartbeat lag remains an operational metric."
-                if projection_available
-                else "Durable storage is configured, but no incident projection "
-                "has been written by the worker yet."
+                "A current incident projection is available. Check scheduler "
+                "and worker heartbeats separately."
+                if current
+                else "The stored incident projection is readable but does not "
+                "confirm current monitoring. Check refresh jobs and system clocks."
             ),
         )
