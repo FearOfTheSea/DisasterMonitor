@@ -7,7 +7,8 @@ RUN npm ci
 FROM node:24.19.0-bookworm-slim AS builder
 
 WORKDIR /app
-ARG NEXT_PUBLIC_API_BASE_URL=http://localhost:8001/api/v1
+ARG NEXT_PUBLIC_API_BASE_URL=/api/v1
+ENV API_PROXY_ORIGIN=http://api:8001
 ENV NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL}
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY . .

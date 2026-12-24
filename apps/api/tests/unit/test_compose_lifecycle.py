@@ -97,3 +97,59 @@ def test_model_is_private_gpu_service_and_api_waits_for_model_pull() -> None:
         assert services[service]["depends_on"]["ollama-pull-vision"]["condition"] == (
             "service_completed_successfully"
         )
+
+
+def test_hosted_deployment_routes_and_persistence() -> None:
+    result = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            str(COMPOSE_FILE),
+            "-f",
+            str(COMPOSE_FILE.with_name("compose.aws.yaml")),
+            "--profile",
+            "tools",
+            "config",
+            "--format",
+            "json",
+        ],
+        env={
+            "PATH": os.environ["PATH"],
+            "DM_DB_PASSWORD": "fixture-only",
+            "DM_ORIGIN": "https://monitor.example.org",
+            "DM_MODEL_KEY": "test-key",
+            "DM_MODEL_URL": "https://model.example.org/v1",
+            "DM_MODEL_NAME": "fixture",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    services = json.loads(result.stdout)["services"]
+    assert "ports" not in services["postgres"]
+    assert services["postgres"]["environment"]["POSTGRES_PASSWORD"] == "fixture-only"
+    assert services["api"]["environment"]["SCHEDULED_MONITORING_ENABLED"] == "true"
+    for name in ("api", "web"):
+        assert all(port["host_ip"] == "127.0.0.1" for port in services[name]["ports"])
+        assert services[name]["healthcheck"]["test"]
+    assert services["web"]["build"]["args"]["NEXT_PUBLIC_API_BASE_URL"] == "/api/v1"
+    assert (
+        services["api"]["environment"]["ALLOWED_ORIGINS"]
+        == "https://monitor.example.org"
+    )
+    for name in ("api", "worker", "scheduler"):
+        assert (
+            services[name]["depends_on"]["migrate"]["condition"]
+            == "service_completed_successfully"
+        )
+    for name in ("api", "worker", "scheduler", "migrate", "backup-tool"):
+        env = services[name]["environment"]
+        assert "fixture-only@postgres:" in env["OPERATIONAL_DATABASE_URL"]
+        if name in ("api", "worker"):
+            assert env["MODEL_API_KEY"] == "test-key"
+            assert env["MODEL_PROVIDER"] == "openai-compatible"
+        else:
+            assert "MODEL_API_KEY" not in env
+    volumes = {v["source"] for v in services["backup-tool"]["volumes"]}
+    assert {v["source"] for v in services["api"]["volumes"]} <= volumes

@@ -1,0 +1,4 @@
+**
+!scripts/
+scripts/*
+!scripts/operational_backup.py

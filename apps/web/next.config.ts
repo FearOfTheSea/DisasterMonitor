@@ -2,6 +2,12 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  async rewrites() {
+    const origin = process.env.API_PROXY_ORIGIN;
+    return origin
+      ? [{ source: '/api/v1/:path*', destination: `${origin}/api/v1/:path*` }]
+      : [];
+  },
   async headers() {
     return [
       {
