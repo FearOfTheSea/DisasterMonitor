@@ -10,8 +10,16 @@ import pytest
 SCRIPTS = Path(__file__).parents[4] / "scripts"
 
 
-@pytest.mark.parametrize("operation", ["backup", "restore"])
-@pytest.mark.parametrize("failure", [False, True])
+@pytest.mark.parametrize(
+    "operation,failure",
+    [
+        ("backup", False),
+        ("backup", True),
+        ("restore", False),
+        ("restore", True),
+        ("restore", "incomplete"),
+    ],
+)
 def test_archive_command_only_resumes_active_writers(tmp_path, operation, failure):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -26,7 +34,11 @@ def test_archive_command_only_resumes_active_writers(tmp_path, operation, failur
 echo "$*" >> commands
 case "$*" in
     "compose ps "*) printf 'api\\nworker\\n' ;;
-    *" run "*) exit "$ARCHIVE_STATUS" ;;
+    *" run "*)
+      if [ "$LEAVE_RECOVERY" = "yes" ]; then
+        mkdir data/backups/.operational-restore-test
+      fi
+      exit "$ARCHIVE_STATUS" ;;
 esac
 """
     )
@@ -38,12 +50,16 @@ esac
         command,
         env={
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "LEAVE_RECOVERY": "yes" if failure == "incomplete" else "no",
             "ARCHIVE_STATUS": "2" if failure else "0",
         },
         check=False,
     )
     assert result.returncode == (2 if failure else 0)
     commands = (tmp_path / "commands").read_text().splitlines()
-    assert commands[-1] == "compose start api worker"
+    if failure == "incomplete":
+        assert not any("compose start" in command for command in commands)
+    else:
+        assert commands[-1] == "compose start api worker"
     assert any("stop api" in command for command in commands)
     assert any("--writers-paused" in command for command in commands)

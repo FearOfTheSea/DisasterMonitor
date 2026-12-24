@@ -6,9 +6,21 @@ if ! flock -n 9; then
   exit 2
 fi
 
+check_recovery() {
+  for recovery in data/backups/.operational-restore-*; do
+    if [ -d "$recovery" ]; then
+      echo "Restore needs operator review. Keep writers stopped and inspect $recovery." >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
+check_recovery || exit 2
 active_writers=$(docker compose ps --status running --services api scheduler worker)
 
 restart_writers() {
+  check_recovery || exit 2
   set --
   for service in $active_writers; do
     case "$service" in

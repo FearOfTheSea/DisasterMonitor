@@ -230,6 +230,7 @@ def restore_backup(
         _extract_archive(backup_path, staging)
         _restore_components(
             staging=staging,
+            archive_directory=backup_path.resolve().parent,
             component_roots=component_roots,
             database_url=database_url,
             restore_database=manifest.get("database_mode") == "pg_dump_custom",
@@ -407,6 +408,7 @@ def _extract_archive(archive_path: Path, target: Path) -> None:
 def _restore_components(
     *,
     staging: Path,
+    archive_directory: Path,
     component_roots: dict[str, Path],
     database_url: str | None,
     restore_database: bool,
@@ -415,6 +417,13 @@ def _restore_components(
     prepared: list[tuple[Path, Path, Path]] = []
     swapped: list[tuple[Path, Path, tuple[int, int] | None]] = []
     compose_volumes = os.getenv("DM_BACKUP_VOLUME_ROOTS") == "1"
+    keep: set[Path] = set()
+    recovery = None
+    if compose_volumes:
+        # Compose removes the tool container on exit. Place rollback data on
+        # the backup bind mount so a failed recovery survives the container.
+        recovery = archive_directory / f".operational-restore-{uuid4().hex}"
+        recovery.mkdir(mode=0o700)
     try:
         for component, relative_source in components.items():
             source = staging / relative_source
@@ -426,9 +435,13 @@ def _restore_components(
                 raise BackupError(f"Restored component is missing: {source}")
             target.parent.mkdir(parents=True, exist_ok=True)
             candidate = target.parent / f".{target.name}.restore-{uuid4().hex}"
-            backup = target.parent / f".{target.name}.previous-{uuid4().hex}"
-            shutil.copytree(source, candidate, symlinks=False)
+            backup = (
+                recovery / component
+                if recovery
+                else target.parent / f".{target.name}.previous-{uuid4().hex}"
+            )
             prepared.append((target, candidate, backup))
+            shutil.copytree(source, candidate, symlinks=False)
 
         for target, candidate, backup in prepared:
             if compose_volumes or os.path.ismount(target):
@@ -450,22 +463,32 @@ def _restore_components(
         if restore_database:
             assert database_url is not None
             _restore_database(database_url, staging / "database.dump")
-    except Exception:
+    except Exception as error:
         for target, backup, owner in reversed(swapped):
-            if owner is not None:
-                _replace_directory_contents(target, backup, owner)
-            else:
-                if target.exists():
-                    shutil.rmtree(target)
-                if backup.exists():
-                    backup.replace(target)
+            try:
+                if owner is not None:
+                    _replace_directory_contents(target, backup, owner)
+                else:
+                    if target.exists():
+                        shutil.rmtree(target)
+                    if backup.exists():
+                        backup.replace(target)
+            except OSError:
+                keep.add(backup)
+        if keep:
+            paths = ", ".join(str(path) for path in sorted(keep))
+            raise BackupError(
+                f"Operational rollback incomplete. Keep writers stopped. Inspect {paths}"
+            ) from error
         raise
     finally:
         for _, candidate, backup in prepared:
             if candidate.exists():
                 shutil.rmtree(candidate)
-            if backup.exists():
+            if backup not in keep and backup.exists():
                 shutil.rmtree(backup)
+        if recovery and not keep:
+            recovery.rmdir()
 
 
 def _replace_directory_contents(

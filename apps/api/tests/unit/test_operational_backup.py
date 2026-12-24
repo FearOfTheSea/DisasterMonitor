@@ -358,3 +358,53 @@ def test_restore_rejects_overlapping_paths_before_writing(tmp_path, conflict):
     assert (ground / "original").read_bytes() == b"retain"
     assert archive.is_file()
     assert not (ground / "nested").exists()
+
+
+def test_failed_volume_rollback_preserves_original_and_recovers_other_volumes(
+    tmp_path, monkeypatch
+):
+    archive = tmp_path / "backups" / "backup.tar.gz"
+    source = _roots(tmp_path / "source")
+    restored = _roots(tmp_path / "restored")
+    for root in restored.values():
+        (root / "original").write_bytes(b"old")
+    monkeypatch.setattr(
+        _BACKUP_MODULE,
+        "_dump_database",
+        lambda url, path: path.write_bytes(b"fixture"),
+    )
+    create_backup(
+        backup_path=archive,
+        component_roots=source,
+        database_url="postgresql://fixture",
+        writers_paused=True,
+    )
+
+    def fail_database(*args):
+        raise BackupError("fixture database error")
+
+    replace = _BACKUP_MODULE._replace_directory_contents
+
+    def fail_one(target, candidate, owner):
+        if target == restored["country_catalog"] and (candidate / "original").exists():
+            raise OSError("fixture rollback error")
+        replace(target, candidate, owner)
+
+    monkeypatch.setenv("DM_BACKUP_VOLUME_ROOTS", "1")
+    monkeypatch.setattr(_BACKUP_MODULE.os, "chown", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_BACKUP_MODULE, "_restore_database", fail_database)
+    monkeypatch.setattr(_BACKUP_MODULE, "_replace_directory_contents", fail_one)
+    with pytest.raises(BackupError, match="rollback incomplete"):
+        restore_backup(
+            backup_path=archive,
+            component_roots=restored,
+            database_url="postgresql://fixture",
+            writers_paused=True,
+            confirmation="REPLACE_OPERATIONAL_STATE",
+        )
+    for name, root in restored.items():
+        if name != "country_catalog":
+            assert (root / "original").read_bytes() == b"old"
+    (recovery,) = archive.parent.glob(".operational-restore-*")
+    assert (recovery / "country_catalog" / "original").read_bytes() == b"old"
+    assert recovery.stat().st_mode & 0o777 == 0o700
