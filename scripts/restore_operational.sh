@@ -22,11 +22,7 @@ if [ ! -f "$repository_root/data/backups/$archive_name" ]; then
   exit 2
 fi
 
-restart_writers() {
-  docker compose start api scheduler worker >/dev/null
-}
-docker compose stop api scheduler worker
-trap restart_writers EXIT INT TERM
+. ./scripts/operational_writers.sh
 docker compose --profile tools run --rm backup-tool restore \
   --archive "/backups/$archive_name" \
   --confirm "$confirmation" \
