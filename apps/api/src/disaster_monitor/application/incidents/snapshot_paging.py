@@ -17,7 +17,17 @@ from disaster_monitor.domain.disaster_types import (
     EventTimePrecision,
     event_temporality_overlaps,
 )
+from disaster_monitor.domain.news import IncidentCandidateStatus
 
+_NEWS_NOTICE = (
+    "Provisional news-detected incidents are visible while "
+    "authoritative corroboration is pending."
+)
+_HISTORICAL_NOTICE = (
+    "Historical results are bounded by each selected provider's "
+    "published retention, pagination, and availability. An empty "
+    "result is not proof that an event did not occur."
+)
 _ONGOING_COVERAGE_NOTICE = (
     "No source-backed ongoing lifecycle status was returned. An empty ongoing "
     "view does not establish that no event is active."
@@ -188,14 +198,23 @@ def page_snapshot(
     warnings = tuple(
         warning
         for warning in snapshot.warnings
-        if warning != _RETAINED_ONGOING_COVERAGE_NOTICE
+        if warning not in {_RETAINED_ONGOING_COVERAGE_NOTICE, _NEWS_NOTICE}
     )
+    if any(
+        item.verification_status is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
+        for item in page
+    ):
+        warnings = (*warnings, _NEWS_NOTICE)
+    limitations = snapshot.historical_limitations
+    if query.view is IncidentView.HISTORICAL and not limitations:
+        limitations = (_HISTORICAL_NOTICE,)
     if query.view is IncidentView.ONGOING and not filtered:
         warnings = (*warnings, _ONGOING_COVERAGE_NOTICE)
     return replace(
         snapshot,
         incidents=page,
         warnings=warnings,
+        historical_limitations=limitations,
         observations=observations,
         correlations=tuple(correlations),
         next_cursor=next_cursor,

@@ -733,3 +733,37 @@ async def test_saved_history_excludes_news_after_cutoff_before_search(with_provi
     ).incidents
     (live,) = (await reader.execute()).incidents
     assert late in live.evidence_sources
+
+
+@pytest.mark.parametrize("durable", [False, True])
+async def test_filtered_pages_only_warn_about_visible_news(durable):
+    repository = InMemoryOperationalRepository()
+    await repository.append_incident_candidate(wildfire_candidate())
+    service = ActiveIncidentsService(
+        ProviderRegistry(()),
+        country_catalog=StaticCountryCatalog(),
+        clock=lambda: NOW,
+        projection_store=repository,
+        candidate_store=repository,
+    )
+    await service.refresh()
+    if durable:
+        service = projected_service(repository, NOW)
+
+    hidden = await service.execute(ActiveIncidentsQuery(search="unrelated"))
+    assert not hidden.incidents
+    assert not any("Provisional news" in warning for warning in hidden.warnings)
+    live = await service.execute()
+    assert len(live.incidents) == 1
+    assert sum("Provisional news" in warning for warning in live.warnings) == 1
+
+
+async def test_saved_history_explains_retention_on_every_page(saved_quakes):
+    reader = projected_service(saved_quakes, NOW)
+    query = ActiveIncidentsQuery(view=IncidentView.HISTORICAL, page_size=1)
+    first = await reader.execute(query)
+    assert first.next_cursor
+    second = await reader.execute(replace(query, cursor=first.next_cursor))
+    assert first.historical_limitations == second.historical_limitations
+    assert any("retention" in text for text in first.historical_limitations)
+    assert not (await reader.execute()).historical_limitations

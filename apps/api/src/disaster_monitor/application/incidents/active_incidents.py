@@ -88,7 +88,6 @@ from disaster_monitor.domain.event_identifiers import (
 )
 from disaster_monitor.domain.hazards.news_classification import uses_occurrence_window
 from disaster_monitor.domain.hazards.taxonomy import DEFAULT_HAZARD_TAXONOMY
-from disaster_monitor.domain.news import IncidentCandidateStatus
 
 _RETENTION = timedelta(days=1)
 
@@ -410,15 +409,6 @@ class ActiveIncidentsService:
         warnings = dict.fromkeys(
             warning for result in results for warning in result.warnings
         )
-        if any(
-            item.verification_status
-            is IncidentCandidateStatus.PROVISIONAL_NEWS_DETECTED
-            for item in incidents
-        ):
-            warnings[
-                "Provisional news-detected incidents are visible while "
-                "authoritative corroboration is pending."
-            ] = None
         full_snapshot = ActiveIncidentsSnapshot(
             retrieved_at=now,
             incidents=incidents,
@@ -431,15 +421,6 @@ class ActiveIncidentsService:
             observations=observations,
             snapshot_version=snapshot_version(now, incidents, observations),
             total_incident_count=len(incidents),
-            historical_limitations=(
-                (
-                    "Historical results are bounded by each selected provider's "
-                    "published retention, pagination, and availability; an empty "
-                    "result is not proof that no event occurred.",
-                )
-                if bounded_query.occurrence_start is not None
-                else ()
-            ),
         )
         if self._identities is not None:
             full_snapshot = await self._identities.stabilize(
