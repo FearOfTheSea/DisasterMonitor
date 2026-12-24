@@ -412,7 +412,8 @@ def _restore_components(
     components: dict[str, str],
 ) -> None:
     prepared: list[tuple[Path, Path, Path]] = []
-    swapped: list[tuple[Path, Path, bool]] = []
+    swapped: list[tuple[Path, Path, tuple[int, int] | None]] = []
+    compose_volumes = os.getenv("DM_BACKUP_VOLUME_ROOTS") == "1"
     try:
         for component, relative_source in components.items():
             source = staging / relative_source
@@ -430,26 +431,29 @@ def _restore_components(
             prepared.append((target, candidate, backup))
 
         for target, candidate, backup in prepared:
-            mounted = (
-                os.path.ismount(target) or os.getenv("DM_BACKUP_VOLUME_ROOTS") == "1"
-            )
-            if mounted:
+            if compose_volumes or os.path.ismount(target):
+                original = target.stat()
+                owner = (original.st_uid, original.st_gid)
                 shutil.copytree(target, backup, symlinks=False)
-                swapped.append((target, backup, True))
-                _replace_directory_contents(target, candidate)
+                swapped.append((target, backup, owner))
+                # A recovery host can mount empty volumes before the API image
+                # initializes them. Use the runtime identity in apps/api/Dockerfile.
+                _replace_directory_contents(
+                    target, candidate, (10001, 10001) if compose_volumes else owner
+                )
             else:
                 if target.exists():
                     target.replace(backup)
-                swapped.append((target, backup, False))
+                swapped.append((target, backup, None))
                 candidate.replace(target)
 
         if restore_database:
             assert database_url is not None
             _restore_database(database_url, staging / "database.dump")
     except Exception:
-        for target, backup, mounted in reversed(swapped):
-            if mounted:
-                _replace_directory_contents(target, backup)
+        for target, backup, owner in reversed(swapped):
+            if owner is not None:
+                _replace_directory_contents(target, backup, owner)
             else:
                 if target.exists():
                     shutil.rmtree(target)
@@ -464,8 +468,9 @@ def _restore_components(
                 shutil.rmtree(backup)
 
 
-def _replace_directory_contents(target: Path, source: Path) -> None:
-    owner = target.stat()
+def _replace_directory_contents(
+    target: Path, source: Path, owner: tuple[int, int]
+) -> None:
     for child in target.iterdir():
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
@@ -473,8 +478,9 @@ def _replace_directory_contents(target: Path, source: Path) -> None:
             child.unlink()
     shutil.copytree(source, target, symlinks=False, dirs_exist_ok=True)
     if sys.platform != "win32":
+        os.chown(target, *owner, follow_symlinks=False)
         for child in target.rglob("*"):
-            os.chown(child, owner.st_uid, owner.st_gid, follow_symlinks=False)
+            os.chown(child, *owner, follow_symlinks=False)
 
 
 def _validate_restore_target(target: Path) -> None:

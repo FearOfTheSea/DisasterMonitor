@@ -118,8 +118,9 @@ def test_legacy_archive_requires_explicit_partial_restore(
     )
 
 
+@pytest.mark.parametrize("mounted", [False, True])
 def test_database_restore_failure_rolls_back_filesystem_components(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounted: bool
 ) -> None:
     source = _roots(tmp_path / "source")
     archive = tmp_path / "backup.tar.gz"
@@ -138,6 +139,15 @@ def test_database_restore_failure_rolls_back_filesystem_components(
     for root in restored.values():
         next(root.iterdir()).write_text("original", encoding="utf-8")
 
+    owners = {}
+    if mounted:
+
+        def assign(path, uid, gid, *, follow_symlinks):
+            owners[path] = (uid, gid)
+
+        monkeypatch.setenv("DM_BACKUP_VOLUME_ROOTS", "1")
+        monkeypatch.setattr(_BACKUP_MODULE.os, "chown", assign)
+
     def fail_restore(database_url: str, dump_path: Path) -> None:
         raise BackupError("fixture database restore failed")
 
@@ -151,6 +161,9 @@ def test_database_restore_failure_rolls_back_filesystem_components(
             writers_paused=True,
         )
 
+    if mounted:
+        for root in restored.values():
+            assert owners[root] == (root.stat().st_uid, root.stat().st_gid)
     assert all(
         next(root.iterdir()).read_text(encoding="utf-8") == "original"
         for root in restored.values()
@@ -281,3 +294,34 @@ def test_backup_cannot_stage_inside_a_component(tmp_path):
             filesystem_only=True,
         )
     assert not archive.parent.exists()
+
+
+def test_compose_restore_assigns_fresh_volume_roots_and_files_to_api_user(
+    tmp_path, monkeypatch
+):
+    archive = create_backup(
+        backup_path=tmp_path / "backup.tar.gz",
+        database_url=None,
+        component_roots=_roots(tmp_path / "source"),
+        filesystem_only=True,
+    )
+    restored = {name: tmp_path / name for name in _BACKUP_MODULE.COMPONENTS}
+    for root in restored.values():
+        root.mkdir()
+    owners = {}
+
+    def assign(path, uid, gid, *, follow_symlinks):
+        assert not follow_symlinks
+        owners[path] = (uid, gid)
+
+    monkeypatch.setenv("DM_BACKUP_VOLUME_ROOTS", "1")
+    monkeypatch.setattr(_BACKUP_MODULE.os, "chown", assign)
+    restore_backup(
+        backup_path=archive,
+        database_url=None,
+        component_roots=restored,
+        confirmation="REPLACE_OPERATIONAL_STATE",
+    )
+    for component, root in restored.items():
+        assert owners.get(root) == (10001, 10001)
+        assert owners[root / f"{component}.json"] == (10001, 10001)
