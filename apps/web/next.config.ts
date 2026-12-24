@@ -2,6 +2,8 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  // Hosted model calls can run for five minutes before the API times out.
+  experimental: process.env.API_PROXY_ORIGIN ? { proxyTimeout: 330_000 } : {},
   async rewrites() {
     const origin = process.env.API_PROXY_ORIGIN;
     return origin
