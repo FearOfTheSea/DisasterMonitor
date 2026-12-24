@@ -22,7 +22,7 @@ class ChatProtocol:
     def payload(self, response: httpx.Response) -> dict[str, Any]:
         try:
             result = response.json()
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             raise ModelResponseError(
                 f"{self.response_name} returned invalid JSON."
             ) from error
@@ -36,12 +36,19 @@ class ChatProtocol:
             choice = choices[0] if isinstance(choices, list) and choices else None
             if not isinstance(choice, dict):
                 return None
-            if choice.get("finish_reason") in ("length", "content_filter"):
+            # Some compatible providers omit the field. When supplied,
+            # require a terminal success before accepting text or tool calls.
+            if choice.get("finish_reason", "stop") not in ("stop", "tool_calls"):
                 raise ModelResponseError(
                     "The model provider returned a partial answer."
                 )
             message = choice.get("message")
         else:
+            if (
+                payload.get("done", True) is not True
+                or payload.get("done_reason", "stop") != "stop"
+            ):
+                raise ModelResponseError("The local runtime returned a partial answer.")
             message = payload.get("message")
         return message if isinstance(message, dict) else None
 

@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -23,7 +25,7 @@ def settings(tmp_path):
     )
 
 
-@pytest.mark.parametrize("reason", ["length", "content_filter"])
+@pytest.mark.parametrize("reason", ["length", "content_filter", "error", None])
 async def test_incomplete_hosted_answers_are_not_returned_as_complete(reason):
     def respond(request):
         choice = {"finish_reason": reason, "message": {"content": "Partial answer"}}
@@ -39,7 +41,13 @@ async def test_incomplete_hosted_answers_are_not_returned_as_complete(reason):
 
 @pytest.mark.parametrize(
     "outcome,status",
-    [("length", 502), ("content_filter", 502), ("timeout", 503), ("rate", 503)],
+    [
+        ("length", 502),
+        ("content_filter", 502),
+        ("unclosed", 502),
+        ("timeout", 503),
+        ("rate", 503),
+    ],
 )
 async def test_hosted_failures_preserve_http_error_kind_and_transcript(
     settings, outcome, status
@@ -47,7 +55,10 @@ async def test_hosted_failures_preserve_http_error_kind_and_transcript(
     from disaster_monitor.infrastructure.composition import AppDependencyOverrides
     from disaster_monitor.main import create_app
 
+    prompts = []
+
     def respond(request):
+        prompts.append(json.loads(request.content)["messages"][0]["content"])
         if outcome == "timeout":
             raise httpx.ReadTimeout("private upstream detail")
         if outcome == "rate":
@@ -57,8 +68,8 @@ async def test_hosted_failures_preserve_http_error_kind_and_transcript(
             json={
                 "choices": [
                     {
-                        "finish_reason": outcome,
-                        "message": {"content": "private upstream detail"},
+                        "finish_reason": "stop" if outcome == "unclosed" else outcome,
+                        "message": {"content": "<think>private upstream detail"},
                     }
                 ]
             },
@@ -78,6 +89,7 @@ async def test_hosted_failures_preserve_http_error_kind_and_transcript(
             response = await api.post(
                 "/api/v1/assistant", json={"question": "How do I zoom on the map?"}
             )
+            assert prompts and "application has no live" not in prompts[0].lower()
             assert response.status_code == status
             assert "private upstream detail" not in response.text
             assert (await api.get("/api/v1/conversations")).json() == []

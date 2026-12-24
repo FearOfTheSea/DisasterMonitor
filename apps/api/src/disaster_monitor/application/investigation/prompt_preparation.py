@@ -16,13 +16,14 @@ from disaster_monitor.application.ports.assistant_text import (
     normalize_question as normalize_question,
 )
 from disaster_monitor.domain.conversation import ConversationMessage
+from disaster_monitor.domain.errors import ModelResponseError
 from disaster_monitor.domain.models import MapQuestion
 
-SYSTEM_PROMPT = """You are the local Disaster Monitor map assistant.
+SYSTEM_PROMPT = """You are the Disaster Monitor map assistant.
 Help users understand map and disaster-monitoring concepts using only the text and
 map view context supplied in the request.
-The application has no live weather, flood, satellite, geocoding, or other
-external-data connections yet. Clearly say when current data is unavailable.
+This general response has no independent access to live feeds. State when the
+supplied context lacks current data. Do not infer which providers are configured.
 When the user explicitly asks you to move, show, locate, center, pan, or zoom the map
 to a supported country, you must call the available viewport tool instead of replying
 in prose. Resolve a supported country name to the country code listed in the tool
@@ -94,6 +95,8 @@ def clean_model_text(text: str) -> str:
         text,
         flags=re.IGNORECASE | re.DOTALL,
     ).strip()
+    if re.search(r"</?(?:think|thinking|analysis|reasoning)\b", cleaned, re.IGNORECASE):
+        raise ModelResponseError("The model returned incomplete response markup.")
     cleaned = re.sub(
         r"^\s*(?:final\s+(?:response|answer)|answer|response|final)\s*:\s*",
         "",

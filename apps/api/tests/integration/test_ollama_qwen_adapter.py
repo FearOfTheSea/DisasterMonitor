@@ -116,3 +116,18 @@ async def test_adapter_reports_unavailable_service_without_raising() -> None:
 
     assert readiness.provider_available is False
     assert readiness.model_available is False
+
+
+@pytest.mark.parametrize("fields", [{"done_reason": "length"}, {"done": False}])
+async def test_incomplete_native_chat_is_not_accepted(fields):
+    from disaster_monitor.domain.errors import ModelResponseError
+
+    def respond(request):
+        return httpx.Response(200, json={**fields, "message": {"content": "Partial"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        adapter = OllamaQwenAdapter(
+            model_name="fixture", base_url="http://ollama", client=client
+        )
+        with pytest.raises(ModelResponseError):
+            await adapter.generate(ModelRequest(messages=()))
