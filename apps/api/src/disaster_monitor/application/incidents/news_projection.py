@@ -11,7 +11,11 @@ from disaster_monitor.application.incidents.models import (
     DisasterIncidentCoverage,
     IncidentCoverageState,
 )
-from disaster_monitor.domain.disaster import ProviderTier, SourceAuthority
+from disaster_monitor.domain.disaster import (
+    ProviderTier,
+    SourceAuthority,
+    SourceReference,
+)
 from disaster_monitor.domain.disaster_types import (
     ObservationKind,
 )
@@ -52,6 +56,31 @@ def retained_provider_incident(incident: ActiveIncident) -> ActiveIncident:
     )
 
 
+def _published_through(
+    sources: tuple[SourceReference, ...], cutoff: datetime
+) -> tuple[SourceReference, ...]:
+    return tuple(
+        source
+        for source in sources
+        if source.known_publication is not None and source.known_publication <= cutoff
+    )
+
+
+def historical_news_evidence(
+    incident: ActiveIncident, cutoff: datetime
+) -> ActiveIncident:
+    """Restrict news on a saved live row without changing provider evidence."""
+    count = incident.provider_evidence_count
+    if count is None:
+        if not incident.is_news_candidate:
+            return incident
+        count = 0
+    news = _published_through(incident.evidence_sources[count:], cutoff)
+    if not news and not incident.is_news_candidate:
+        return retained_provider_incident(incident)
+    return replace(incident, evidence_sources=incident.evidence_sources[:count] + news)
+
+
 def merge_news_candidates(
     incidents: tuple[ActiveIncident, ...],
     candidates: tuple[IncidentCandidate, ...],
@@ -77,12 +106,7 @@ def merge_news_candidates(
         if historical_end is not None:
             # A daily candidate can span the cutoff. Only dated sources through
             # that instant may corroborate an occurrence or appear as evidence.
-            sources = tuple(
-                source
-                for source in candidate.sources
-                if source.known_publication is not None
-                and source.known_publication <= historical_end
-            )
+            sources = _published_through(candidate.sources, historical_end)
             if not sources:
                 continue
             candidate = replace(candidate, sources=sources)

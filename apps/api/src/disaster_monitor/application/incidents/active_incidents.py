@@ -32,6 +32,7 @@ from disaster_monitor.application.incidents.models import (
 )
 from disaster_monitor.application.incidents.news_projection import (
     coverage_with_news_candidates,
+    historical_news_evidence,
     merge_news_candidates,
     retained_provider_incident,
 )
@@ -528,6 +529,14 @@ class ActiveIncidentsService:
         *,
         offset: int = 0,
     ) -> ActiveIncidentsSnapshot:
+        if self._read_from_projection and query.view is IncidentView.HISTORICAL:
+            cutoff = query.occurrence_end or snapshot.retrieved_at
+            snapshot = replace(
+                snapshot,
+                incidents=tuple(
+                    historical_news_evidence(row, cutoff) for row in snapshot.incidents
+                ),
+            )
         page = page_snapshot(self._with_freshness(snapshot), query, offset=offset)
         if not self._read_from_projection:
             return page

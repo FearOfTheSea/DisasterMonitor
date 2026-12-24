@@ -684,3 +684,52 @@ async def test_stable_alias_does_not_reset_recency_on_identical_polls(tmp_path):
             "earlier", now=NOW + timedelta(minutes=minutes)
         )
         assert archived.last_meaningful_change_at == current.last_meaningful_change_at
+
+
+@pytest.mark.parametrize("with_provider", [False, True])
+async def test_saved_history_excludes_news_after_cutoff_before_search(with_provider):
+    repository = InMemoryOperationalRepository()
+    candidate = wildfire_candidate()
+    late = replace(
+        candidate.sources[0],
+        canonical_url="https://daily.example/update",
+        title="Evacuation update near Antalya, Turkey",
+        published_at=NOW - timedelta(minutes=30),
+    )
+    await repository.append_incident_candidate(
+        replace(candidate, sources=(*candidate.sources, late))
+    )
+    event = _event(
+        "authority",
+        Disaster.WILDFIRE,
+        "wildfire-1",
+        candidate.news_break_at,
+        location="Near Antalya – Turkey",
+    )
+    provider = FakeWorldwideProvider("authority", ProviderBatch((event,)))
+    writer = ActiveIncidentsService(
+        ProviderRegistry(
+            (_registration("Authority", provider, Disaster.WILDFIRE),)
+            if with_provider
+            else ()
+        ),
+        country_catalog=StaticCountryCatalog(),
+        clock=lambda: NOW,
+        projection_store=repository,
+        candidate_store=repository,
+    )
+    await writer.refresh()
+    reader = projected_service(repository, NOW)
+    query = ActiveIncidentsQuery(
+        view=IncidentView.HISTORICAL,
+        occurrence_start=NOW - timedelta(days=1),
+        occurrence_end=NOW - timedelta(hours=1),
+    )
+    (early,) = (await reader.execute(query)).incidents
+    assert late not in early.evidence_sources
+    assert candidate.sources[0] in early.evidence_sources
+    assert not (
+        await reader.execute(replace(query, search="Evacuation update"))
+    ).incidents
+    (live,) = (await reader.execute()).incidents
+    assert late in live.evidence_sources
