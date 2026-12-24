@@ -56,6 +56,8 @@ class OpenAICompatibleAdapter(ChatAdapter):
         message = self._protocol.message(body)
         if message is None:
             raise ModelResponseError("The model provider returned no chat message.")
+        if body["choices"][0].get("finish_reason") in ("length", "content_filter"):
+            raise ModelResponseError("The model provider returned a partial answer.")
         content = message.get("content")
         text = content if isinstance(content, str) else ""
         calls = self._tool_calls(message.get("tool_calls"))
