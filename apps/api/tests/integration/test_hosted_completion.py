@@ -146,3 +146,59 @@ async def test_unavailable_model_is_not_retried_during_grounded_investigation(
             )
             assert transcript.json()["messages"][-1]["content"] == body["message"]
             assert requests == ["/v1/chat/completions"]
+
+
+@pytest.mark.parametrize("sections", [True, False])
+async def test_localization_uses_bounded_chunks_of_the_actual_grounded_message(
+    sections,
+):
+    from datetime import UTC, datetime
+
+    from disaster_monitor.application.disaster import DisasterReport, ReportSection
+    from disaster_monitor.infrastructure.llm.structured_agent_model import (
+        MAX_LOCALIZATION_CHUNK,
+        StructuredAgentModel,
+    )
+
+    citation = "https://example.org/source/observations-2026"
+    text = ("Rain " * ((MAX_LOCALIZATION_CHUNK - 15) // 5)) + citation + " (source)."
+    message = text + "\n\nCoverage is incomplete."
+    report = DisasterReport(
+        message=message,
+        response_type="current_disaster",
+        selected_event=None,
+        retrieval_time=datetime.now(UTC),
+        sources=(),
+        warnings=(),
+        sections=(ReportSection("Summary", text),) if sections else (),
+    )
+    chunks = []
+    rejected = []
+
+    def respond(request):
+        prompt = json.loads(request.content)["messages"][-1]["content"]
+        chunk = prompt.split("Grounded report:\n", 1)[1]
+        if sections and not rejected:
+            rejected.append(chunk)
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "invalid"}}]}
+            )
+        chunks.append(chunk)
+        content = json.dumps({"message": chunk.replace("Rain", "Mưa")})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        model = OpenAICompatibleAdapter(
+            model_name="fixture", base_url="https://model.example/v1", client=client
+        )
+        localized = await StructuredAgentModel(model).localize_grounded_response(
+            report, "vi"
+        )
+    if sections:
+        assert chunks[0] == rejected[0]
+    assert all(len(chunk) <= MAX_LOCALIZATION_CHUNK for chunk in chunks)
+    assert citation in localized
+    assert localized.endswith("Coverage is incomplete.")
+    assert " ".join(" ".join(chunks).split()) == " ".join(message.split())

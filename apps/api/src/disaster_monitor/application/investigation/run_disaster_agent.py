@@ -299,6 +299,7 @@ class RunDisasterAgent:
             if (
                 isinstance(localized, str)
                 and localized.strip()
+                and " ".join(localized.split()) != " ".join(report.message.split())
                 and _preserves_grounded_tokens(report.message, localized)
             ):
                 return replace(

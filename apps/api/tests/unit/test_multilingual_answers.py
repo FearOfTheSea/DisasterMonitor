@@ -270,3 +270,16 @@ async def test_earlier_agent_outage_skips_localization_for_this_turn():
     assert "42 people were affected" in answer.message
     assert any("localization was unavailable" in warning for warning in answer.warnings)
     assert not diagnostics.items
+
+
+async def test_echoed_report_does_not_claim_successful_translation():
+    class Echo(LocalizerFailure):
+        async def localize_grounded_response(self, report, language):
+            return "  " + report.message + "\n"
+
+    answer = await RunDisasterAgent(
+        FixedRuntime(), UnusedGeneralModel(), agent_model=Echo()
+    ).execute("Câu hỏi", conversation_id="test")
+    assert answer.response_language is None
+    assert answer.original_message is None
+    assert any("localization was unavailable" in warning for warning in answer.warnings)

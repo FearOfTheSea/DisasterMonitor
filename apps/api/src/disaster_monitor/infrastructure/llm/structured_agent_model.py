@@ -115,18 +115,14 @@ class StructuredAgentModel:
     async def localize_grounded_response(
         self, report: DisasterReport, language: str
     ) -> str:
-        if report.sections and len(report.message) > MAX_LOCALIZATION_CHUNK:
-            localized_sections: list[str] = []
-            for section in report.sections:
-                block = f"## {section.title}\n{section.content}"
-                for chunk in _bounded_chunks(block, MAX_LOCALIZATION_CHUNK):
-                    localized_sections.extend(
-                        await self._localize_chunk(chunk, language)
-                    )
-            return "\n\n".join(localized_sections)
-        return (await self._localize_chunk(report.message, language))[0]
+        # Sections are display metadata and need not include every caveat.
+        # Translate exactly the message used for grounding and token validation.
+        translated = []
+        for chunk in _bounded_chunks(report.message, MAX_LOCALIZATION_CHUNK):
+            translated.append(await self._localize_chunk(chunk, language))
+        return "\n\n".join(translated)
 
-    async def _localize_chunk(self, grounded_message: str, language: str) -> list[str]:
+    async def _localize_chunk(self, grounded_message: str, language: str) -> str:
         language_name = _language_name(language)
         prompt = (
             "Return one JSON object only with exactly one key: message. Translate the "
@@ -146,8 +142,9 @@ class StructuredAgentModel:
             prompt,
             self._parse_localized,
             max_tokens=MAX_LOCALIZATION_TOKENS,
+            retry_original=True,
         )
-        return [self._parse_localized(payload)]
+        return self._parse_localized(payload)
 
     async def propose_plan(
         self, task: ValidatedDisasterTask, tool_descriptions: tuple[str, ...]
@@ -202,6 +199,7 @@ class StructuredAgentModel:
         validator: Callable[[dict[str, Any]], object],
         *,
         max_tokens: int | None = None,
+        retry_original: bool = False,
     ) -> dict[str, Any]:
         first = await self._generate(prompt, max_tokens=max_tokens)
         try:
@@ -216,7 +214,11 @@ class StructuredAgentModel:
                 f"Validation error: {error}\n"
                 f"Invalid response: {first[:2_000]}"
             )
-        repaired = await self._generate(repair_prompt, max_tokens=max_tokens)
+        # Repair excerpts can omit the end of a grounded report. Retry the
+        # complete bounded translation request instead of translating a prefix.
+        repaired = await self._generate(
+            prompt if retry_original else repair_prompt, max_tokens=max_tokens
+        )
         try:
             payload = _json_object(repaired)
             validator(payload)
@@ -455,6 +457,8 @@ def _bounded_chunks(text: str, maximum: int) -> tuple[str, ...]:
         if split_at < maximum // 2:
             split_at = remaining.rfind("\n", 0, maximum)
         if split_at < maximum // 2:
+            split_at = max(split_at, remaining.rfind(" ", 0, maximum + 1))
+        if split_at <= 0:
             split_at = maximum
         chunks.append(remaining[:split_at].strip())
         remaining = remaining[split_at:].lstrip()
