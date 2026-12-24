@@ -21,6 +21,7 @@ from disaster_monitor.application.agent.sufficiency import (
 from disaster_monitor.application.agent.tooling import ToolRegistry, execute_plan
 from disaster_monitor.application.agent.trace import TraceEventKind
 from disaster_monitor.application.ports.agent_model import AgentModel
+from disaster_monitor.domain.errors import ModelRuntimeError
 from disaster_monitor.domain.multimodal import MultimodalAsset
 
 MAX_MODEL_CALLS = 4
@@ -65,12 +66,18 @@ class AgentReviewCoordinator:
         if interpretation_failed:
             finish("interpretation_failure")
             return None
+        if state.agent_model_unavailable:
+            finish("model_unavailable")
+            return None
         if state.model_call_count >= MAX_MODEL_CALLS:
             finish("model_budget")
             return None
         try:
             review = await self._agent_model.review_progress(state.task, assessment)
-        except Exception:
+        except Exception as error:
+            state.agent_model_unavailable = isinstance(
+                error, (ModelRuntimeError, TimeoutError)
+            )
             state.model_call_count += 1
             state.trace.record(
                 TraceEventKind.MODEL_FAILED,

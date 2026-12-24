@@ -36,6 +36,7 @@ from disaster_monitor.application.investigation.worldwide_disaster import (
 )
 from disaster_monitor.application.ports.agent_model import AgentModel
 from disaster_monitor.application.ports.geography import CountryCatalog
+from disaster_monitor.domain.errors import ModelRuntimeError
 from disaster_monitor.domain.multimodal import MultimodalAsset
 
 
@@ -66,6 +67,7 @@ class DisasterAgentRuntime:
         pending_model_events: list[tuple[TraceEventKind, str, bool]] = []
         model_calls = 0
         interpretation_failed = False
+        unavailable = False
         if self._agent_model is not None and not is_obvious_non_disaster_map_question(
             question
         ):
@@ -77,7 +79,8 @@ class DisasterAgentRuntime:
                 pending_model_events.append(
                     (TraceEventKind.MODEL_COMPLETED, "interpret", counted)
                 )
-            except Exception:
+            except Exception as error:
+                unavailable = isinstance(error, (ModelRuntimeError, TimeoutError))
                 interpretation_failed = True
                 pending_model_events.append(
                     (TraceEventKind.MODEL_FAILED, "interpret", False)
@@ -130,6 +133,8 @@ class DisasterAgentRuntime:
                 plan,
                 conversation_id=conversation_id,
                 model_call_count=model_calls,
+                agent_model_unavailable=unavailable,
+                allow_model_backed_specialists=not unavailable,
             )
             self._record_task_and_models(state, pending_model_events)
             return state
@@ -192,7 +197,11 @@ class DisasterAgentRuntime:
             task, multimodal_assets_available=bool(multimodal_assets)
         )
         plan_validated = False
-        if self._agent_model is not None and model_calls < MAX_MODEL_CALLS:
+        if (
+            self._agent_model is not None
+            and not unavailable
+            and model_calls < MAX_MODEL_CALLS
+        ):
             try:
                 proposed = await self._agent_model.propose_plan(
                     task,
@@ -205,7 +214,8 @@ class DisasterAgentRuntime:
                 )
                 plan_validated = True
                 proposal_event = TraceEventKind.MODEL_COMPLETED
-            except Exception:
+            except Exception as error:
+                unavailable = isinstance(error, (ModelRuntimeError, TimeoutError))
                 # A rejected proposal consumes the same budget as a failed call.
                 proposal_event = TraceEventKind.MODEL_FAILED
             model_calls += 1

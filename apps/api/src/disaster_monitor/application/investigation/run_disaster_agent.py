@@ -48,6 +48,7 @@ from disaster_monitor.application.ports.geography import CountryCatalog
 from disaster_monitor.application.ports.language_model import LanguageModel
 from disaster_monitor.domain.conversation import ConversationMessage
 from disaster_monitor.domain.disaster import Country, EventGeometryKind
+from disaster_monitor.domain.errors import ModelRuntimeError
 from disaster_monitor.domain.models import MapQuestion, MapView
 
 logger = logging.getLogger(__name__)
@@ -169,7 +170,9 @@ class RunDisasterAgent:
                 operator_actions=resolve_operator_actions(state.task),
             )
         report = await self._localize_grounded_report(
-            report, state.task.response_language
+            report,
+            state.task.response_language,
+            unavailable=state.agent_model_unavailable,
         )
         media_gallery = await self._discover_media(
             report.selected_event,
@@ -259,7 +262,11 @@ class RunDisasterAgent:
             return None
 
     async def _localize_grounded_report(
-        self, report: DisasterReport, response_language: str | None
+        self,
+        report: DisasterReport,
+        response_language: str | None,
+        *,
+        unavailable: bool,
     ) -> DisasterReport:
         language_prefix = (
             response_language.casefold().replace("_", "-").split("-", 1)[0]
@@ -268,6 +275,8 @@ class RunDisasterAgent:
         )
         if language_prefix in {None, "en"} or self._agent_model is None:
             return report
+        if unavailable:
+            return _localization_fallback(report)
         localize = getattr(self._agent_model, "localize_grounded_response", None)
         if localize is None:
             self._record_capability_failure(
@@ -277,11 +286,15 @@ class RunDisasterAgent:
             )
             return _localization_fallback(report)
         last_error: Exception | None = None
-        for _ in range(3):
+        attempt_count = 0
+        while attempt_count < 3:
+            attempt_count += 1
             try:
                 localized = await localize(report, response_language)
             except Exception as error:
                 last_error = error
+                if isinstance(error, (ModelRuntimeError, TimeoutError)):
+                    break
                 continue
             if (
                 isinstance(localized, str)
@@ -301,7 +314,7 @@ class RunDisasterAgent:
                 if last_error is not None
                 else AgentCapabilityFailure.INVALID_RESULT
             ),
-            attempt_count=3,
+            attempt_count=attempt_count,
             error=last_error,
         )
         return _localization_fallback(report)
@@ -328,9 +341,6 @@ class RunDisasterAgent:
                 "attempt_count": attempt_count,
                 "exception_type": diagnostic.exception_type,
             },
-            exc_info=(
-                (type(error), error, error.__traceback__) if error is not None else None
-            ),
         )
         if self._diagnostics is None:
             return

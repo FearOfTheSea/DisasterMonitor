@@ -227,3 +227,46 @@ async def test_exact_count_can_be_adjacent_to_translated_words():
     ).execute("質問", conversation_id="test")
     assert "被災者42人" in answer.message
     assert answer.original_message is not None
+
+
+async def test_unavailable_localizer_does_not_retry_or_log_details(
+    caplog,
+):
+    from disaster_monitor.domain.errors import ModelRuntimeError
+
+    class OfflineLocalizer(LocalizerFailure):
+        calls = 0
+
+        async def localize_grounded_response(self, report, language):
+            self.calls += 1
+            raise ModelRuntimeError("sensitive-upstream-detail")
+
+    model = OfflineLocalizer()
+    diagnostics = RecordingDiagnostics()
+    answer = await RunDisasterAgent(
+        FixedRuntime(), UnusedGeneralModel(), agent_model=model, diagnostics=diagnostics
+    ).execute("Câu hỏi", conversation_id="test")
+    assert "42 people were affected" in answer.message
+    assert "sensitive-upstream-detail" not in caplog.text
+    assert model.calls == 1
+    assert diagnostics.items[0].attempt_count == 1
+    assert diagnostics.items[0].exception_type == "ModelRuntimeError"
+
+
+async def test_earlier_agent_outage_skips_localization_for_this_turn():
+    class OfflineRuntime(FixedRuntime):
+        async def run(self, question, **kwargs):
+            state = await super().run(question, **kwargs)
+            state.agent_model_unavailable = True
+            return state
+
+    diagnostics = RecordingDiagnostics()
+    answer = await RunDisasterAgent(
+        OfflineRuntime(),
+        UnusedGeneralModel(),
+        agent_model=LocalizerFailure(),
+        diagnostics=diagnostics,
+    ).execute("Câu hỏi", conversation_id="test")
+    assert "42 people were affected" in answer.message
+    assert any("localization was unavailable" in warning for warning in answer.warnings)
+    assert not diagnostics.items

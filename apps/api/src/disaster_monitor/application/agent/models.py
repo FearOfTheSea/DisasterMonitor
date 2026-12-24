@@ -422,6 +422,8 @@ class AgentExecutionState:
     followup_plan: InvestigationPlan | None = None
     trace: ExecutionTrace = field(default_factory=ExecutionTrace)
 
+    agent_model_unavailable: bool = False
+
     def finish(self, status: AgentStatus, reason: str) -> Self:
         """Publish one terminal outcome to both the caller and decision trace."""
         self.final_status = status

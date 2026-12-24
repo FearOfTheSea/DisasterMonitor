@@ -8,6 +8,21 @@ from disaster_monitor.infrastructure.llm.openai_compatible_adapter import (
 )
 
 
+@pytest.fixture
+def settings(tmp_path):
+    from disaster_monitor.infrastructure.configuration import Settings
+
+    return Settings(
+        _env_file=None,
+        news_sensing_enabled=False,
+        country_catalog_automatic_updates=False,
+        operational_database_url=None,
+        discovery_scan_store_path=tmp_path / "scans",
+        discovery_collection_path=tmp_path / "reports.sqlite",
+        country_catalog_root=tmp_path / "geography",
+    )
+
+
 @pytest.mark.parametrize("reason", ["length", "content_filter"])
 async def test_incomplete_hosted_answers_are_not_returned_as_complete(reason):
     def respond(request):
@@ -27,10 +42,9 @@ async def test_incomplete_hosted_answers_are_not_returned_as_complete(reason):
     [("length", 502), ("content_filter", 502), ("timeout", 503), ("rate", 503)],
 )
 async def test_hosted_failures_preserve_http_error_kind_and_transcript(
-    tmp_path, outcome, status
+    settings, outcome, status
 ):
     from disaster_monitor.infrastructure.composition import AppDependencyOverrides
-    from disaster_monitor.infrastructure.configuration import Settings
     from disaster_monitor.main import create_app
 
     def respond(request):
@@ -54,15 +68,6 @@ async def test_hosted_failures_preserve_http_error_kind_and_transcript(
         model = OpenAICompatibleAdapter(
             model_name="fixture", base_url="https://model.example/v1", client=client
         )
-        settings = Settings(
-            _env_file=None,
-            news_sensing_enabled=False,
-            country_catalog_automatic_updates=False,
-            operational_database_url=None,
-            discovery_scan_store_path=tmp_path / "scans",
-            discovery_collection_path=tmp_path / "reports.sqlite",
-            country_catalog_root=tmp_path / "geography",
-        )
         app = create_app(settings, overrides=AppDependencyOverrides(model=model))
         async with (
             app.router.lifespan_context(app),
@@ -76,3 +81,56 @@ async def test_hosted_failures_preserve_http_error_kind_and_transcript(
             assert response.status_code == status
             assert "private upstream detail" not in response.text
             assert (await api.get("/api/v1/conversations")).json() == []
+
+
+@pytest.mark.parametrize("failure", ["timeout", "rate"])
+async def test_unavailable_model_is_not_retried_during_grounded_investigation(
+    settings, failure
+):
+    from assistant_http_fixtures import CURRENT_PROMPT, build_current_service
+
+    from disaster_monitor.infrastructure.composition import AppDependencyOverrides
+    from disaster_monitor.infrastructure.llm.structured_agent_model import (
+        StructuredAgentModel,
+    )
+    from disaster_monitor.main import create_app
+
+    requests = []
+
+    def respond(request):
+        requests.append(request.url.path)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("provider detail")
+        return httpx.Response(429, json={"error": "provider detail"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        model = OpenAICompatibleAdapter(
+            model_name="fixture", base_url="https://model.example/v1", client=client
+        )
+        app = create_app(
+            settings,
+            overrides=AppDependencyOverrides(
+                model=model,
+                agent_model=StructuredAgentModel(model),
+                investigation=build_current_service(),
+            ),
+        )
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as api,
+        ):
+            result = await api.post(
+                "/api/v1/assistant", json={"question": CURRENT_PROMPT}
+            )
+            assert result.status_code == 200
+            body = result.json()
+            assert body["selected_event"]["event_id"] == "global-catalog:fixture-event"
+            assert "Buildings damaged" in body["message"]
+            assert "provider detail" not in result.text
+            transcript = await api.get(
+                "/api/v1/conversations/" + body["conversation_id"]
+            )
+            assert transcript.json()["messages"][-1]["content"] == body["message"]
+            assert requests == ["/v1/chat/completions"]
