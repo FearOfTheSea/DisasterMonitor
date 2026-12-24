@@ -71,7 +71,14 @@ def create_backup(
         )
     if database_url is not None and not writers_paused:
         raise BackupError("Database-and-blob backup requires a confirmed writer pause.")
-    backup_path = backup_path.resolve()
+    # Resolve only the parent. An existing final symlink is never a destination.
+    backup_path = backup_path.parent.resolve() / backup_path.name
+    if backup_path.is_symlink() or backup_path.exists():
+        raise BackupError("Backup destination already exists. Choose a new filename.")
+    if any(
+        backup_path.is_relative_to(root.resolve()) for root in component_roots.values()
+    ):
+        raise BackupError("Store backups outside the operational component roots.")
     backup_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="operational-backup-", dir=backup_path.parent
@@ -111,7 +118,12 @@ def create_backup(
                         path, arcname=path.relative_to(staging), recursive=False
                     )
             validate_backup(temporary_archive)
-            temporary_archive.replace(backup_path)
+            # Staging shares the destination filesystem. Publish atomically
+            # without replacing a file created while we were taking the dump.
+            try:
+                backup_path.hardlink_to(temporary_archive)
+            except FileExistsError as error:
+                raise BackupError("Backup destination already exists.") from error
         finally:
             temporary_archive.unlink(missing_ok=True)
     return backup_path

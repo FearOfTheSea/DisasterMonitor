@@ -239,3 +239,45 @@ def test_filesystem_archive_cannot_replace_database_backed_state(
             writers_paused=True,
             confirmation="REPLACE_OPERATIONAL_STATE",
         )
+
+
+@pytest.mark.parametrize("destination", ["existing", "alias", "concurrent"])
+def test_backup_never_overwrites_existing_data(tmp_path, monkeypatch, destination):
+    roots = _roots(tmp_path / "source")
+    archive = tmp_path / "backup.tar.gz"
+    original = tmp_path / "original" if destination == "alias" else archive
+    if destination == "concurrent":
+
+        def publish_first(path):
+            manifest = validate_backup(path)
+            original.write_bytes(b"previous")
+            return manifest
+
+        monkeypatch.setattr(_BACKUP_MODULE, "validate_backup", publish_first)
+    else:
+        original.write_bytes(b"previous")
+        if destination == "alias":
+            archive.symlink_to(original)
+
+    with pytest.raises(BackupError, match="already exists"):
+        create_backup(
+            backup_path=archive,
+            database_url=None,
+            component_roots=roots,
+            filesystem_only=True,
+        )
+    assert original.read_bytes() == b"previous"
+    assert archive.is_symlink() == (destination == "alias")
+
+
+def test_backup_cannot_stage_inside_a_component(tmp_path):
+    roots = _roots(tmp_path / "source")
+    archive = roots["ground_imagery"] / "nested" / "backup.tar.gz"
+    with pytest.raises(BackupError, match="outside"):
+        create_backup(
+            backup_path=archive,
+            database_url=None,
+            component_roots=roots,
+            filesystem_only=True,
+        )
+    assert not archive.parent.exists()
