@@ -190,3 +190,43 @@ async def test_one_warning_source_failure_keeps_other_source_evidence(
     assert snapshot.warnings[0].reason_code == "warning_sources_degraded"
     assert snapshot.warnings[0].retryable
     assert "Fixture transport details" not in snapshot.warnings[0].detail
+
+
+async def test_partial_cancellation_is_not_undone_by_a_later_outage():
+    from dataclasses import replace
+
+    from disaster_monitor.domain.warnings import CapMessageReference
+
+    current = [NOW]
+    initial = await FakeWeatherProvider().fetch_active_alerts(now=NOW)
+    (original,) = initial.alerts
+    cancel = replace(
+        original,
+        identifier="cancel",
+        sent=NOW,
+        message_type=CapMessageType.CANCEL,
+        references=(CapMessageReference(*original.message_key),),
+    )
+
+    class Flaky:
+        async def fetch_active_alerts(self, *, now):
+            if now == NOW:
+                return initial
+            if now == NOW + timedelta(minutes=3):
+                return WeatherAlertBatch(
+                    (original, cancel),
+                    WeatherAlertProviderIssue("partial", "Partial feed", partial=True),
+                )
+            raise TimeoutError()
+
+    service = WeatherAlertsService(
+        Flaky(), source=FIXTURE_SOURCE, clock=lambda: current[0]
+    )
+    assert (await service.execute()).alerts[0].message_type == "alert"
+    current[0] += timedelta(minutes=3)
+    partial = await service.execute()
+    assert partial.alerts[0].message_type == "cancel"
+    current[0] += timedelta(minutes=3)
+    outage = await service.execute()
+    assert outage.retrieved_at == partial.retrieved_at
+    assert outage.alerts == partial.alerts

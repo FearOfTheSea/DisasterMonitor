@@ -100,6 +100,10 @@ class StandaloneEvidenceService:
         ):
             raise ValueError("Unsupported evidence section.")
         context = await self._contexts.read(identifier)
+        if section == "warnings":
+            # The warning service already caches provider batches. Reevaluate
+            # expiry and cancellation for every request, including partial feeds.
+            return await self._load(context, "warnings")
         # Provider events can share a physical identity while disagreeing on
         # time, geometry, country, or source revision. Bind both the cache and
         # concurrent requests to the context that admitted the evidence.
@@ -113,11 +117,7 @@ class StandaloneEvidenceService:
         key = (cache_identity, section, cursor)
         cached = self._cache.get(key)
         ttl = timedelta(
-            minutes=1
-            if cached and cached.state in ("error", "degraded")
-            else 2
-            if section == "warnings"
-            else 5
+            minutes=1 if cached and cached.state in ("error", "degraded") else 5
         )
         if cached and self._clock() - self._checked[key] < ttl:
             return cached

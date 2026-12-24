@@ -297,14 +297,19 @@ async def test_broad_country_report_cannot_become_impacts_from_requested_fact_id
     assert any("excluded" in detail for detail in result.limitations)
 
 
-async def test_unrelated_warnings_are_excluded_but_explicit_reference_is_retained():
+@pytest.mark.parametrize("refresh", ["expired", "cancelled"])
+async def test_only_current_explicit_warnings_are_retained(refresh):
     from dataclasses import replace
     from datetime import timedelta
 
-    from disaster_monitor.application.ports.weather_alerts import WeatherAlertBatch
+    from disaster_monitor.application.ports.weather_alerts import (
+        WeatherAlertBatch,
+        WeatherAlertProviderIssue,
+    )
     from disaster_monitor.domain.warnings import (
         CapAlert,
         CapInfo,
+        CapMessageReference,
         CapMessageType,
         CapScope,
         CapStatus,
@@ -323,7 +328,7 @@ async def test_unrelated_warnings_are_excluded_but_explicit_reference_is_retaine
         WarningCertainty.LIKELY,
         NOW,
         NOW,
-        NOW + timedelta(hours=2),
+        NOW + timedelta(minutes=1 if refresh == "expired" else 30),
         "Official authority",
         "Flood Warning",
         "Source warning",
@@ -347,15 +352,34 @@ async def test_unrelated_warnings_are_excluded_but_explicit_reference_is_retaine
     )
     matching = replace(unrelated, identifier="matching", incidents=("gdacs:fl:1",))
 
+    current = [NOW]
+
     class Warnings:
         async def current_messages(self):
+            if current[0] > NOW and refresh == "cancelled":
+                cancel = replace(
+                    matching,
+                    identifier="cancel",
+                    sent=current[0],
+                    message_type=CapMessageType.CANCEL,
+                    references=(CapMessageReference(*matching.message_key),),
+                )
+                return WeatherAlertBatch(
+                    (matching, cancel),
+                    WeatherAlertProviderIssue("partial", "Limited feed", partial=True),
+                )
             return WeatherAlertBatch((unrelated, matching))
 
-    result = await StandaloneEvidenceService(
-        CountryContexts(), warnings=Warnings(), clock=lambda: NOW
-    ).execute("selected", "warnings")
+    service = StandaloneEvidenceService(
+        CountryContexts(), warnings=Warnings(), clock=lambda: current[0]
+    )
+    result = await service.execute("selected", "warnings")
     assert [item.alert.identifier for item in result.warnings] == ["matching"]
     assert result.warnings[0].association.confirmed
+    current[0] += timedelta(minutes=1 if refresh == "expired" else 3)
+    updated = await service.execute("selected", "warnings")
+    assert not updated.warnings
+    assert updated.state == ("empty" if refresh == "expired" else "degraded")
 
 
 async def test_operator_inspection_is_explicit_and_point_is_not_a_source_footprint():

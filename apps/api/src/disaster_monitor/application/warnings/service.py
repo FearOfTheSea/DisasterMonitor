@@ -117,7 +117,7 @@ class WeatherAlertsService:
         self._batch: WeatherAlertBatch | None = None
         self._retrieved_at: datetime | None = None
         self._checked_at: datetime | None = None
-        self._last_success: WeatherAlertBatch | None = None
+        self._last_received: WeatherAlertBatch | None = None
         self._inflight: asyncio.Task[WeatherAlertBatch] | None = None
 
     async def current_messages(self) -> WeatherAlertBatch:
@@ -148,27 +148,27 @@ class WeatherAlertsService:
                     retryable=True,
                 )
             )
-        if batch.issue is None:
-            self._last_success = batch
+        # Partial batches can supersede older alerts. Retaining a previous
+        # complete batch instead would undo cancellations during an outage.
+        if batch.issue is None or batch.alerts:
+            self._last_received = batch
             self._retrieved_at = now
-        elif not batch.alerts and self._last_success:
+        elif self._last_received:
             batch = replace(
-                self._last_success,
+                self._last_received,
                 issue=replace(
                     batch.issue,
                     partial=True,
                     detail=batch.issue.detail
-                    + " Retained the last successful messages; validity is rechecked.",
+                    + " Retained the latest messages. Validity is rechecked.",
                 ),
             )
-        elif batch.alerts:
-            self._retrieved_at = now
         self._batch, self._checked_at = batch, now
         return batch
 
     async def execute(self) -> WeatherAlertsSnapshot:
-        now = self._clock()
         batch = await self.current_messages()
+        now = self._clock()
         alerts = tuple(
             _project_warning(item)
             for item in reconcile_cap_messages(batch.alerts, now=now)
