@@ -22,8 +22,9 @@ from disaster_monitor.domain.models import MapQuestion
 SYSTEM_PROMPT = """You are the Disaster Monitor map assistant.
 Help users understand map and disaster-monitoring concepts using only the text and
 map view context supplied in the request.
-This general response has no independent access to live feeds. State when the
-supplied context lacks current data. Do not infer which providers are configured.
+For this general response, you have no live weather or other provider data
+beyond the supplied context. Say when current information is unavailable.
+Do not infer which providers the application has configured.
 When the user explicitly asks you to move, show, locate, center, pan, or zoom the map
 to a supported country, you must call the available viewport tool instead of replying
 in prose. Resolve a supported country name to the country code listed in the tool
