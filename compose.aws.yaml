@@ -1,10 +1,13 @@
 # Single host behind an authenticated HTTPS reverse proxy.
 x-database: &database
-  OPERATIONAL_DATABASE_URL: postgresql://disastermonitor:${DM_DB_PASSWORD:?Set a URL-safe database password}@postgres:5432/disastermonitor
+  OPERATIONAL_DATABASE_URL: postgresql://disastermonitor@postgres:5432/disastermonitor
+  PGPASSWORD: ${DM_DB_PASSWORD:?Set a database password}
   OPERATIONAL_AUTO_MIGRATE: "false"
 
 x-hosted: &hosted
   <<: *database
+  REQUIRE_HOSTED_HTTPS: "true"
+  ALLOWED_ORIGINS: ${DM_ORIGIN:?Set the HTTPS browser origin}
   MODEL_PROVIDER: openai-compatible
   MODEL_API_KEY: ${DM_MODEL_KEY:?Set the hosted model key}
   MODEL_BASE_URL: ${DM_MODEL_URL:?Set the HTTPS model endpoint}
@@ -13,7 +16,7 @@ x-hosted: &hosted
 services:
   postgres:
     environment:
-      POSTGRES_PASSWORD: ${DM_DB_PASSWORD:?Set a URL-safe database password}
+      POSTGRES_PASSWORD: ${DM_DB_PASSWORD:?Set a database password}
   migrate:
     environment: *database
   scheduler:
@@ -22,9 +25,7 @@ services:
     environment: *database
   api:
     env_file: !reset []
-    environment:
-      <<: *hosted
-      ALLOWED_ORIGINS: ${DM_ORIGIN:?Set the HTTPS browser origin}
+    environment: *hosted
   worker:
     env_file: !reset []
     environment: *hosted

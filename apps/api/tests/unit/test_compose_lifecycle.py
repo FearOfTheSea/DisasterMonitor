@@ -145,9 +145,12 @@ def test_hosted_deployment_routes_and_persistence() -> None:
         )
     for name in ("api", "worker", "scheduler", "migrate", "backup-tool"):
         env = services[name]["environment"]
-        assert "fixture-only@postgres:" in env["OPERATIONAL_DATABASE_URL"]
+        assert env["PGPASSWORD"] == "fixture-only"
+        assert "fixture-only" not in env["OPERATIONAL_DATABASE_URL"]
+        assert "@postgres:5432" in env["OPERATIONAL_DATABASE_URL"]
         if name in ("api", "worker"):
             assert env["MODEL_API_KEY"] == "test-key"
+            assert env["REQUIRE_HOSTED_HTTPS"] == "true"
             assert env["MODEL_PROVIDER"] == "openai-compatible"
         else:
             assert "MODEL_API_KEY" not in env

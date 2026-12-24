@@ -1,8 +1,10 @@
 """Environment-backed infrastructure settings."""
 
 from pathlib import Path
+from typing import Self
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
+from pydantic import Field, HttpUrl, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE_LOCATIONS = (".env", "apps/api/.env")
@@ -19,6 +21,7 @@ class Settings(BaseSettings):
 
     app_name: str = Field(default="Disaster Monitor API", min_length=1)
     allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    require_hosted_https: bool = False
     model_provider: str = Field(default="openai-compatible", min_length=1)
     model_base_url: str = "https://api.openai.com/v1"
     model_api_key: SecretStr | None = Field(default=None, repr=False)
@@ -155,7 +158,32 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        hide_input_in_errors=True,
     )
+
+    @model_validator(mode="after")
+    def validate_hosted_settings(self) -> Self:
+        if not self.require_hosted_https:
+            return self
+        if not self.model_api_key or not self.model_api_key.get_secret_value().strip():
+            raise ValueError("Hosted operation requires a model API key.")
+        if not self.model_name.strip() or self.model_provider != "openai-compatible":
+            raise ValueError("Configure an OpenAI-compatible hosted model.")
+        for address in (self.allowed_origins, self.model_base_url):
+            parsed = urlsplit(address)
+            if (
+                not address.startswith("https://")
+                or not parsed.hostname
+                or parsed.username is not None
+                or any(char.isspace() or char in ",?#\\" for char in address)
+                or HttpUrl(address).scheme != "https"
+            ):
+                raise ValueError(
+                    "Configure HTTPS endpoints without embedded credentials."
+                )
+        if urlsplit(self.allowed_origins).path:
+            raise ValueError("The hosted origin must not include a path.")
+        return self
 
     @property
     def cors_origins(self) -> list[str]:
