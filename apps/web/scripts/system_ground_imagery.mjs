@@ -226,6 +226,8 @@ export async function exerciseGroundImagery(page) {
     page.getByRole('button', { name: 'Search this area' }).click(),
   ]);
   await page.getByRole('heading', { name: 'Prepared observation' }).waitFor();
+  const areaDetails = page.getByText('Area and source details', { exact: true });
+  if (await areaDetails.isVisible()) await areaDetails.click();
   await page.getByText('user selected', { exact: true }).waitFor();
   await page.getByRole('region', { name: 'Observation coverage map' }).waitFor();
   await page.getByText('Core usable 70% · covered 90%').waitFor();
