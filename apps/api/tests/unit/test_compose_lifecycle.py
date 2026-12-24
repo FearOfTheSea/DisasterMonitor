@@ -99,7 +99,23 @@ def test_model_is_private_gpu_service_and_api_waits_for_model_pull() -> None:
         )
 
 
-def test_hosted_deployment_routes_and_persistence() -> None:
+@pytest.mark.parametrize("enabled", [False, True])
+def test_hosted_deployment_routes_and_persistence(enabled: bool) -> None:
+    shared = {
+        "CDSE_CLIENT_ID": "fixture-client",
+        "CDSE_CLIENT_SECRET": "fixture-only-secret",
+        "NASA_FIRMS_MAP_KEY": "fixture-map-key",
+        "RELIEFWEB_APP_NAME": "fixture-app",
+    }
+    api_only = {
+        "HDX_HAPI_APP_IDENTIFIER": "fixture-identifier",
+        "IOM_DTM_API_URL": "https://example.org/displacement",
+        "IOM_DTM_SUBSCRIPTION_KEY": "fixture-subscription",
+    }
+    optional = shared | api_only
+    supplied = (
+        {"DM_" + key: value for key, value in optional.items()} if enabled else {}
+    )
     result = subprocess.run(
         [
             "docker",
@@ -121,6 +137,8 @@ def test_hosted_deployment_routes_and_persistence() -> None:
             "DM_MODEL_KEY": "test-key",
             "DM_MODEL_URL": "https://model.example.org/v1",
             "DM_MODEL_NAME": "fixture",
+            "CDSE_CLIENT_SECRET": "unrelated-local-secret",
+            **supplied,
         },
         capture_output=True,
         text=True,
@@ -156,3 +174,10 @@ def test_hosted_deployment_routes_and_persistence() -> None:
             assert "MODEL_API_KEY" not in env
     volumes = {v["source"] for v in services["backup-tool"]["volumes"]}
     assert {v["source"] for v in services["api"]["volumes"]} <= volumes
+    for name, service in services.items():
+        environment = service.get("environment", {})
+        for key, value in optional.items():
+            expected = enabled and (
+                name == "api" or (name == "worker" and key in shared)
+            )
+            assert environment.get(key, "") == (value if expected else "")

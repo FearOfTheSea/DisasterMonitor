@@ -12,6 +12,10 @@ x-hosted: &hosted
   MODEL_API_KEY: ${DM_MODEL_KEY:?Set the hosted model key}
   MODEL_BASE_URL: ${DM_MODEL_URL:?Set the HTTPS model endpoint}
   MODEL_NAME: ${DM_MODEL_NAME:?Set the model name}
+  CDSE_CLIENT_ID: ${DM_CDSE_CLIENT_ID:-}
+  CDSE_CLIENT_SECRET: ${DM_CDSE_CLIENT_SECRET:-}
+  NASA_FIRMS_MAP_KEY: ${DM_NASA_FIRMS_MAP_KEY:-}
+  RELIEFWEB_APP_NAME: ${DM_RELIEFWEB_APP_NAME:-}
 
 services:
   postgres:
@@ -25,7 +29,11 @@ services:
     environment: *database
   api:
     env_file: !reset []
-    environment: *hosted
+    environment:
+      <<: *hosted
+      HDX_HAPI_APP_IDENTIFIER: ${DM_HDX_HAPI_APP_IDENTIFIER:-}
+      IOM_DTM_API_URL: ${DM_IOM_DTM_API_URL:-}
+      IOM_DTM_SUBSCRIPTION_KEY: ${DM_IOM_DTM_SUBSCRIPTION_KEY:-}
   worker:
     env_file: !reset []
     environment: *hosted

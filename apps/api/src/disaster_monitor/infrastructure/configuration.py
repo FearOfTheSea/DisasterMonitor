@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Self
 from urllib.parse import urlsplit
 
-from pydantic import Field, HttpUrl, SecretStr, model_validator
+from pydantic import Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE_LOCATIONS = (".env", "apps/api/.env")
@@ -161,6 +161,17 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
+    @field_validator(
+        "cdse_client_id",
+        "cdse_client_secret",
+        "hdx_hapi_app_identifier",
+        "iom_dtm_subscription_key",
+        "nasa_firms_map_key",
+    )
+    @classmethod
+    def optional_provider_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value and value.get_secret_value().strip() else None
+
     @model_validator(mode="after")
     def validate_hosted_settings(self) -> Self:
         if not self.require_hosted_https:
@@ -169,7 +180,14 @@ class Settings(BaseSettings):
             raise ValueError("Hosted operation requires a model API key.")
         if not self.model_name.strip() or self.model_provider != "openai-compatible":
             raise ValueError("Configure an OpenAI-compatible hosted model.")
-        for address in (self.allowed_origins, self.model_base_url):
+        if bool(self.cdse_client_id) != bool(self.cdse_client_secret):
+            raise ValueError("Configure both CDSE client credentials together.")
+        if bool(self.iom_dtm_api_url) != bool(self.iom_dtm_subscription_key):
+            raise ValueError("Configure the IOM DTM endpoint and key together.")
+        endpoints = [self.allowed_origins, self.model_base_url]
+        if self.iom_dtm_api_url:
+            endpoints.append(self.iom_dtm_api_url)
+        for address in endpoints:
             parsed = urlsplit(address)
             if (
                 not address.startswith("https://")
