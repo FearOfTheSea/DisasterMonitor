@@ -226,6 +226,7 @@ def restore_backup(
         raise BackupError("Database restore requires a confirmed writer pause.")
     with tempfile.TemporaryDirectory(prefix="operational-restore-") as temporary:
         staging = Path(temporary)
+        _validate_restore_paths(component_roots, backup_path, staging)
         _extract_archive(backup_path, staging)
         _restore_components(
             staging=staging,
@@ -420,7 +421,6 @@ def _restore_components(
             target = component_roots.get(component)
             if target is None:
                 raise BackupError(f"Missing configured root for {component}.")
-            _validate_restore_target(target)
             target = target.resolve(strict=False)
             if not source.is_dir():
                 raise BackupError(f"Restored component is missing: {source}")
@@ -483,11 +483,31 @@ def _replace_directory_contents(
             os.chown(child, *owner, follow_symlinks=False)
 
 
-def _validate_restore_target(target: Path) -> None:
-    if target == Path(target.anchor) or target == Path.home().resolve():
-        raise BackupError(f"Restore target is too broad: {target}")
-    if target.is_symlink():
-        raise BackupError(f"Restore target cannot be a symbolic link: {target}")
+def _validate_restore_paths(
+    roots: dict[str, Path], archive: Path, staging: Path
+) -> None:
+    # Check even omitted legacy components. Restoring a parent would otherwise
+    # silently replace data that the partial archive does not contain.
+    protected = (archive.absolute(), archive.resolve(), staging.resolve())
+    seen: list[Path] = []
+    for path in roots.values():
+        if path.is_symlink():
+            raise BackupError(f"Restore target cannot be a symbolic link: {path}")
+        target = path.resolve()
+        if (
+            target == target.parent
+            or Path.home().resolve().is_relative_to(target)
+            or Path.cwd().is_relative_to(target)
+        ):
+            raise BackupError(f"Restore target is too broad: {target}")
+        if target.exists() and not target.is_dir():
+            raise BackupError(f"Restore target is not a directory: {target}")
+        if any(item.is_relative_to(target) for item in protected) or any(
+            other.is_relative_to(target) or target.is_relative_to(other)
+            for other in seen
+        ):
+            raise BackupError(f"Restore paths overlap: {target}")
+        seen.append(target)
 
 
 def _validate_members(members: dict[str, tarfile.TarInfo]) -> None:

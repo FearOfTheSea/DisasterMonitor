@@ -325,3 +325,36 @@ def test_compose_restore_assigns_fresh_volume_roots_and_files_to_api_user(
     for component, root in restored.items():
         assert owners.get(root) == (10001, 10001)
         assert owners[root / f"{component}.json"] == (10001, 10001)
+
+
+@pytest.mark.parametrize("conflict", ["duplicate", "nested", "archive", "alias"])
+def test_restore_rejects_overlapping_paths_before_writing(tmp_path, conflict):
+    restored = _roots(tmp_path / "restored")
+    ground = restored["ground_imagery"]
+    (ground / "original").write_bytes(b"retain")
+    archive = (ground if conflict == "archive" else tmp_path) / "backup.tar.gz"
+    create_backup(
+        backup_path=archive,
+        database_url=None,
+        component_roots=_roots(tmp_path / "source"),
+        filesystem_only=True,
+    )
+    if conflict == "duplicate":
+        restored["event_media"] = ground
+    elif conflict == "nested":
+        restored["event_media"] = ground / "nested"
+    elif conflict == "alias":
+        alias = tmp_path / "alias"
+        alias.symlink_to(ground, target_is_directory=True)
+        restored["event_media"] = alias / "nested"
+
+    with pytest.raises(BackupError, match="overlap"):
+        restore_backup(
+            backup_path=archive,
+            database_url=None,
+            component_roots=restored,
+            confirmation="REPLACE_OPERATIONAL_STATE",
+        )
+    assert (ground / "original").read_bytes() == b"retain"
+    assert archive.is_file()
+    assert not (ground / "nested").exists()
