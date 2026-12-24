@@ -129,6 +129,7 @@ services:
       dockerfile: scripts/Dockerfile.backup
     profiles: ["tools"]
     environment:
+      DM_BACKUP_VOLUME_ROOTS: "1"
       OPERATIONAL_DATABASE_URL: postgresql://disastermonitor:disastermonitor-local-only@postgres:5432/disastermonitor
     depends_on:
       postgres:

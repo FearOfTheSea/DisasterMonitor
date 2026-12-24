@@ -19,6 +19,8 @@ validate_backup = _BACKUP_MODULE.validate_backup
 
 def _roots(tmp_path: Path) -> dict[str, Path]:
     roots = {
+        "application_state": tmp_path / "state",
+        "country_catalog": tmp_path / "catalog",
         "operational_blobs": tmp_path / "blobs",
         "event_media": tmp_path / "media",
         "ground_imagery": tmp_path / "ground",
@@ -44,7 +46,7 @@ def test_backup_validate_and_restore_round_trip_filesystem_components(
         filesystem_only=True,
     )
     manifest = validate_backup(archive)
-    assert manifest["schema_version"] == "dm.operational-backup.v3"
+    assert manifest["schema_version"] == "dm.operational-backup.v4"
     assert set(manifest["included_components"]) == set(roots)
     assert manifest["database_contents"]
     assert manifest["database_mode"] == "filesystem_only"
@@ -199,3 +201,41 @@ def test_mounted_restore_replaces_contents_without_renaming_root(
     assert field_root.is_dir()
     assert (field_root / "field_reports.json").read_text() == "field_reports"
     assert (field_root / "field_reports.json").stat().st_uid == field_root.stat().st_uid
+
+
+def test_unlisted_archive_files_are_rejected(tmp_path: Path) -> None:
+    roots = _roots(tmp_path / "source")
+    archive = create_backup(
+        backup_path=tmp_path / "backup.tar.gz",
+        database_url=None,
+        component_roots=roots,
+        filesystem_only=True,
+    )
+    altered = tmp_path / "altered.tar.gz"
+    with tarfile.open(archive) as source, tarfile.open(altered, "w:gz") as target:
+        for member in source:
+            target.addfile(
+                member, source.extractfile(member) if member.isfile() else None
+            )
+        target.addfile(tarfile.TarInfo("files/ground-imagery/extra"))
+    with pytest.raises(BackupError, match="manifest"):
+        validate_backup(altered)
+
+
+def test_filesystem_archive_cannot_replace_database_backed_state(
+    tmp_path: Path,
+) -> None:
+    archive = create_backup(
+        backup_path=tmp_path / "backup.tar.gz",
+        database_url=None,
+        component_roots=_roots(tmp_path / "source"),
+        filesystem_only=True,
+    )
+    with pytest.raises(BackupError, match="filesystem-only"):
+        restore_backup(
+            backup_path=archive,
+            database_url="postgresql://fixture",
+            component_roots=_roots(tmp_path / "target"),
+            writers_paused=True,
+            confirmation="REPLACE_OPERATIONAL_STATE",
+        )

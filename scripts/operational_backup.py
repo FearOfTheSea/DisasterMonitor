@@ -17,20 +17,31 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-SCHEMA_VERSION = "dm.operational-backup.v3"
+SCHEMA_VERSION = "dm.operational-backup.v4"
+V3_SCHEMA_VERSION = "dm.operational-backup.v3"
 LEGACY_SCHEMA_VERSION = "dm.operational-backup.v2"
 CONFIRMATION = "REPLACE_OPERATIONAL_STATE"
-COMPONENTS = {
+V3_COMPONENTS = {
     "operational_blobs": "files/operational-blobs",
     "event_media": "files/event-media",
     "ground_imagery": "files/ground-imagery",
     "field_reports": "files/field-reports",
     "operator_workspace": "files/operator-workspace",
 }
+COMPONENTS = {
+    **V3_COMPONENTS,
+    "application_state": "files/application-state",
+    "country_catalog": "files/country-catalog",
+}
 LEGACY_COMPONENTS = {
     name: path
-    for name, path in COMPONENTS.items()
+    for name, path in V3_COMPONENTS.items()
     if name not in {"field_reports", "operator_workspace"}
+}
+SCHEMAS = {
+    SCHEMA_VERSION: COMPONENTS,
+    V3_SCHEMA_VERSION: V3_COMPONENTS,
+    LEGACY_SCHEMA_VERSION: LEGACY_COMPONENTS,
 }
 DATABASE_CONTENTS = (
     "incident_watches",
@@ -89,17 +100,20 @@ def create_backup(
         (staging / "manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
-        temporary_archive = backup_path.with_suffix(backup_path.suffix + ".tmp")
+        temporary_archive = staging / "archive.tmp"
         try:
             with tarfile.open(temporary_archive, "w:gz") as archive:
+                temporary_archive.chmod(0o600)
                 for path in sorted(staging.rglob("*")):
+                    if path == temporary_archive:
+                        continue
                     archive.add(
                         path, arcname=path.relative_to(staging), recursive=False
                     )
+            validate_backup(temporary_archive)
             temporary_archive.replace(backup_path)
         finally:
             temporary_archive.unlink(missing_ok=True)
-    validate_backup(backup_path)
     return backup_path
 
 
@@ -123,11 +137,15 @@ def validate_backup(backup_path: Path) -> dict[str, Any]:
             manifest = json.loads(handle.read().decode("utf-8"))
         except (UnicodeError, json.JSONDecodeError) as error:
             raise BackupError("Backup manifest is invalid JSON.") from error
-        if not isinstance(manifest, dict) or manifest.get("schema_version") not in {
-            SCHEMA_VERSION,
-            LEGACY_SCHEMA_VERSION,
-        }:
+        if (
+            not isinstance(manifest, dict)
+            or not isinstance(version := manifest.get("schema_version"), str)
+            or version not in SCHEMAS
+        ):
             raise BackupError("Unsupported operational backup schema.")
+        if manifest.get("database_mode") not in ("pg_dump_custom", "filesystem_only"):
+            raise BackupError("Unsupported database mode.")
+        listed: set[str] = set()
         entries = manifest.get("files")
         if not isinstance(entries, list):
             raise BackupError("Backup manifest has no file checksums.")
@@ -135,6 +153,9 @@ def validate_backup(backup_path: Path) -> dict[str, Any]:
             if not isinstance(entry, dict):
                 raise BackupError("Backup file manifest entry is invalid.")
             name = _required_text(entry, "path")
+            if name in listed:
+                raise BackupError("Duplicate file in backup manifest.")
+            listed.add(name)
             member = members.get(name)
             if member is None or not member.isfile():
                 raise BackupError(f"Backup file is missing: {name}")
@@ -149,19 +170,18 @@ def validate_backup(backup_path: Path) -> dict[str, Any]:
             digest = _stream_sha256(handle)
             if digest != _required_text(entry, "sha256"):
                 raise BackupError(f"Backup checksum mismatch: {name}")
-        components = (
-            COMPONENTS
-            if manifest["schema_version"] == SCHEMA_VERSION
-            else LEGACY_COMPONENTS
-        )
-        required = set(components.values())
-        if manifest.get("database_mode") == "pg_dump_custom":
-            required.add("database.dump")
-        for prefix in required:
-            if not any(
-                name == prefix or name.startswith(prefix + "/") for name in members
-            ):
+        if listed != {name for name, item in members.items() if item.isfile()} - {
+            "manifest.json"
+        }:
+            raise BackupError("Archive files differ from the backup manifest.")
+        for prefix in SCHEMAS[version].values():
+            if prefix not in members or not members[prefix].isdir():
                 raise BackupError(f"Backup component is missing: {prefix}")
+        if (
+            manifest["database_mode"] == "pg_dump_custom"
+            and "database.dump" not in listed
+        ):
+            raise BackupError("Missing database dump.")
         return manifest
 
 
@@ -178,10 +198,14 @@ def restore_backup(
     if confirmation != CONFIRMATION:
         raise BackupError(f"Pass {CONFIRMATION} to authorize replacement.")
     manifest = validate_backup(backup_path)
-    legacy = manifest["schema_version"] == LEGACY_SCHEMA_VERSION
+    legacy = manifest["schema_version"] != SCHEMA_VERSION
+    if database_url and manifest["database_mode"] == "filesystem_only":
+        raise BackupError(
+            "Cannot restore filesystem-only data over a database deployment."
+        )
     if legacy and not allow_legacy_partial_restore:
         raise BackupError(
-            "The v2 archive lacks field reports and operator workspace data; "
+            "This archive lacks some current state components; "
             "pass --allow-legacy-partial-restore to restore only included data."
         )
     if manifest.get("database_mode") == "pg_dump_custom" and database_url is None:
@@ -196,7 +220,7 @@ def restore_backup(
             component_roots=component_roots,
             database_url=database_url,
             restore_database=manifest.get("database_mode") == "pg_dump_custom",
-            components=LEGACY_COMPONENTS if legacy else COMPONENTS,
+            components=SCHEMAS[manifest["schema_version"]],
         )
     return manifest
 
@@ -211,6 +235,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             subparser.add_argument(
                 "--database-url", default=os.getenv("OPERATIONAL_DATABASE_URL")
             )
+            subparser.add_argument("--application-state", type=Path, required=True)
+            subparser.add_argument("--country-catalog", type=Path, required=True)
             subparser.add_argument("--operational-blobs", type=Path, required=True)
             subparser.add_argument("--event-media", type=Path, required=True)
             subparser.add_argument("--ground-imagery", type=Path, required=True)
@@ -232,6 +258,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(manifest, indent=2, sort_keys=True))
         else:
             roots = {
+                "application_state": arguments.application_state,
+                "country_catalog": arguments.country_catalog,
                 "operational_blobs": arguments.operational_blobs,
                 "event_media": arguments.event_media,
                 "ground_imagery": arguments.ground_imagery,
@@ -390,7 +418,9 @@ def _restore_components(
             prepared.append((target, candidate, backup))
 
         for target, candidate, backup in prepared:
-            mounted = os.path.ismount(target)
+            mounted = (
+                os.path.ismount(target) or os.getenv("DM_BACKUP_VOLUME_ROOTS") == "1"
+            )
             if mounted:
                 shutil.copytree(target, backup, symlinks=False)
                 swapped.append((target, backup, True))
@@ -455,7 +485,10 @@ def _archive_members(archive: tarfile.TarFile) -> dict[str, tarfile.TarInfo]:
     members = archive.getmembers()
     for member in members:
         _validate_members({member.name: member})
-    return {member.name: member for member in members}
+    indexed = {member.name: member for member in members}
+    if len(indexed) != len(members):
+        raise BackupError("Duplicate archive member.")
+    return indexed
 
 
 def _file_sha256(path: Path) -> str:

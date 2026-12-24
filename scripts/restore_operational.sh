@@ -30,6 +30,8 @@ trap restart_writers EXIT INT TERM
 docker compose --profile tools run --rm backup-tool restore \
   --archive "/backups/$archive_name" \
   --confirm "$confirmation" \
+  --application-state /application-state \
+  --country-catalog /country-catalog \
   --operational-blobs /operational-blobs \
   --event-media /event-media \
   --ground-imagery /ground-imagery \

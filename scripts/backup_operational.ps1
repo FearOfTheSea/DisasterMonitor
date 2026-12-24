@@ -12,6 +12,8 @@ docker compose stop api scheduler worker
 try {
   docker compose --profile tools run --rm backup-tool backup `
     --archive "/backups/$ArchiveName" `
+    --application-state /application-state `
+    --country-catalog /country-catalog `
     --operational-blobs /operational-blobs `
     --event-media /event-media `
     --ground-imagery /ground-imagery `
