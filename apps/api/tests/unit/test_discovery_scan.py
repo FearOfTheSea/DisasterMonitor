@@ -778,3 +778,92 @@ async def test_changed_publication_calendar_reassesses_weekday_at_equal_instants
         editions, retained, interval, country_names=frozenset()
     )
     assert sorted(r.mentions[0].time.start.day for r in reports) == [5, 12]
+
+
+async def test_immediate_shutdown_closes_scan_before_first_provider_call(tmp_path):
+    store = FileDiscoveryStore(tmp_path)
+    feed = Feed(DiscoveryBatch(successful_operations=1))
+    service = DiscoveryScanService((feed,), store, clock=lambda: NOW)
+    run = await service.start()
+    await service.aclose()
+    retained = await store.read(run.scan_id)
+    assert retained.status == "incomplete"
+    assert retained.finished_at == NOW
+    assert feed.calls == 0
+
+
+@pytest.mark.parametrize("phase", ["initial", "progress", "completed"])
+async def test_shutdown_drains_dispatched_writes_before_terminal_status(
+    tmp_path, phase
+):
+    began, release = asyncio.Event(), asyncio.Event()
+    writes = []
+
+    class DelayedStore(FileDiscoveryStore):
+        async def save(self, run):
+            checkpoint = (
+                ("initial" if not run.successful_operations else "progress")
+                if run.status == "running"
+                else run.status
+            )
+
+            async def write():
+                if checkpoint == phase:
+                    began.set()
+                    await release.wait()
+                await super(DelayedStore, self).save(run)
+                writes.append(checkpoint)
+
+            task = asyncio.create_task(write())
+            if checkpoint == phase:
+                self.outstanding = task
+            await asyncio.shield(task)
+
+    store = DelayedStore(tmp_path)
+    feed = Feed(DiscoveryBatch(articles=(article(),), successful_operations=1))
+    service = DiscoveryScanService((feed,), store, clock=lambda: NOW)
+    start = asyncio.create_task(service.start())
+    await began.wait()
+    if phase == "initial":
+        start.cancel()
+    closing = asyncio.create_task(service.aclose())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(start, closing, return_exceptions=True)
+    await store.outstanding
+    (retained,) = await store.recent()
+    expected = "completed" if phase == "completed" else "incomplete"
+    assert retained.status == expected
+    assert writes[-1] == expected
+    if phase == "completed":
+        assert "incomplete" not in writes
+    if phase != "initial":
+        assert retained.events
+    if phase == "progress":
+        assert any(
+            "interrupted" in note for note in retained.events[0].collection_notices
+        )
+
+
+async def test_shutdown_cannot_launch_new_work_after_pending_scan_save(tmp_path):
+    began, release = asyncio.Event(), asyncio.Event()
+
+    class Store(FileDiscoveryStore):
+        async def save(self, run):
+            began.set()
+            await release.wait()
+            await super().save(run)
+
+    feed = Feed(DiscoveryBatch(successful_operations=1))
+    store = Store(tmp_path)
+    service = DiscoveryScanService((feed,), store, clock=lambda: NOW)
+    start = asyncio.create_task(service.start())
+    await began.wait()
+    closing = asyncio.create_task(service.aclose())
+    await asyncio.sleep(0)
+    release.set()
+    run, _ = await asyncio.gather(start, closing)
+    await service.wait(run.scan_id)
+    assert feed.calls == 0
+    assert (await store.read(run.scan_id)).status == "incomplete"

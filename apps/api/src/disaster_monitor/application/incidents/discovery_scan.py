@@ -68,6 +68,7 @@ class DiscoveryScanService:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._active: dict[int, DiscoveryRun] = {}
         self._lock = asyncio.Lock()
+        self._closing = False
         self._persistence_failures: OrderedDict[str, DiscoveryRun] = OrderedDict()
         self._reprocessing: dict[str, str] = {}
         self._reprocessing_worker = asyncio.Semaphore(1)
@@ -89,7 +90,13 @@ class DiscoveryScanService:
                     "Five scans are already running. Please wait for one to finish."
                 )
             run = DiscoveryRun(scan_id=str(uuid4()), interval=interval)
-            await self._store.save(run)
+            try:
+                await self._persist(run)
+            except asyncio.CancelledError:
+                await self._interrupt(run)
+                raise
+            if self._closing:
+                return await self._interrupt(run)
             self._active[days] = run
             task = asyncio.create_task(self._execute(run))
             self._tasks[run.scan_id] = task
@@ -183,13 +190,15 @@ class DiscoveryScanService:
                 ),
             )
             # Persist the recoverable job before acknowledging it to the browser.
-            await self._persist_reassessment(pending)
+            await self._persist(pending)
             self._launch_reprocessing(pending, original)
             return pending
 
     def _launch_reprocessing(
         self, pending: DiscoveryRun, original: DiscoveryRun
     ) -> None:
+        if self._closing:
+            return
         self._reprocessing[original.scan_id] = pending.scan_id
         task = asyncio.create_task(self._execute_reprocessing(pending, original))
         self._tasks[pending.scan_id] = task
@@ -197,13 +206,13 @@ class DiscoveryScanService:
             lambda done: None if done.cancelled() else done.exception()
         )
 
-    async def _persist_reassessment(self, run: DiscoveryRun) -> None:
+    async def _persist(self, run: DiscoveryRun) -> None:
         saving = asyncio.create_task(self._store.save(run))
         try:
             await asyncio.shield(saving)
         except asyncio.CancelledError:
             # File/SQLite writes already dispatched to a thread must finish before
-            # shutdown or another writer can replace this assessment.
+            # shutdown or another writer can replace this checkpoint.
             await saving
             raise
 
@@ -219,7 +228,7 @@ class DiscoveryScanService:
                     at=self._clock(),
                     country_names=self._country_names,
                 )
-                await self._persist_reassessment(result)
+                await self._persist(result)
         except asyncio.CancelledError:
             # The saved running assessment is recoverable through its existing URL.
             raise
@@ -236,7 +245,7 @@ class DiscoveryScanService:
                 ),
             )
             try:
-                await self._persist_reassessment(failed)
+                await self._persist(failed)
             except Exception:
                 logger.exception("Reassessment failure could not be persisted")
                 self._persistence_failures[pending.scan_id] = replace(
@@ -263,7 +272,7 @@ class DiscoveryScanService:
 
     async def _save_progress(self, run: DiscoveryRun) -> DiscoveryRun:
         try:
-            await self._store.save(run)
+            await self._persist(run)
         except Exception:
             # A later checkpoint includes the entire bounded result so far.
             notice = "An intermediate scan save failed. Collection continued."
@@ -366,19 +375,10 @@ class DiscoveryScanService:
                     for event in run.events
                 ),
             )
-            await self._store.save(run)
+            await self._persist(run)
         except asyncio.CancelledError:
-            await self._store.save(
-                replace(
-                    run,
-                    status="incomplete",
-                    finished_at=self._clock(),
-                    issues=(
-                        *run.issues,
-                        "Scan interrupted; retained results available.",
-                    ),
-                )
-            )
+            if run.status == "running":
+                await self._interrupt(run)
             raise
         except Exception:
             logger.exception("Discovery scan persistence failed: %s", run.scan_id)
@@ -405,13 +405,37 @@ class DiscoveryScanService:
             if self._active.get(run.interval.days, run).scan_id == run.scan_id:
                 self._active.pop(run.interval.days, None)
 
+    async def _interrupt(self, run: DiscoveryRun) -> DiscoveryRun:
+        notice = "Scan interrupted. Retained results available."
+        interrupted = replace(
+            run,
+            status="incomplete",
+            finished_at=self._clock(),
+            issues=(*run.issues, notice),
+            events=tuple(
+                replace(event, collection_notices=(*event.collection_notices, notice))
+                for event in run.events
+            ),
+        )
+        await self._persist(interrupted)
+        return interrupted
+
     async def aclose(self) -> None:
+        self._closing = True
         if self._collection:
             await self._collection.aclose()
-        tasks = tuple(self._tasks.values())
+        async with self._lock:
+            tasks = tuple(self._tasks.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Tasks cancelled before their first instruction never enter the
+        # coroutine's cancellation handler. Reassessments remain resumable.
+        for run in tuple(self._active.values()):
+            if self._tasks.get(run.scan_id) in tasks:
+                await self._interrupt(run)
+                self._active.pop(run.interval.days, None)
+                self._tasks.pop(run.scan_id, None)
 
     async def continue_collection(self, scan_id: str) -> DiscoveryRun:
         if self._collection is None:
