@@ -342,3 +342,14 @@ async def test_historical_cutoff_applies_to_each_source_in_a_daily_candidate():
         morning.canonical_url,
         evening.canonical_url,
     }
+
+
+@pytest.mark.parametrize("term", ["Local news", "20 homes", "Quảng Ngãi"])
+async def test_provider_event_search_includes_attached_news_and_unicode_location(term):
+    feed = FloodReplay()
+    await feed.poll(report("morning", nov(12, 8), "Floods destroy 20 homes"))
+    service = feed.projection(episode(9, 12, 12))
+    snapshot = await service.refresh(
+        ActiveIncidentsQuery(time_window_days=30, search=term)
+    )
+    assert [row.event_id for row in snapshot.incidents] == ["flood-9"]

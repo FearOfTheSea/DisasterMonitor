@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import unicodedata
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
@@ -221,17 +222,20 @@ def _matches_query(
             if incident.country is not None
             else ()
         )
-        haystack = " ".join(
-            (
-                incident.event_id,
-                incident.location,
-                incident.source.source_id,
-                incident.source.publisher,
-                incident.source.title,
-                *country_values,
-            )
-        ).casefold()
-        if query.search.casefold() not in haystack:
+        fields = (
+            incident.event_id,
+            incident.location,
+            *country_values,
+            *(
+                text
+                for source in (incident.source, *incident.evidence_sources)
+                for text in (source.source_id, source.publisher, source.title)
+            ),
+        )
+        term = unicodedata.normalize("NFC", query.search.casefold())
+        if not any(
+            term in unicodedata.normalize("NFC", text.casefold()) for text in fields
+        ):
             return False
     start = reference - timedelta(days=query.time_window_days)
     if query.view is IncidentView.ONGOING:
