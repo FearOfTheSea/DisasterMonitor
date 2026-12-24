@@ -135,3 +135,18 @@ def test_catalog_read_does_not_turn_catalog_entries_into_registrations() -> None
     )
     assert detached.source_id == "nws-weather-alerts"
     assert isinstance(report.dependencies.provider_registry, ProviderRegistry)
+
+
+def test_invalid_firms_key_does_not_block_other_providers_at_startup():
+    settings = Settings(_env_file=None, nasa_firms_map_key="fixtureéa123")
+    report = build_investigation_resources(settings, StaticCountryCatalog())
+    sources = (
+        SourceCatalogService(
+            build_source_catalog(settings), report.dependencies.provider_registry
+        )
+        .read()
+        .sources
+    )
+    by_id = {item.source_id: item.operational_state for item in sources}
+    assert by_id["nasa-firms-observations"].configured is False
+    assert by_id["usgs-earthquakes"].configured is True

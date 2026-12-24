@@ -19,8 +19,10 @@ def build_source_catalog(settings: Settings | None = None) -> StaticSourceCatalo
         if settings.nasa_firms_map_key is not None
         else ""
     )
-    firms_configured = 8 <= len(firms_key) <= 200 and all(
-        character.isalnum() or character in "_-" for character in firms_key
+    firms_configured = (
+        firms_key.isascii()
+        and 8 <= len(firms_key) <= 200
+        and all(character.isalnum() or character in "_-" for character in firms_key)
     )
     return StaticSourceCatalog(
         {
