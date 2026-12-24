@@ -146,3 +146,67 @@ async def test_shutdown_waits_for_an_already_started_projection_write():
         if closing is not None:
             await closing
         await service.aclose()
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
+@pytest.mark.parametrize("continuing", [False, True])
+async def test_committed_collection_request_survives_disconnected_client(
+    shutdown, continuing
+):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class PendingJournal(CheckpointJournal):
+        async def _dispatch(self, job):
+            async def write():
+                started.set()
+                await release.wait()
+                await job
+
+            self.pending = asyncio.create_task(write())
+            await asyncio.shield(self.pending)
+
+        async def attach(self, *args, **kwargs):
+            await self._dispatch(super().attach(*args, **kwargs))
+
+        async def continue_scan(self, *args, **kwargs):
+            await self._dispatch(super().continue_scan(*args, **kwargs))
+
+    journal = PendingJournal()
+    journal.release.set()
+    service = ResumableDiscovery((), UnusedReader(), journal, clock=lambda: NOW)
+    if continuing:
+        release.set()
+        run = await service.start()
+        await service.wait(run.scan_id)
+        release.clear()
+        started.clear()
+    request = asyncio.create_task(
+        service.continue_collection(run.scan_id) if continuing else service.start()
+    )
+    await asyncio.wait_for(started.wait(), 1)
+    before = journal.pass_count
+    if shutdown:
+        stop = asyncio.create_task(service.aclose())
+    else:
+        request.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await journal.pending
+    if shutdown:
+        await stop
+        await request
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    (scan_id,) = journal.runs
+    await asyncio.wait_for(service.wait(scan_id), 1)
+    if shutdown:
+        assert journal.pass_count == before
+        assert scan_id in journal.active
+        service = ResumableDiscovery((), UnusedReader(), journal, clock=lambda: NOW)
+        await service.recover()
+        await asyncio.wait_for(service.wait(scan_id), 1)
+    assert journal.pass_count == before + 1
+    assert not journal.active
+    await service.aclose()

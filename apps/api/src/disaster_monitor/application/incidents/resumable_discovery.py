@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -102,6 +102,7 @@ class ResumableDiscovery:
         self._restart_requested = False
         self._projection_lock = asyncio.Lock()
         self._lifecycle_lock = asyncio.Lock()
+        self._closing = False
         self._dirty = asyncio.Event()
 
     async def start(self, days: int = 7) -> DiscoveryRun:
@@ -113,8 +114,9 @@ class ResumableDiscovery:
         )
         partitions = plan_collection(run.interval, self._providers, observed_at=now)
         async with self._lifecycle_lock:
-            await self._journal.attach(run, partitions, now=now, budget=self._budget)
-            self._kick()
+            await self._accept(
+                self._journal.attach(run, partitions, now=now, budget=self._budget)
+            )
         return run
 
     async def get(self, scan_id: str) -> DiscoveryRun:
@@ -127,18 +129,33 @@ class ResumableDiscovery:
         async with self._lifecycle_lock:
             run = await self.get(scan_id)
             now = self._clock()
-            await self._journal.continue_scan(
-                scan_id,
-                now=now,
-                budget=self._budget,
-                partitions=plan_collection(
-                    run.interval, self._providers, observed_at=now
-                ),
+            await self._accept(
+                self._journal.continue_scan(
+                    scan_id,
+                    now=now,
+                    budget=self._budget,
+                    partitions=plan_collection(
+                        run.interval, self._providers, observed_at=now
+                    ),
+                )
             )
-            self._kick()
         return await self.get(scan_id)
 
+    async def _accept(self, write: Coroutine[object, object, None]) -> None:
+        # A dispatched journal transaction may commit after the caller leaves.
+        # Keep the lifecycle lock until its work is scheduled or left for recovery.
+        saving = asyncio.create_task(write)
+        try:
+            await asyncio.shield(saving)
+        except asyncio.CancelledError:
+            await saving
+            self._kick()
+            raise
+        self._kick()
+
     def _kick(self) -> None:
+        if self._closing:
+            return
         self._dirty.set()
         if self._pump_task is None or self._pump_task.done():
             self._restart_requested = False
@@ -488,7 +505,11 @@ class ResumableDiscovery:
                 raise
 
     async def aclose(self) -> None:
+        self._closing = True
         self._restart_requested = False
         if self._pump_task and not self._pump_task.done():
             self._pump_task.cancel()
             await asyncio.gather(self._pump_task, return_exceptions=True)
+        # Drain any attachment still writing before closing journal resources.
+        async with self._lifecycle_lock:
+            self._restart_requested = False
