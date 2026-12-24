@@ -123,12 +123,28 @@ class StandaloneEvidenceService:
             return cached
         task = self._inflight.get(key)
         if task is None:
-            task = asyncio.create_task(
-                self._load(context, cast(EvidenceSection, section), cursor=cursor)
-            )
+            task = asyncio.create_task(self._refresh(context, key, cached))
             self._inflight[key] = task
+            # A disconnected viewer may leave no waiter to observe a failed load.
+            task.add_done_callback(
+                lambda done: None if done.cancelled() else done.exception()
+            )
+        return await asyncio.shield(task)
+
+    async def _refresh(
+        self,
+        context: IncidentEvidenceContext,
+        key: tuple[str, str, str | None],
+        cached: StandaloneEvidenceResult | None,
+    ) -> StandaloneEvidenceResult:
+        _, section, cursor = key
         try:
-            result = await asyncio.shield(task)
+            result = await self._load(
+                context, cast(EvidenceSection, section), cursor=cursor
+            )
+            if self._inflight.get(key) is not asyncio.current_task():
+                # A concurrent continuation invalidated this entire collection.
+                raise MediaContinuationError("Sources changed. Restart photographs.")
             if (
                 (
                     result.state == "error"
@@ -137,17 +153,15 @@ class StandaloneEvidenceService:
                 and cached
                 and cached.state in ("available", "empty", "degraded")
             ):
+                limitations = (
+                    *cached.limitations,
+                    *result.limitations,
+                    "Refresh failed. Evidence keeps its original retrieval time.",
+                )
                 result = replace(
                     cached,
                     state="degraded",
-                    limitations=(
-                        *cached.limitations,
-                        *result.limitations,
-                        (
-                            "Refresh failed; retained evidence shows its original "
-                            "retrieval time."
-                        ),
-                    ),
+                    limitations=tuple(dict.fromkeys(limitations)),
                 )
             self._cache_bytes -= self._sizes.pop(key, 0)
             self._checked[key] = self._clock()
@@ -161,13 +175,16 @@ class StandaloneEvidenceService:
                 self._checked.pop(removed, None)
             return result
         except MediaContinuationError:
-            initial_key = (cache_identity, "media", None)
-            self._cache.pop(initial_key, None)
-            self._cache_bytes -= self._sizes.pop(initial_key, 0)
-            self._checked.pop(initial_key, None)
+            if self._inflight.get(key) is asyncio.current_task():
+                for page_key in set(self._cache) | set(self._inflight):
+                    if page_key[:2] == key[:2]:
+                        self._cache.pop(page_key, None)
+                        self._cache_bytes -= self._sizes.pop(page_key, 0)
+                        self._checked.pop(page_key, None)
+                        self._inflight.pop(page_key, None)
             raise
         finally:
-            if task.done():
+            if self._inflight.get(key) is asyncio.current_task():
                 self._inflight.pop(key, None)
 
     async def execute_inspection(

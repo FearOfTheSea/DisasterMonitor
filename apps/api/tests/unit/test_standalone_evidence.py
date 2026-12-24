@@ -65,7 +65,8 @@ async def test_media_page_caches_and_restart_after_source_change():
     with pytest.raises(MediaContinuationError):
         await service.execute("event", "media", cursor="changed")
     await service.execute("event", "media")
-    assert media.calls == [None, "second", "changed", None]
+    await service.execute("event", "media", cursor="second")
+    assert media.calls == [None, "second", "changed", None, "second"]
 
 
 async def test_media_cache_keeps_distinct_admission_contexts_separate():
@@ -453,6 +454,9 @@ async def test_retained_section_is_backed_off_after_failed_refresh():
     assert second.retrieved_at == first.retrieved_at
     assert third == second
     assert media.calls == 2
+    current[0] += timedelta(minutes=2)
+    fourth = await service.execute("selected", "media")
+    assert fourth.limitations == second.limitations
 
 
 @pytest.mark.parametrize(
@@ -483,3 +487,73 @@ async def test_new_country_resolution_invalidates_unresolved_impacts():
     contexts.resolved = True
     second = await service.execute("selected", "impacts")
     assert "country_unresolved" not in second.reason_codes
+
+
+async def test_abandoned_evidence_load_does_not_reset_ttl_on_later_request():
+    import asyncio
+    from datetime import timedelta
+
+    current = [NOW]
+    started, release, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class SlowMedia:
+        calls = 0
+
+        async def discover(self, context):
+            self.calls += 1
+            started.set()
+            await release.wait()
+            completed.set()
+            return DisasterMediaGallery(
+                context.event_id, context.physical_event_id, current[0], (), 0, ()
+            )
+
+    media = SlowMedia()
+    service = StandaloneEvidenceService(
+        Contexts(), media=media, clock=lambda: current[0]
+    )
+    viewer = asyncio.create_task(service.execute("selected", "media"))
+    await started.wait()
+    viewer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await viewer
+    release.set()
+    await completed.wait()
+    await asyncio.sleep(0)
+    current[0] += timedelta(minutes=6)
+    latest = await service.execute("selected", "media")
+    assert latest.retrieved_at == current[0]
+    assert media.calls == 2
+
+
+async def test_old_media_load_cannot_repopulate_a_restarted_gallery():
+    import asyncio
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Media:
+        calls = 0
+
+        async def discover(self, context, *, cursor=None):
+            if cursor:
+                raise MediaContinuationError("Source changed")
+            self.calls += 1
+            if self.calls == 1:
+                started.set()
+                await release.wait()
+            return DisasterMediaGallery(
+                context.event_id, context.physical_event_id, NOW, (), 0, ()
+            )
+
+    media = Media()
+    service = StandaloneEvidenceService(Contexts(), media=media, clock=lambda: NOW)
+    old = asyncio.create_task(service.execute("selected", "media"))
+    await started.wait()
+    with pytest.raises(MediaContinuationError):
+        await service.execute("selected", "media", cursor="changed")
+    fresh = await service.execute("selected", "media")
+    release.set()
+    with pytest.raises(MediaContinuationError):
+        await old
+    assert await service.execute("selected", "media") is fresh
+    assert media.calls == 2
