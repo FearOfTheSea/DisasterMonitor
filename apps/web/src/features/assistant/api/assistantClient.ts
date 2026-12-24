@@ -144,7 +144,7 @@ export class AssistantClient {
 
 function unreachableApiError(): AssistantApiError {
   return new AssistantApiError(
-    'The API could not be reached. Is the local backend running?',
+    'The API could not be reached. Check your connection and try again.',
     0,
   );
 }
@@ -155,10 +155,33 @@ function responseError(
   fallback: string,
 ): AssistantApiError {
   const detail =
-    body && typeof body === 'object' && 'detail' in body
-      ? String((body as { detail: unknown }).detail)
-      : fallback;
-  return new AssistantApiError(detail, status);
+    body && typeof body === 'object' && 'detail' in body ? body.detail : null;
+  if (status === 422 && Array.isArray(detail)) {
+    const question = detail.find(
+      (issue) =>
+        Array.isArray(issue?.loc) &&
+        issue.loc[0] === 'body' &&
+        issue.loc[1] === 'question',
+    );
+    if (
+      question?.type === 'string_too_long' &&
+      Number.isSafeInteger(question.ctx?.max_length)
+    ) {
+      const limit = question.ctx.max_length.toLocaleString('en-US');
+      return new AssistantApiError(
+        `Question must be ${limit} characters or fewer.`,
+        status,
+      );
+    }
+    return new AssistantApiError(
+      'Check your question and map selection, then try again.',
+      status,
+    );
+  }
+  return new AssistantApiError(
+    typeof detail === 'string' && detail.trim() ? detail : fallback,
+    status,
+  );
 }
 
 export function toAssistantReport(

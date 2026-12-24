@@ -214,6 +214,35 @@ describe('AssistantClient', () => {
     );
   });
 
+  it('explains a rejected question without rendering validation objects or submitted text', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        {
+          detail: [
+            {
+              type: 'string_too_long',
+              ctx: { max_length: 2000 },
+              loc: ['body', 'question'],
+              msg: 'String should have at most 2000 characters',
+              input: 'private text',
+            },
+          ],
+        },
+        { status: 422 },
+      ),
+    );
+    await expect(
+      new AssistantClient('/api/v1').ask('a'.repeat(2001), null, {
+        centerLatitude: 0,
+        centerLongitude: 0,
+        zoom: 2,
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      message: 'Question must be 2,000 characters or fewer.',
+    });
+  });
+
   it('translates an API error into a stable client error', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(JSON.stringify({ detail: 'The local model is unavailable.' }), {
