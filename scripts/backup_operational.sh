@@ -8,6 +8,10 @@ archive=${1:-"$repository_root/data/backups/operational-$timestamp.tar.gz"}
 archive_name=$(basename -- "$archive")
 mkdir -p "$repository_root/data/backups"
 
+if [ -e "data/backups/$archive_name" ]; then
+  echo "Backup destination already exists. Choose a new filename." >&2
+  exit 2
+fi
 . ./scripts/operational_writers.sh
 docker compose --profile tools run --rm backup-tool backup \
   --archive "/backups/$archive_name" \

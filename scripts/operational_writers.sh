@@ -1,5 +1,19 @@
 # Sourced by the POSIX backup and restore entry points from the project root.
 # Keep the lock through restart so overlapping commands cannot unpause a restore.
+# Both wrappers share the /backups bind mount. Never silently substitute
+# a different file with the same basename from another directory.
+case "$archive" in
+  "$archive_name"|"data/backups/$archive_name"|"./data/backups/$archive_name"|"$repository_root/data/backups/$archive_name") ;;
+  *)
+    echo "Use an archive filename or a path under data/backups." >&2
+    exit 2
+    ;;
+esac
+if [ -L "data/backups/$archive_name" ]; then
+  echo "Archive paths cannot be symbolic links." >&2
+  exit 2
+fi
+
 exec 9>>data/backups/.operational.lock
 if ! flock -n 9; then
   echo "Cannot acquire the backup and restore lock." >&2
