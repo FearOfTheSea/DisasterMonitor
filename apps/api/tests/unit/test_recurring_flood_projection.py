@@ -322,3 +322,23 @@ async def test_historical_news_coverage_needs_publication_inside_the_requested_d
     empty = await service.refresh(replace(query, occurrence_end=nov(11)))
     assert not empty.incidents
     assert not any("Provisional news" in warning for warning in empty.warnings)
+
+
+async def test_historical_cutoff_applies_to_each_source_in_a_daily_candidate():
+    feed = FloodReplay()
+    morning = report("morning", nov(12, 8), "Floods destroy 20 homes")
+    evening = report("evening", nov(12, 19), "Floods destroy 30 homes")
+    await feed.poll(morning, evening)
+    service = feed.projection()
+    query = ActiveIncidentsQuery(
+        view=IncidentView.HISTORICAL,
+        occurrence_start=nov(9),
+        occurrence_end=nov(12, 12),
+    )
+    (early,) = (await service.refresh(query)).incidents
+    assert [s.canonical_url for s in early.evidence_sources] == [morning.canonical_url]
+    (later,) = (await service.refresh(replace(query, occurrence_end=nov(13)))).incidents
+    assert {s.canonical_url for s in later.evidence_sources} == {
+        morning.canonical_url,
+        evening.canonical_url,
+    }

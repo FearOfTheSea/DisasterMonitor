@@ -74,13 +74,19 @@ def merge_news_candidates(
             continue
         # A location and time shared by multiple provider events cannot
         # identify which one the report corroborates.
+        if historical_end is not None:
+            # A daily candidate can span the cutoff. Only dated sources through
+            # that instant may corroborate an occurrence or appear as evidence.
+            sources = tuple(
+                source
+                for source in candidate.sources
+                if source.known_publication is not None
+                and source.known_publication <= historical_end
+            )
+            if not sources:
+                continue
+            candidate = replace(candidate, sources=sources)
         published = earliest_publication(candidate.sources)
-        # Index sightings have no historical onset. Exclude them and later
-        # publications before they can change provider status or coverage.
-        if historical_end is not None and (
-            published is None or published > historical_end
-        ):
-            continue
         matches = [
             index
             for index, incident in enumerate(incidents)
