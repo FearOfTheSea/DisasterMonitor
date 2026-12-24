@@ -202,7 +202,11 @@ export function useAssistantConversation() {
         void refreshConversations();
         return response;
       } catch (caught) {
-        setTranscript((current) => ({ ...current, status: 'error' }));
+        setTranscript((current) => ({
+          ...current,
+          messages: current.messages.filter((message) => message.id !== userMessage.id),
+          status: 'error',
+        }));
         setError(caught instanceof Error ? caught.message : 'The assistant failed.');
         return undefined;
       } finally {

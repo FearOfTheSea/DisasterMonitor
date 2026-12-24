@@ -196,3 +196,22 @@ async def test_assistant_turn_persists_versioned_structured_answer() -> None:
     assert media_item["association_status"] == "corroborated"
     assert media_item["published_at"] == "2026-08-21T00:00:00+00:00"
     assert payload.data["media_gallery"]["warnings"] == ["Gallery warning"]
+
+
+async def test_unrelated_reply_cannot_be_saved_into_a_conversation() -> None:
+    from disaster_monitor.domain.errors import ModelResponseError
+
+    class UnrelatedAssistant(FakeAssistant):
+        async def execute(self, question: str, *, conversation_id: str, **kwargs):
+            return AssistantAnswer(
+                message="Unrelated answer", conversation_id="other", model="fixture"
+            )
+
+    repository = InMemoryConversationRepository()
+    first = await RunConversationTurn(FakeAssistant(), repository).execute("First")
+    previous = await repository.get(first.conversation_id)
+    with pytest.raises(ModelResponseError):
+        await RunConversationTurn(UnrelatedAssistant(), repository).execute(
+            "Follow-up", first.conversation_id
+        )
+    assert await repository.get(first.conversation_id) == previous

@@ -94,6 +94,42 @@ function persistedAssistantResponse() {
 describe('useAssistantConversation', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('keeps only completed messages after a failed follow-up and retry', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(transcriptResponse('active'))
+      .mockResolvedValueOnce(jsonResponse({ detail: 'Provider unavailable' }, 503))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          conversation_id: 'active',
+          model: 'fixture',
+          message: 'Recovered answer',
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse([]));
+    const { result } = renderHook(() => useAssistantConversation());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await result.current.selectConversation('active');
+    });
+    await act(async () => {
+      await result.current.submit('Try this');
+    });
+    expect(result.current.error).toBe('Provider unavailable');
+    expect(result.current.messages.map((m) => m.content)).toEqual([
+      'Question in active',
+    ]);
+    await act(async () => {
+      await result.current.submit('Try this');
+    });
+    expect(result.current.messages.map((m) => m.content)).toEqual([
+      'Question in active',
+      'Try this',
+      'Recovered answer',
+    ]);
+  });
+
   it('loads, continues, starts fresh, and deletes backend conversations', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch');
     fetchMock.mockResolvedValueOnce(

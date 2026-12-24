@@ -23,7 +23,7 @@ from disaster_monitor.domain.conversation import (
     ConversationRole,
     ConversationTurn,
 )
-from disaster_monitor.domain.errors import ConversationNotFoundError
+from disaster_monitor.domain.errors import ConversationNotFoundError, ModelResponseError
 from disaster_monitor.domain.models import MapView
 
 logger = logging.getLogger(__name__)
@@ -82,6 +82,8 @@ class RunConversationTurn:
                 stored_conversation.messages if stored_conversation is not None else ()
             ),
         )
+        if result.conversation_id != stored_conversation_id:
+            raise ModelResponseError("The answer belongs to a different conversation.")
         assistant_message = ConversationMessage(
             message_id=str(uuid4()),
             conversation_id=stored_conversation_id,
