@@ -408,3 +408,55 @@ def test_failed_volume_rollback_preserves_original_and_recovers_other_volumes(
     (recovery,) = archive.parent.glob(".operational-restore-*")
     assert (recovery / "country_catalog" / "original").read_bytes() == b"old"
     assert recovery.stat().st_mode & 0o777 == 0o700
+
+
+def test_restore_uses_only_the_validated_archive(tmp_path, monkeypatch):
+    roots = _roots(tmp_path / "source")
+    archive = create_backup(
+        backup_path=tmp_path / "backup.tar.gz",
+        component_roots=roots,
+        database_url=None,
+        filesystem_only=True,
+    )
+    (roots["ground_imagery"] / "ground_imagery.json").write_text("different")
+    other = create_backup(
+        backup_path=tmp_path / "other.tar.gz",
+        component_roots=roots,
+        database_url=None,
+        filesystem_only=True,
+    )
+    original_open = tarfile.open
+    opened = False
+
+    def open_archive(path, *args, **kwargs):
+        nonlocal opened
+        if path == archive:
+            if opened:
+                return original_open(other, *args, **kwargs)
+            opened = True
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(tarfile, "open", open_archive)
+    restored = _roots(tmp_path / "restored")
+    restore_backup(
+        backup_path=archive,
+        database_url=None,
+        component_roots=restored,
+        confirmation="REPLACE_OPERATIONAL_STATE",
+    )
+    assert (
+        restored["ground_imagery"] / "ground_imagery.json"
+    ).read_text() == "ground_imagery"
+
+
+def test_truncated_archive_returns_controlled_validation_error(tmp_path):
+    archive = create_backup(
+        backup_path=tmp_path / "backup.tar.gz",
+        component_roots=_roots(tmp_path / "source"),
+        database_url=None,
+        filesystem_only=True,
+    )
+    content = archive.read_bytes()
+    archive.write_bytes(content[: len(content) // 2])
+    with pytest.raises(BackupError):
+        validate_backup(archive)

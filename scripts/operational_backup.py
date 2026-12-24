@@ -131,70 +131,88 @@ def create_backup(
 
 def validate_backup(backup_path: Path) -> dict[str, Any]:
     """Validate archive paths, manifest checksums, and required components."""
-    backup_path = backup_path.resolve()
+    return _read_backup(backup_path)
+
+
+def _read_backup(backup_path: Path, staging: Path | None = None) -> dict[str, Any]:
+    """Stage the very bytes we check, without reopening the archive."""
     try:
-        archive = tarfile.open(backup_path, "r:gz")
-    except (OSError, tarfile.TarError) as error:
-        raise BackupError(f"Could not open backup archive: {backup_path}") from error
-    with archive:
-        members = _archive_members(archive)
-        _validate_members(members)
-        manifest_member = members.get("manifest.json")
-        if manifest_member is None:
-            raise BackupError("Backup archive has no manifest.")
-        handle = archive.extractfile(manifest_member)
+        with tarfile.open(backup_path, "r:gz") as archive:
+            return _validate_archive(archive, staging)
+    except (EOFError, OSError, tarfile.TarError) as error:
+        raise BackupError(f"Could not read backup archive: {backup_path}") from error
+
+
+def _validate_archive(archive: tarfile.TarFile, staging: Path | None) -> dict[str, Any]:
+    members = _archive_members(archive)
+    if staging is not None:
+        for entry_info in members.values():
+            destination = (staging / entry_info.name).resolve()
+            if not destination.is_relative_to(staging.resolve()):
+                raise BackupError("Archive path escaped its staging root.")
+            if entry_info.isdir():
+                destination.mkdir(parents=True, exist_ok=True)
+    manifest_member = members.get("manifest.json")
+    if manifest_member is None:
+        raise BackupError("Backup archive has no manifest.")
+    handle = archive.extractfile(manifest_member)
+    if handle is None:
+        raise BackupError("Backup manifest could not be read.")
+    try:
+        manifest = json.loads(handle.read().decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise BackupError("Backup manifest is invalid JSON.") from error
+    if (
+        not isinstance(manifest, dict)
+        or not isinstance(version := manifest.get("schema_version"), str)
+        or version not in SCHEMAS
+    ):
+        raise BackupError("Unsupported operational backup schema.")
+    if manifest.get("database_mode") not in ("pg_dump_custom", "filesystem_only"):
+        raise BackupError("Unsupported database mode.")
+    listed: set[str] = set()
+    entries = manifest.get("files")
+    if not isinstance(entries, list):
+        raise BackupError("Backup manifest has no file checksums.")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise BackupError("Backup file manifest entry is invalid.")
+        name = _required_text(entry, "path")
+        if name in listed:
+            raise BackupError("Duplicate file in backup manifest.")
+        listed.add(name)
+        member = members.get(name)
+        if member is None or not member.isfile():
+            raise BackupError(f"Backup file is missing: {name}")
+        byte_count = entry.get("byte_count")
+        if not isinstance(byte_count, int) or byte_count < 0:
+            raise BackupError(f"Backup byte count is invalid: {name}")
+        if member.size != byte_count:
+            raise BackupError(f"Backup byte count mismatch: {name}")
+        handle = archive.extractfile(member)
         if handle is None:
-            raise BackupError("Backup manifest could not be read.")
-        try:
-            manifest = json.loads(handle.read().decode("utf-8"))
-        except (UnicodeError, json.JSONDecodeError) as error:
-            raise BackupError("Backup manifest is invalid JSON.") from error
-        if (
-            not isinstance(manifest, dict)
-            or not isinstance(version := manifest.get("schema_version"), str)
-            or version not in SCHEMAS
-        ):
-            raise BackupError("Unsupported operational backup schema.")
-        if manifest.get("database_mode") not in ("pg_dump_custom", "filesystem_only"):
-            raise BackupError("Unsupported database mode.")
-        listed: set[str] = set()
-        entries = manifest.get("files")
-        if not isinstance(entries, list):
-            raise BackupError("Backup manifest has no file checksums.")
-        for entry in entries:
-            if not isinstance(entry, dict):
-                raise BackupError("Backup file manifest entry is invalid.")
-            name = _required_text(entry, "path")
-            if name in listed:
-                raise BackupError("Duplicate file in backup manifest.")
-            listed.add(name)
-            member = members.get(name)
-            if member is None or not member.isfile():
-                raise BackupError(f"Backup file is missing: {name}")
-            byte_count = entry.get("byte_count")
-            if not isinstance(byte_count, int) or byte_count < 0:
-                raise BackupError(f"Backup byte count is invalid: {name}")
-            if member.size != byte_count:
-                raise BackupError(f"Backup byte count mismatch: {name}")
-            handle = archive.extractfile(member)
-            if handle is None:
-                raise BackupError(f"Backup file cannot be read: {name}")
-            digest = _stream_sha256(handle)
-            if digest != _required_text(entry, "sha256"):
-                raise BackupError(f"Backup checksum mismatch: {name}")
-        if listed != {name for name, item in members.items() if item.isfile()} - {
-            "manifest.json"
-        }:
-            raise BackupError("Archive files differ from the backup manifest.")
-        for prefix in SCHEMAS[version].values():
-            if prefix not in members or not members[prefix].isdir():
-                raise BackupError(f"Backup component is missing: {prefix}")
-        if (
-            manifest["database_mode"] == "pg_dump_custom"
-            and "database.dump" not in listed
-        ):
-            raise BackupError("Missing database dump.")
-        return manifest
+            raise BackupError(f"Backup file cannot be read: {name}")
+        with handle:
+            if staging is None:
+                digest = _stream_sha256(handle)
+            else:
+                destination = staging / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with destination.open("xb") as output:
+                    destination.chmod(0o600)
+                    digest = _stream_sha256(handle, output)
+        if digest != _required_text(entry, "sha256"):
+            raise BackupError(f"Backup checksum mismatch: {name}")
+    if listed != {name for name, item in members.items() if item.isfile()} - {
+        "manifest.json"
+    }:
+        raise BackupError("Archive files differ from the backup manifest.")
+    for prefix in SCHEMAS[version].values():
+        if prefix not in members or not members[prefix].isdir():
+            raise BackupError(f"Backup component is missing: {prefix}")
+    if manifest["database_mode"] == "pg_dump_custom" and "database.dump" not in listed:
+        raise BackupError("Missing database dump.")
+    return manifest
 
 
 def restore_backup(
@@ -209,25 +227,24 @@ def restore_backup(
     """Restore an archive only after explicit replacement confirmation."""
     if confirmation != CONFIRMATION:
         raise BackupError(f"Pass {CONFIRMATION} to authorize replacement.")
-    manifest = validate_backup(backup_path)
-    legacy = manifest["schema_version"] != SCHEMA_VERSION
-    if database_url and manifest["database_mode"] == "filesystem_only":
-        raise BackupError(
-            "Cannot restore filesystem-only data over a database deployment."
-        )
-    if legacy and not allow_legacy_partial_restore:
-        raise BackupError(
-            "This archive lacks some current state components; "
-            "pass --allow-legacy-partial-restore to restore only included data."
-        )
-    if manifest.get("database_mode") == "pg_dump_custom" and database_url is None:
-        raise BackupError("A database URL is required to restore database state.")
-    if manifest.get("database_mode") == "pg_dump_custom" and not writers_paused:
-        raise BackupError("Database restore requires a confirmed writer pause.")
     with tempfile.TemporaryDirectory(prefix="operational-restore-") as temporary:
         staging = Path(temporary)
         _validate_restore_paths(component_roots, backup_path, staging)
-        _extract_archive(backup_path, staging)
+        manifest = _read_backup(backup_path, staging)
+        legacy = manifest["schema_version"] != SCHEMA_VERSION
+        if database_url and manifest["database_mode"] == "filesystem_only":
+            raise BackupError(
+                "Cannot restore filesystem-only data over a database deployment."
+            )
+        if legacy and not allow_legacy_partial_restore:
+            raise BackupError(
+                "This archive lacks some current state components; "
+                "pass --allow-legacy-partial-restore to restore only included data."
+            )
+        if manifest.get("database_mode") == "pg_dump_custom" and database_url is None:
+            raise BackupError("A database URL is required to restore database state.")
+        if manifest.get("database_mode") == "pg_dump_custom" and not writers_paused:
+            raise BackupError("Database restore requires a confirmed writer pause.")
         _restore_components(
             staging=staging,
             archive_directory=backup_path.resolve().parent,
@@ -379,32 +396,6 @@ def _restore_database(database_url: str, dump_path: Path) -> None:
         raise BackupError("pg_restore could not replace the operational database.")
 
 
-def _extract_archive(archive_path: Path, target: Path) -> None:
-    with tarfile.open(archive_path, "r:gz") as archive:
-        members = _archive_members(archive)
-        _validate_members(members)
-        for member in members.values():
-            destination = (target / member.name).resolve()
-            if not destination.is_relative_to(target.resolve()):
-                raise BackupError(
-                    "Backup archive path escaped its restore staging root."
-                )
-        for member in sorted(
-            members.values(), key=lambda item: (not item.isdir(), item.name)
-        ):
-            destination = target / member.name
-            if member.isdir():
-                destination.mkdir(parents=True, exist_ok=True)
-                continue
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            source = archive.extractfile(member)
-            if source is None:
-                raise BackupError(f"Backup file cannot be read: {member.name}")
-            with source, destination.open("xb") as output:
-                shutil.copyfileobj(source, output)
-            destination.chmod(0o600)
-
-
 def _restore_components(
     *,
     staging: Path,
@@ -464,10 +455,10 @@ def _restore_components(
             assert database_url is not None
             _restore_database(database_url, staging / "database.dump")
     except Exception as error:
-        for target, backup, owner in reversed(swapped):
+        for target, backup, previous_owner in reversed(swapped):
             try:
-                if owner is not None:
-                    _replace_directory_contents(target, backup, owner)
+                if previous_owner is not None:
+                    _replace_directory_contents(target, backup, previous_owner)
                 else:
                     if target.exists():
                         shutil.rmtree(target)
@@ -478,7 +469,8 @@ def _restore_components(
         if keep:
             paths = ", ".join(str(path) for path in sorted(keep))
             raise BackupError(
-                f"Operational rollback incomplete. Keep writers stopped. Inspect {paths}"
+                "Operational rollback incomplete. Keep writers stopped. "
+                f"Inspect {paths}"
             ) from error
         raise
     finally:
@@ -557,9 +549,11 @@ def _file_sha256(path: Path) -> str:
         return _stream_sha256(handle)
 
 
-def _stream_sha256(handle: Any) -> str:
+def _stream_sha256(handle: Any, output: Any = None) -> str:
     digest = hashlib.sha256()
     for block in iter(lambda: handle.read(1024 * 1024), b""):
+        if output is not None:
+            output.write(block)
         digest.update(block)
     return "sha256:" + digest.hexdigest()
 
