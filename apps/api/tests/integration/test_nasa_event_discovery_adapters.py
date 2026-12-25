@@ -201,6 +201,9 @@ async def test_eonet_historical_only_event_is_not_admitted_as_current() -> None:
     "bad_point",
     [
         _eonet_point("not-a-date"),
+        _eonet_point("2026-08-16T10:00:00+01:75"),
+        _eonet_point("2026-08-16T10:00:00-0060"),
+        _eonet_point("2026-08-16T10:00:00+01:00:90"),
         _eonet_point("0001-01-01T00:00:00+01:00"),
         _eonet_point("2026-08-16T10:00:00Z", 10**400),
     ],
