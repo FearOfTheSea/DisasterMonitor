@@ -276,7 +276,7 @@ export default function Home() {
           }
           compact
           snapshot={displayedSnapshot}
-          coverageSnapshot={activeIncidents.snapshot}
+          coverageSnapshot={discovery.run?.snapshot ?? activeIncidents.snapshot}
           status={activeIncidents.status}
           error={activeIncidents.error}
           selectedIncidentId={usableSelectedIncidentId}

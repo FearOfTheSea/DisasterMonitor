@@ -68,6 +68,19 @@ try {
     'Page identity and meaningful content',
     'Disaster Monitor; scan returned seven physical events and one context record from 57 controlled reports across seven categories.',
   );
+  const scanSearch = page.getByLabel('Search scan results');
+  const coverageAges = page.locator('.coverage-source-age');
+  await expect(coverageAges).toHaveCount(7);
+  const dates = await coverageAges.allTextContents();
+  await scanSearch.fill('unmatched-fixture-search');
+  await expect(page.locator('.incident-card')).toHaveCount(0);
+  await expect(coverageAges).toHaveText(dates);
+  await scanSearch.clear();
+  await expect(page.locator('.incident-card')).toHaveCount(7);
+  check(
+    'Scan coverage',
+    'Filtering all events out of the list retains each source timestamp.',
+  );
   const map = page.getByLabel('Interactive map', { exact: true });
   const box = await map.boundingBox();
   assert(box);
