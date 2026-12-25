@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import unicodedata
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -123,7 +124,7 @@ class SQLiteIndexedReportingReader:
                         text = " ".join(
                             getattr(item, key) or "" for key in _SEARCH_FIELDS
                         )
-                        if query not in text.casefold():
+                        if query not in unicodedata.normalize("NFC", text.casefold()):
                             continue
                     if len(observations) == limit:
                         return IndexedReportingPage(

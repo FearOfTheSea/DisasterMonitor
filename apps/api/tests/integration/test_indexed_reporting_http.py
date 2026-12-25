@@ -3,6 +3,7 @@
 import base64
 import json
 import sqlite3
+import unicodedata
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -356,3 +357,33 @@ async def test_invalid_index_links_do_not_hide_valid_neighbors(retained, url):
     assert data["items"][0]["observation_id"] == f"{token}:1"
     assert len(data["items"]) == 25 and data["next_cursor"]
     assert data["unreadable_entries"] is True
+
+
+@pytest.mark.parametrize("title_form,query_form", [("NFC", "NFD"), ("NFD", "NFC")])
+async def test_unicode_search_retains_original_index_wording_across_pages(
+    retained, title_form, query_form
+):
+    client, store, run, _, _, item = retained
+    title = unicodedata.normalize(title_form, "Cần Thơ ghi nhận mưa lớn")
+    query = unicodedata.normalize(query_form, "CẦN THƠ")
+    await seed(
+        store,
+        run,
+        "Vietnamese",
+        [
+            replace(
+                item, title=title, canonical_url=f"https://daily.example/local/{index}"
+            )
+            for index in range(26)
+        ],
+    )
+    url = f"/api/v1/discovery-scans/{run.scan_id}/indexed-reporting"
+    first = (await client.get(url, params={"query": query})).json()
+    assert len(first["items"]) == 25 and first["next_cursor"]
+    second = (
+        await client.get(url, params={"query": query, "cursor": first["next_cursor"]})
+    ).json()
+    assert len(second["items"]) == 1 and second["next_cursor"] is None
+    assert first["query"] == second["query"] == query
+    assert all(row["title"] == title for row in first["items"] + second["items"])
+    assert (await client.get(url, params={"query": "Can Tho"})).json()["items"] == []

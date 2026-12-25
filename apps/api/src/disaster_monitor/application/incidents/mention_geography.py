@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import replace
+from unicodedata import normalize
 
 from disaster_monitor.application.ports.mention_geography import (
     MentionPlaceResolver,
@@ -51,7 +52,11 @@ async def resolve_event_places(
         resolution = None
         resolved_place = place
         for component in components:
-            key = (component, report.mention.country_context)
+            country = report.mention.country_context
+            key = (
+                normalize("NFC", component),
+                normalize("NFC", country) if country else None,
+            )
             if key not in results and len(results) < maximum:
                 try:
                     results[key] = await resolver.resolve(*key)

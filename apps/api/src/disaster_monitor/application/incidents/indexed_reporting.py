@@ -3,6 +3,7 @@
 import base64
 import binascii
 import json
+import unicodedata
 from dataclasses import dataclass
 from typing import cast
 
@@ -42,7 +43,7 @@ class IndexedReportingQueries:
             snapshot, position = _read_cursor(cursor, scan_id, query)
         page = await self._reader.read_page(
             scan_id,
-            query=query.casefold(),
+            query=unicodedata.normalize("NFC", query.casefold()),
             snapshot=snapshot,
             after=position,
             limit=PAGE_SIZE,

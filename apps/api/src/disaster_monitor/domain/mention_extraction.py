@@ -34,6 +34,7 @@ from disaster_monitor.domain.mention_context import (
     local_context_target,
 )
 from disaster_monitor.domain.mention_occurrence import (
+    PLACE_WORD,
     has_distinct_occurrence,
     has_individual_aftershock,
     is_felt_extent,
@@ -58,7 +59,7 @@ from disaster_monitor.domain.reported_impacts import extract_reported_impacts
 from disaster_monitor.domain.reported_number_wording import REPORTED_NUMBER
 from disaster_monitor.domain.source_sentences import source_sentences
 
-_WORD = r"[A-ZÀ-Ý][\wÀ-ž’'-]*(?:\s+(?:[A-ZÀ-Ý][\wÀ-ž’'-]*|of|the|and|&)){0,4}"
+_WORD = rf"{PLACE_WORD}(?:\s+(?:{PLACE_WORD}|of|the|and|&)){{0,4}}"
 _PLACE = re.compile(
     r"\b(?i:in and around|in|at|around|across(?: parts of| much of)?|near|struck|"
     r"strikes?|hits?|"
@@ -95,7 +96,7 @@ _CALENDAR_PLACE = re.compile(
     re.I,
 )
 _ADMINISTRATIVE_PLACE = re.compile(
-    r"\b(?P<place>[A-ZÀ-Ý][\wÀ-ž’'-]*(?:(?:,\s*|\s+and\s+|\s+)[A-ZÀ-Ý][\wÀ-ž’'-]*)*"
+    rf"\b(?P<place>{PLACE_WORD}(?:(?:,\s*|\s+and\s+|\s+){PLACE_WORD})*"
     r"\s+(?:districts?|provinces?|states?|municipalit(?:y|ies)))\b",
 )
 _AFFECTED_ADMIN_GROUP = re.compile(

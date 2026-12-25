@@ -22,6 +22,16 @@ from disaster_monitor.domain.source_sentences import source_clauses
 
 MentionRole = Literal["reported", "ongoing", "historical", "forecast", "uncertain"]
 
+# Include Latin extended capitals and combining marks without normalizing
+# the passage itself. Mention offsets and quotations refer to source text.
+_LATIN_CAPITALS = "".join(
+    chr(code)
+    for block in (range(0xC0, 0x250), range(0x1E00, 0x1F00))
+    for code in block
+    if chr(code).isupper()
+)
+PLACE_WORD = rf"[A-Z{_LATIN_CAPITALS}][\w\u0300-\u036f’'-]*"
+
 _ADVISORY = re.compile(
     rf"\b{HEADLINE_HAZARD} (?:warnings?|alerts?|watch(?:es)?|advisory|advisories)\b",
     re.I,
@@ -78,8 +88,7 @@ _PHYSICAL_OCCURRENCE = re.compile(
     r"(?:\w+\s+){0,2}(?:struck|hit|occurred|erupted|killed|drowned|damaged|"
     r"destroyed|swept|flooded|triggered|devastated|cut off|tore through)\b|"
     rf"\b{_HAZARD_NOUN}\s+"
-    r"(?:(?:in|at|near)\s+(?-i:[A-ZÀ-Ý][\wÀ-ž’'-]*"
-    r"(?:[ ,]+[A-ZÀ-Ý][\wÀ-ž’'-]*){0,5})[, ]+)?"
+    rf"(?:(?:in|at|near)\s+(?-i:{PLACE_WORD}(?:[ ,]+{PLACE_WORD}){{0,5}})[, ]+)?"
     r"(?:(?:had|has|have)\s+)?unleashed\s+"
     r"(?:chaos|destruction|devastation)\b",
     re.I,
