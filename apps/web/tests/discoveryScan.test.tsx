@@ -246,3 +246,25 @@ it('offers read-only recovery and a catalog exit after a restore failure', () =>
   fireEvent.click(screen.getByRole('button', { name: 'Browse provider catalogs' }));
   expect(clear).toHaveBeenCalledOnce();
 });
+
+it.each([
+  ['unavailable', 'Scan incomplete · coverage unavailable'],
+  ['degraded', 'Scan incomplete'],
+])('explains %s coverage without claiming retained results', (state, title) => {
+  const run = {
+    status: 'incomplete',
+    reports_seen: 0,
+    issues: [],
+    snapshot: { incidents: [], coverage: [{ disaster: 'flood', state }] },
+  } as unknown as DiscoveryScanResponse;
+  render(
+    <DiscoveryScanControls
+      days={7}
+      onDaysChange={vi.fn()}
+      onScan={vi.fn()}
+      run={run}
+    />,
+  );
+  expect(screen.getByText(title)).toBeVisible();
+  expect(screen.queryByText(/results retained|no matching events/i)).toBeNull();
+});

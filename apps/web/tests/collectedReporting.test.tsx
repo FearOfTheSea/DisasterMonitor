@@ -79,6 +79,77 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function scanning(pages: number, reports: number) {
+  return (
+    <DiscoveryScanControls
+      days={7}
+      onDaysChange={vi.fn()}
+      onScan={vi.fn()}
+      run={
+        {
+          ...run,
+          status: 'running',
+          reports_seen: reports,
+          collection: { state: 'collecting', pages_acquired: pages },
+        } as DiscoveryScanResponse
+      }
+    />
+  );
+}
+
+it('rechecks an empty collected list after more reports arrive for the same scan', async () => {
+  const page = (items: (typeof item)[]) =>
+    Response.json({
+      items,
+      version: 'a'.repeat(64),
+      offset: 0,
+      total: items.length,
+      next_offset: null,
+      unlinked_only: true,
+    });
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce(page([item]));
+  vi.stubGlobal('fetch', fetcher);
+  const view = render(scanning(1, 0));
+  const inspect = () =>
+    fireEvent.click(screen.getByText('Inspect collected reporting'));
+  inspect();
+  await screen.findByText('No retained reports in this selection.');
+  fireEvent.click(screen.getByText('Close collected reporting'));
+  view.rerender(scanning(1, 1));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  inspect();
+  expect(await screen.findByText(source.title)).toBeVisible();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it('flags an older index snapshot without replacing an open search or submitting a draft', async () => {
+  const page = () =>
+    Response.json({ items: [], query: '', snapshot: 'first', next_cursor: null });
+  const fetcher = vi.fn().mockResolvedValueOnce(page()).mockResolvedValueOnce(page());
+  vi.stubGlobal('fetch', fetcher);
+  const view = render(scanning(0, 0));
+  const inspect = () => fireEvent.click(screen.getByText('Inspect indexed reporting'));
+  inspect();
+  const empty = 'No matching index observations in this scan.';
+  await screen.findByText(empty);
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
+  view.rerender(scanning(1, 0));
+  expect(screen.queryByText(empty)).toBeNull();
+  expect(screen.getByText(/scan advanced/i)).toBeVisible();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Close indexed reporting'));
+  inspect();
+  await screen.findByText(empty);
+  expect(screen.getByRole('searchbox')).toHaveValue('draft');
+  expect(new URL(fetcher.mock.calls[1][0]).searchParams.get('query')).toBe('');
+  fireEvent.click(screen.getByText('Close indexed reporting'));
+  inspect();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
 it('opens unclassified collected evidence without requiring a hazard event', async () => {
   const text = 'A worker died when material fell. <script>literal quote</script> 😀';
   const fetcher = vi

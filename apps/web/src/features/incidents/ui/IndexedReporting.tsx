@@ -19,10 +19,12 @@ const time = (value: string | null) =>
 
 export function IndexedReporting({
   scanId,
+  revision,
   intervalStart,
   intervalEnd,
 }: {
   scanId: string;
+  revision?: string;
   intervalStart: string;
   intervalEnd: string;
 }) {
@@ -33,7 +35,9 @@ export function IndexedReporting({
   const [error, setError] = useState<string | null>(null);
   const pending = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDialogElement | null>(null);
+  const [loadedRevision, setLoadedRevision] = useState(revision);
   const last = pages.at(-1);
+  const stale = Boolean(last) && loadedRevision !== revision;
   const items = pages.flatMap((page) => page.items);
 
   useEffect(() => {
@@ -51,7 +55,8 @@ export function IndexedReporting({
     setOpen(false);
   }
 
-  async function load(reset: boolean) {
+  async function load(reset: boolean, query = search) {
+    if (reset) setLoadedRevision(revision);
     if (pending.current && !reset) return;
     pending.current?.abort();
     const controller = new AbortController();
@@ -62,7 +67,7 @@ export function IndexedReporting({
     try {
       const page = await fetchIndexedReporting(
         scanId,
-        reset ? search : (last?.query ?? ''),
+        reset ? query : (last?.query ?? ''),
         reset ? null : (last?.next_cursor ?? null),
         reset ? null : (last?.snapshot ?? null),
         controller.signal,
@@ -90,7 +95,7 @@ export function IndexedReporting({
         aria-expanded={open}
         onClick={() => {
           setOpen(true);
-          if (!pages.length && !loading) void load(true);
+          if ((!pages.length || stale) && !loading) void load(true, last?.query);
         }}
       >
         Inspect indexed reporting
@@ -146,7 +151,10 @@ export function IndexedReporting({
             ) : null}
             {loading ? <p role="status">Loading indexed reporting…</p> : null}
             {error ? <p role="alert">{error}</p> : null}
-            {last && !items.length ? (
+            {stale ? (
+              <p role="status">Scan advanced. Search again to check for updates.</p>
+            ) : null}
+            {last && !stale && !items.length ? (
               <p>No matching index observations in this scan.</p>
             ) : null}
             <div className="collected-reporting-list">

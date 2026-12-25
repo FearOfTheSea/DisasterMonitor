@@ -74,6 +74,22 @@ def service(request: Request) -> DiscoveryScanService:
     return cast(DiscoveryScanService, value)
 
 
+def _no_search_coverage(run: DiscoveryRun) -> bool:
+    progress = run.collection
+    return (
+        run.status == "incomplete"
+        and progress is not None
+        and progress.state == "partial"
+        and not progress.can_continue
+        and not progress.searches_pending
+        and not progress.articles_pending
+        and not progress.pages_acquired
+        and not progress.leads_acquired
+        and not run.reports
+        and not run.events
+    )
+
+
 def scan_response(
     run: DiscoveryRun, *, reporting_detail: ReportingDetail = "full"
 ) -> DiscoveryScanResponse:
@@ -95,8 +111,11 @@ def scan_response(
     # A finished collection can retain alternate coverage after some requests
     # failed. Failures are scan-wide, with no reliable per-hazard attribution.
     complete = run.status == "completed" and not run.truncated
+    no_coverage = _no_search_coverage(run)
     detail = (
-        "Some acquisition requests failed. Retained reports remain unverified."
+        "No search pages were collected."
+        if no_coverage
+        else "Some acquisition requests failed. Retained reports remain unverified."
         if run.failed_operations
         else "Reports remain attributed and unverified."
     )
@@ -163,7 +182,7 @@ def scan_response(
                 DisasterIncidentCoverageResponse(
                     disaster=disaster,
                     state="unavailable"
-                    if run.status == "failed"
+                    if run.status == "failed" or no_coverage
                     else "degraded"
                     if not complete or run.failed_operations
                     else "events_found"

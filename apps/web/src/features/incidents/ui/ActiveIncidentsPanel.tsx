@@ -143,8 +143,13 @@ function emptyResults(
     return <strong>Collected events will appear here as the scan runs.</strong>;
   if (status === 'failed')
     return <strong>Discovery failed. No successful empty result is available.</strong>;
-  if (status === 'incomplete') return <strong>Scan incomplete.</strong>;
   const gap = coverageGap(coverage, hazard);
+  if (status === 'incomplete')
+    return (
+      <strong>
+        {gap === 'unavailable' ? 'Coverage unavailable.' : 'Scan incomplete.'}
+      </strong>
+    );
   if (hiddenByWindow)
     return (
       <>

@@ -15,7 +15,13 @@ const ELIGIBILITY = {
   uncertain_publication: 'Publication may overlap the window boundary',
 };
 
-export function CollectedReporting({ scanId }: { scanId: string }) {
+export function CollectedReporting({
+  scanId,
+  revision,
+}: {
+  scanId: string;
+  revision?: string;
+}) {
   const [open, setOpen] = useState(false);
   const [unlinkedOnly, setUnlinkedOnly] = useState(true);
   const [pages, setPages] = useState<CollectedReportingResponse[]>([]);
@@ -30,7 +36,9 @@ export function CollectedReporting({ scanId }: { scanId: string }) {
     if (!open && current.open) current.close();
   }, [open]);
   useEffect(() => () => pending.current?.abort(), []);
+  const [loadedRevision, setLoadedRevision] = useState(revision);
   const last = pages.at(-1);
+  const stale = Boolean(last) && loadedRevision !== revision;
   const items = pages.flatMap((page) => page.items);
 
   function cancelAndClose() {
@@ -41,6 +49,7 @@ export function CollectedReporting({ scanId }: { scanId: string }) {
   }
 
   async function load(reset = false, onlyUnlinked = unlinkedOnly) {
+    if (reset) setLoadedRevision(revision);
     if (pending.current && !reset) return;
     pending.current?.abort();
     const controller = new AbortController();
@@ -80,7 +89,7 @@ export function CollectedReporting({ scanId }: { scanId: string }) {
         onClick={() => {
           if (open) return cancelAndClose();
           setOpen(true);
-          if (!pages.length && !loading) void load(true);
+          if ((!pages.length || stale) && !loading) void load(true);
         }}
       >
         {open ? 'Hide collected reporting' : 'Inspect collected reporting'}
@@ -127,7 +136,12 @@ export function CollectedReporting({ scanId }: { scanId: string }) {
             ) : null}
             {loading ? <p role="status">Loading collected reporting…</p> : null}
             {error ? <p role="alert">{error}</p> : null}
-            {last && !items.length ? (
+            {stale ? (
+              <p role="status">
+                Scan advanced. Reload collected reports to check for updates.
+              </p>
+            ) : null}
+            {last && !stale && !items.length ? (
               <p>No retained reports in this selection.</p>
             ) : null}
             <div className="collected-reporting-list">

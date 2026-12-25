@@ -539,3 +539,72 @@ async def test_damaged_saved_scan_reports_conflict_without_echoing_payload(
             await client.get(f"/api/v1/discovery-scans/{uuid4()}")
         ).status_code == 404
     assert path.read_bytes() == raw
+
+
+async def test_search_refusal_without_any_usable_page_reports_unavailable_coverage(
+    tmp_path,
+):
+    from disaster_monitor.application.incidents.resumable_discovery import (
+        ResumableDiscovery,
+    )
+    from disaster_monitor.domain.collection import CollectionProviderError
+    from disaster_monitor.infrastructure.operations.sqlite_collection import (
+        SQLiteCollectionJournal,
+    )
+
+    class Denied:
+        source_id = "denied"
+        queries = ("flood",)
+        supports_time_filter = True
+        supports_alternates = False
+
+        async def fetch_page(self, partition):
+            raise CollectionProviderError("access_refused", "HTTP 403")
+
+    class Reader:
+        async def retrieve(self, lead):
+            raise AssertionError("No publisher should be contacted")
+
+    journal = SQLiteCollectionJournal(tmp_path / "refused.sqlite")
+    runtime = ResumableDiscovery((Denied(),), Reader(), journal, clock=lambda: NOW)
+    service = DiscoveryScanService((), journal, collection=runtime)
+    app = create_schema_app()
+    app.state.dependencies = SimpleNamespace(discovery_scans=service)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            started = await client.post(
+                "/api/v1/discovery-scans", json={"reporting_days": 1}
+            )
+            scan_id = started.json()["scan_id"]
+            await service.wait(scan_id)
+            result = (await client.get(f"/api/v1/discovery-scans/{scan_id}")).json()
+        assert result["status"] == "incomplete"
+        assert result["collection"]["searches_refused"] > 0
+        assert result["collection"]["pages_acquired"] == 0
+        assert not result["snapshot"]["incidents"]
+        coverage = result["snapshot"]["coverage"]
+        assert coverage and all(row["state"] == "unavailable" for row in coverage)
+        assert all(not row["scan_complete"] for row in coverage)
+        assert all("no search pages" in row["detail"].lower() for row in coverage)
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("pages,pending", [(1, 0), (0, 1)])
+def test_partial_or_pending_acquisition_avoids_an_outage_claim(pages, pending):
+    run = DiscoveryRun(
+        str(uuid4()),
+        ReportingInterval.at_start(1, NOW),
+        status="incomplete",
+        failed_operations=1,
+        collection=CollectionProgress(
+            state="partial",
+            searches_refused=1,
+            pages_acquired=pages,
+            searches_pending=pending,
+            can_continue=bool(pending),
+        ),
+    )
+    assert all(row.state == "degraded" for row in scan_response(run).snapshot.coverage)

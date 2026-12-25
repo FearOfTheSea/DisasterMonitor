@@ -769,6 +769,7 @@ it.each([
   ['wildfire', undefined, 'Coverage incomplete.'],
   [undefined, undefined, 'Coverage incomplete.'],
   ['flood', 'incomplete', 'Scan incomplete.'],
+  ['landslide', 'incomplete', 'Coverage unavailable.'],
 ] as const)(
   'qualifies empty results for %s with scan state %s',
   (hazard, scan_status, message) => {

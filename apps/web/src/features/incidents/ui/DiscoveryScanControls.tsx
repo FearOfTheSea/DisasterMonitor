@@ -18,18 +18,26 @@ function scanTitle(
   if (!run) return;
   if (run.status === 'failed') return 'Scan failed';
   if (reassessing) return 'Reprocessing retained reports…';
+  const hasResults =
+    run.snapshot.incidents?.length || run.associated_event_count || run.candidate_count;
+  const retained =
+    hasResults || run.reports_seen || run.collection?.leads_acquired
+      ? ' — available results retained'
+      : '';
   if (
     run.status !== 'completed' &&
     !run.reprocessed_from &&
     run.collection?.state === 'waiting'
   ) {
-    return 'Waiting for a news service — available results retained';
+    return 'Waiting for a news service' + retained;
   }
   if (run.status === 'running') return 'Scanning the world…';
-  if (run.status === 'incomplete')
-    return 'Scan incomplete — available results retained';
-  const hasResults =
-    run.snapshot.incidents?.length || run.associated_event_count || run.candidate_count;
+  if (run.status === 'incomplete') {
+    const coverage = run.snapshot.coverage;
+    if (coverage?.length && coverage.every((row) => row.state === 'unavailable'))
+      return 'Scan incomplete · coverage unavailable';
+    return 'Scan incomplete' + retained;
+  }
   if (run.failed_operations || run.truncated) {
     return hasResults
       ? 'Scan completed · coverage incomplete'
@@ -137,11 +145,28 @@ export function DiscoveryScanControls({
           ) : null}
         </div>
       ) : null}
-      {run ? <CollectedReporting key={run.scan_id} scanId={run.scan_id} /> : null}
+      {run ? (
+        <CollectedReporting
+          key={run.scan_id}
+          scanId={run.scan_id}
+          revision={[
+            run.status,
+            run.reports_seen,
+            run.collection?.articles_retrieved,
+            run.finished_at,
+          ].join(':')}
+        />
+      ) : null}
       {run?.collection ? (
         <IndexedReporting
           key={`indexed:${run.scan_id}`}
           scanId={run.scan_id}
+          revision={[
+            run.status,
+            run.collection.pages_acquired,
+            run.collection.leads_acquired,
+            run.finished_at,
+          ].join(':')}
           intervalStart={run.interval_start}
           intervalEnd={run.interval_end}
         />
