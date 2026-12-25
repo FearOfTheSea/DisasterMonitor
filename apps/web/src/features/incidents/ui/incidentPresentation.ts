@@ -1,3 +1,4 @@
+import type { SourceResponse } from '@/shared/api/generated/assistant';
 import { disasterLabel } from '@/shared/model/hazards';
 import { formatCalendarPeriod } from '@/shared/model/calendarPeriod';
 import type {
@@ -17,7 +18,7 @@ export const VIEW_LABELS: Record<IncidentView, string> = {
   historical: 'Historical window',
 };
 
-export function publicationDay(source: ActiveIncident['source']): string | undefined {
+export function publicationDay(source: SourceResponse): string | undefined {
   return source.publication_precision === 'day' && source.published_at
     ? source.published_at.slice(0, 10) + ' (date only)'
     : undefined;

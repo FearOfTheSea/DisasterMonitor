@@ -336,11 +336,10 @@ it.each(['duplicate', 'total'])(
       next_offset: 1,
       unlinked_only: true,
     };
-    const second = { ...first, offset: 1, next_offset: null };
+    const second = { ...first, offset: 1, next_offset: fault === 'total' ? 2 : null };
     if (fault === 'total') {
       second.items = [{ ...item, capture_id: 'd'.repeat(64) }];
       second.total = 3;
-      second.next_offset = 2;
     }
     vi.stubGlobal(
       'fetch',
