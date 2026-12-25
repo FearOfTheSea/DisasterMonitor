@@ -151,3 +151,50 @@ describe('publication scan controls', () => {
     expect(screen.getByText('Fixture provider limit')).toBeVisible();
   });
 });
+
+it('does not present a failed scan with a pending provider retry as still waiting', () => {
+  render(
+    <DiscoveryScanControls
+      days={7}
+      onDaysChange={vi.fn()}
+      onScan={vi.fn()}
+      run={
+        {
+          status: 'failed',
+          snapshot: { incidents: [] },
+          issues: [],
+          collection: { state: 'waiting' },
+          reports_seen: 0,
+        } as unknown as DiscoveryScanResponse
+      }
+    />,
+  );
+  expect(screen.getByRole('alert')).toHaveTextContent('Scan failed');
+});
+
+it('uses the scan totals for its outcome even when the current snapshot has no rows', () => {
+  render(
+    <DiscoveryScanControls
+      days={7}
+      onDaysChange={vi.fn()}
+      onScan={vi.fn()}
+      run={
+        {
+          status: 'completed',
+          snapshot: { incidents: [] },
+          issues: [],
+          associated_event_count: 2,
+          candidate_count: 1,
+          reports_seen: 4,
+        } as unknown as DiscoveryScanResponse
+      }
+    />,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent('Scan completed');
+  expect(screen.getByText(/2 associated physical events/)).toBeVisible();
+  expect(
+    screen
+      .getByRole('button', { name: 'Inspect collected reporting' })
+      .closest('[aria-live]'),
+  ).toBeNull();
+});

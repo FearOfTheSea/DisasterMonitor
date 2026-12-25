@@ -6,6 +6,32 @@ import { CollectedReporting } from './CollectedReporting';
 import { IndexedReporting } from './IndexedReporting';
 import { isContextOnlyIncident } from '@/features/incidents/model/activeIncidents';
 
+function scanTitle(
+  run: DiscoveryScanResponse | undefined,
+  submitting: boolean,
+  reassessing: boolean,
+) {
+  if (submitting) return 'Updating reporting…';
+  if (!run) return;
+  if (run.status === 'failed') return 'Scan failed';
+  if (reassessing) return 'Reprocessing retained reports…';
+  if (
+    run.status !== 'completed' &&
+    !run.reprocessed_from &&
+    run.collection?.state === 'waiting'
+  ) {
+    return 'Waiting for a news service — available results retained';
+  }
+  if (run.status === 'running') return 'Scanning the world…';
+  if (run.status === 'incomplete')
+    return 'Scan incomplete — available results retained';
+  return run.snapshot.incidents?.length ||
+    run.associated_event_count ||
+    run.candidate_count
+    ? 'Scan completed'
+    : 'No matching events were found in this scan';
+}
+
 export function DiscoveryScanControls({
   days,
   onDaysChange,
@@ -31,23 +57,7 @@ export function DiscoveryScanControls({
   const reassessing = run?.status === 'running' && Boolean(run.reprocessed_from);
   const contextCount =
     run?.snapshot.incidents?.filter(isContextOnlyIncident).length ?? 0;
-  const title = submitting
-    ? 'Updating reporting…'
-    : reassessing
-      ? 'Reprocessing retained reports…'
-      : !run
-        ? undefined
-        : !run.reprocessed_from && run.collection?.state === 'waiting'
-          ? 'Waiting for a news service — available results retained'
-          : run.status === 'running'
-            ? 'Scanning the world…'
-            : run.status === 'failed'
-              ? 'Scan failed'
-              : run.status === 'incomplete'
-                ? 'Scan incomplete — available results retained'
-                : run.snapshot.incidents?.length
-                  ? 'Scan completed'
-                  : 'No matching events were found in this scan';
+  const title = scanTitle(run, submitting, reassessing);
   return (
     <section className="discovery-scan-controls" aria-label="Worldwide discovery">
       <label>
@@ -81,7 +91,7 @@ export function DiscoveryScanControls({
         uses article publication time.
       </p>
       {title ? (
-        <div role={run?.status === 'failed' ? 'alert' : 'status'} aria-live="polite">
+        <div role={run?.status === 'failed' && !submitting ? 'alert' : 'status'}>
           <strong>{title}</strong>
           {run ? (
             <>
@@ -99,67 +109,6 @@ export function DiscoveryScanControls({
                 unresolved event candidates · {contextCount} context/fragment records ·{' '}
                 {run.reports_seen} collected reports.
               </p>
-              {run.uncertain_publication_count ? (
-                <p>
-                  {run.uncertain_publication_count} reports overlap the window boundary
-                  with date-only publication. Their candidates remain inspectable;
-                  window eligibility is uncertain.
-                </p>
-              ) : null}
-              <p>{run.coverage_notice}</p>
-              {run.collection ? (
-                <>
-                  <p>
-                    {run.collection.pages_acquired} pages collected ·{' '}
-                    {run.collection.searches_pending} planned searches remain ·{' '}
-                    {run.collection.articles_pending} articles awaiting retrieval.
-                  </p>
-                  {run.collection.articles_unavailable ? (
-                    <p>
-                      {run.collection.articles_unavailable} articles could not be
-                      retrieved. Their leads and access outcomes remain retained.
-                    </p>
-                  ) : null}
-                  {run.collection.retry_at ? (
-                    <p>
-                      News service retry:{' '}
-                      {new Date(run.collection.retry_at).toLocaleString()}. Continuing
-                      respects this wait.
-                    </p>
-                  ) : null}
-                </>
-              ) : null}
-              {run.reprocessed_from ? (
-                <>
-                  <p>
-                    {reassessing
-                      ? 'Reassessment is running. Visible records are from the previous assessment. No new news search is being performed.'
-                      : 'These results reprocess retained reports. No new news search was performed.'}
-                  </p>
-                  <a href={`?scan=${encodeURIComponent(run.reprocessed_from)}`}>
-                    Open original scan
-                  </a>
-                </>
-              ) : null}
-              {run.unlocated_count > 0 ? (
-                <p>
-                  {run.unlocated_count}{' '}
-                  {run.unlocated_count === 1
-                    ? 'record has an unresolved location and remains'
-                    : 'records have unresolved locations and remain'}{' '}
-                  accessible in the list.
-                </p>
-              ) : null}
-              {run.issues.length ? (
-                <details>
-                  <summary>Acquisition limits and notices</summary>
-                  <ul>
-                    {run.issues.map((issue) => (
-                      <li key={issue}>{issue}</li>
-                    ))}
-                  </ul>
-                </details>
-              ) : null}
             </>
           ) : null}
         </div>
@@ -172,6 +121,71 @@ export function DiscoveryScanControls({
           intervalStart={run.interval_start}
           intervalEnd={run.interval_end}
         />
+      ) : null}
+      {run ? (
+        <div className="scan-notices">
+          {run.uncertain_publication_count ? (
+            <p>
+              {run.uncertain_publication_count} reports overlap the window boundary with
+              date-only publication. Their candidates remain inspectable; window
+              eligibility is uncertain.
+            </p>
+          ) : null}
+          <p>{run.coverage_notice}</p>
+          {run.collection ? (
+            <>
+              <p>
+                {run.collection.pages_acquired} pages collected ·{' '}
+                {run.collection.searches_pending} planned searches remain ·{' '}
+                {run.collection.articles_pending} articles awaiting retrieval.
+              </p>
+              {run.collection.articles_unavailable ? (
+                <p>
+                  {run.collection.articles_unavailable} articles could not be retrieved.
+                  Their leads and access outcomes remain retained.
+                </p>
+              ) : null}
+              {run.collection.retry_at ? (
+                <p>
+                  News service retry:{' '}
+                  {new Date(run.collection.retry_at).toLocaleString()}. Continuing
+                  respects this wait.
+                </p>
+              ) : null}
+            </>
+          ) : null}
+          {run.reprocessed_from ? (
+            <>
+              <p>
+                {reassessing
+                  ? 'Reassessment is running. Visible records are from the previous assessment. No new news search is being performed.'
+                  : 'These results reprocess retained reports. No new news search was performed.'}
+              </p>
+              <a href={`?scan=${encodeURIComponent(run.reprocessed_from)}`}>
+                Open original scan
+              </a>
+            </>
+          ) : null}
+          {run.unlocated_count > 0 ? (
+            <p>
+              {run.unlocated_count}{' '}
+              {run.unlocated_count === 1
+                ? 'record has an unresolved location and remains'
+                : 'records have unresolved locations and remain'}{' '}
+              accessible in the list.
+            </p>
+          ) : null}
+          {run.issues.length ? (
+            <details>
+              <summary>Acquisition limits and notices</summary>
+              <ul>
+                {run.issues.map((issue) => (
+                  <li key={issue}>{issue}</li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </div>
       ) : null}
       {error ? <p role="alert">{error}</p> : null}
       {run?.collection?.can_continue && !run.reprocessed_from && onContinue ? (
