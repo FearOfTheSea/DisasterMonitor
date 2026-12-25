@@ -280,6 +280,15 @@ export function useActiveIncidents(enabled = true) {
                 (item) => !correlationIds.has(item.correlation_id),
               ),
             ],
+            warnings: [
+              ...new Set([...current.value.warnings, ...nextSnapshot.warnings]),
+            ],
+            historical_limitations: [
+              ...new Set([
+                ...(current.value.historical_limitations ?? []),
+                ...(nextSnapshot.historical_limitations ?? []),
+              ]),
+            ],
             next_cursor: nextSnapshot.next_cursor,
             has_more: nextSnapshot.has_more,
             total_incident_count: nextSnapshot.total_incident_count,

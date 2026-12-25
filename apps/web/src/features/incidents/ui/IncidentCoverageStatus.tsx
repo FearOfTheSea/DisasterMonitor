@@ -118,6 +118,9 @@ export function IncidentCoverageStatus({
   const partial = snapshot.coverage.some(
     (item) => item.state === 'degraded' || item.state === 'unavailable',
   );
+  const notices = [
+    ...new Set([...(snapshot.historical_limitations ?? []), ...snapshot.warnings]),
+  ];
   const checkedProviderCount = new Set(
     snapshot.coverage.flatMap((item) => item.providers),
   ).size;
@@ -182,7 +185,7 @@ export function IncidentCoverageStatus({
             );
           })}
         </div>
-        {snapshot.warnings.length > 0 ? (
+        {notices.length > 0 ? (
           <section
             className="incident-warnings"
             aria-labelledby="incident-warnings-heading"
@@ -192,7 +195,7 @@ export function IncidentCoverageStatus({
               Provider notices describe coverage limits; they are not disaster claims.
             </p>
             <ul>
-              {snapshot.warnings.map((warning) => (
+              {notices.map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}
             </ul>

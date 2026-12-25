@@ -208,6 +208,32 @@ describe('useActiveIncidents', () => {
     expect(result.current.snapshot?.incidents).toEqual([]);
   });
 
+  it('preserves warnings and historical limitations from every loaded page once', async () => {
+    vi.mocked(fetchActiveIncidents)
+      .mockResolvedValueOnce({
+        ...snapshot('first'),
+        next_cursor: 'two',
+        warnings: ['Partial coverage'],
+        historical_limitations: ['Limited archive'],
+      })
+      .mockResolvedValueOnce({
+        ...snapshot('second'),
+        warnings: ['Partial coverage', 'Provisional reports'],
+        historical_limitations: ['Limited archive', 'Records missing'],
+      });
+    const { result } = renderHook(() => useActiveIncidents());
+    await waitFor(() => expect(result.current.snapshot?.next_cursor).toBe('two'));
+    await act(() => result.current.loadMore());
+    expect(result.current.snapshot?.warnings).toEqual([
+      'Partial coverage',
+      'Provisional reports',
+    ]);
+    expect(result.current.snapshot?.historical_limitations).toEqual([
+      'Limited archive',
+      'Records missing',
+    ]);
+  });
+
   it('retains distinct sources with the same event id across pages', async () => {
     const incident = (sourceId: string) =>
       ({

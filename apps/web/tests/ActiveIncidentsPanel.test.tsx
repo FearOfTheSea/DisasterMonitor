@@ -849,3 +849,19 @@ it.each([
     screen.getByRole('status', { name: 'Incident data status' }),
   ).toHaveTextContent(title);
 });
+
+it('includes historical retention limits in coverage even without other warnings', async () => {
+  const user = userEvent.setup();
+  const limitation = 'Historical records are limited to the provider archive.';
+  render(
+    <ActiveIncidentsPanel
+      view="historical"
+      snapshot={{ ...snapshot([]), warnings: [], historical_limitations: [limitation] }}
+      status="success"
+      onSelectIncident={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByText(/providers? checked/));
+  expect(screen.getByText(limitation)).toBeVisible();
+});
