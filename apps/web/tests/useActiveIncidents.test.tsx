@@ -138,6 +138,37 @@ describe('useActiveIncidents', () => {
     expect(result.current.snapshot).toBeUndefined();
   });
 
+  it.each([true, false])(
+    'retains loaded pages read-only after an outage (cache present: %s)',
+    async (cached) => {
+      const first = snapshot('2026-08-20T06:00:00Z');
+      vi.mocked(fetchActiveIncidents)
+        .mockResolvedValueOnce({ ...first, next_cursor: 'two', has_more: true })
+        .mockResolvedValueOnce({
+          ...first,
+          next_cursor: 'three',
+          has_more: true,
+          warnings: ['Provisional page two'],
+        })
+        .mockRejectedValue(new TypeError('offline'));
+      const { result } = renderHook(() => useActiveIncidents());
+      await waitFor(() => expect(result.current.status).toBe('success'));
+      await act(() => result.current.loadMore());
+      if (!cached) window.localStorage.clear();
+      await act(() => result.current.refresh());
+      expect(result.current.status).toBe('offline');
+      expect(result.current.snapshot).toMatchObject({
+        availability: 'offline-cache',
+        warnings: ['Provisional page two'],
+      });
+      await act(() => result.current.loadMore());
+      expect(fetchActiveIncidents).toHaveBeenCalledTimes(3);
+      act(() => result.current.setView('historical'));
+      await waitFor(() => expect(result.current.status).toBe('error'));
+      expect(result.current.snapshot).toBeUndefined();
+    },
+  );
+
   it('falls back to an explicitly stale read-only snapshot', async () => {
     window.localStorage.setItem(
       'disaster-monitor:last-snapshot:v1:recent:all:',

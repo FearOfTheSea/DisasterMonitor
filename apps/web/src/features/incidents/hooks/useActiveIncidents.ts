@@ -102,6 +102,11 @@ export function useActiveIncidents(enabled = true) {
     version: number;
     value: ActiveIncidentsSnapshot;
   }>();
+  // A refresh can fail after more pages have been appended to the first page.
+  const latestSnapshot = useRef(snapshotState);
+  useEffect(() => {
+    latestSnapshot.current = snapshotState;
+  }, [snapshotState]);
   const [status, setStatus] = useState<ActiveIncidentsStatus>('loading');
   const [error, setError] = useState<string>();
   const [pageError, setPageError] = useState<string>();
@@ -169,8 +174,15 @@ export function useActiveIncidents(enabled = true) {
           setStatus('error');
           return;
         }
-        const cached = readCachedSnapshot(queryKey);
+        const current = latestSnapshot.current;
+        const cached =
+          current?.key === queryKey
+            ? { ...current.value, availability: 'offline-cache' as const }
+            : readCachedSnapshot(queryKey);
         if (cached) {
+          pageController.current?.abort();
+          pageLoading.current = false;
+          setLoadingPageKey(null);
           setSnapshotState({
             key: queryKey,
             version: ++version.current,
@@ -219,6 +231,7 @@ export function useActiveIncidents(enabled = true) {
     if (
       !enabled ||
       !cursor ||
+      snapshot.availability === 'offline-cache' ||
       pageLoading.current ||
       !snapshotState ||
       snapshotState.key !== queryKey

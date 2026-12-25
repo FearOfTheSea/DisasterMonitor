@@ -623,7 +623,7 @@ export function ActiveIncidentsPanel({
                 })}
               </div>
             )}
-            {snapshot.has_more ? (
+            {snapshot.has_more && snapshot.availability !== 'offline-cache' ? (
               <button
                 className="incident-load-more"
                 type="button"
