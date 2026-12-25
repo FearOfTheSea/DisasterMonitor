@@ -25,6 +25,7 @@ import './responsive.css';
 import './observatory.css';
 import './desktopWorkspaces.css';
 import '../features/incidents/ui/desktopReading.css';
+import './textResize.css';
 
 export const metadata: Metadata = {
   title: 'Disaster Monitor',

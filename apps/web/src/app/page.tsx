@@ -23,6 +23,7 @@ import { useWeatherAlerts } from '@/features/weather/hooks/useWeatherAlerts';
 import { useMapWorkspace } from '@/app/workspace/useMapWorkspace';
 import { SecondaryWorkspaces } from '@/app/workspace/SecondaryWorkspaces';
 import { ToolsMenu } from '@/app/workspace/ToolsMenu';
+import { observeHeaderSize } from '@/app/workspace/observeHeaderSize';
 import { useWorkspaceActions } from '@/app/workspace/useWorkspaceActions';
 import { useGroundInspectionLocation } from '@/app/workspace/useGroundInspectionLocation';
 import { useWorkspaceNavigation } from '@/app/workspace/useWorkspaceNavigation';
@@ -192,7 +193,7 @@ export default function Home() {
 
   return (
     <main className="app-shell">
-      <header className="app-header">
+      <header className="app-header" ref={observeHeaderSize}>
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 48 48" fill="none">

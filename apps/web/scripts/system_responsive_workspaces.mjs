@@ -1,4 +1,7 @@
+import { exerciseTextResize } from './system_text_resize.mjs';
+
 export async function exerciseResponsiveWorkspaces(page) {
+  await exerciseTextResize(page.context(), page.url());
   await page.setViewportSize({ width: 320, height: 740 });
   for (const name of ['Explore', 'Saved', 'Sources', 'Tools']) {
     await assertFitsViewport(
