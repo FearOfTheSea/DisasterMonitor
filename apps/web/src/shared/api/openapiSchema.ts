@@ -94,8 +94,13 @@ function stringConstraints(value: string, schema: JsonObject): boolean {
   }
   if (schema.format === 'date-time') {
     const rfc3339 =
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+      /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
     if (!rfc3339.test(value) || Number.isNaN(Date.parse(value))) return false;
+    // Date.parse rolls February 30 into March. Check the written calendar date
+    // separately so a valid offset across midnight cannot change the result.
+    const day = value.slice(0, 10);
+    if (value.slice(8, 10) > '28' && new Date(day).toISOString().slice(0, 10) !== day)
+      return false;
   }
   return true;
 }

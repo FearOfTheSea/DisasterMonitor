@@ -188,3 +188,60 @@ it('rejects a newly started scan that cannot be restored by its identifier', asy
   );
   await expect(requestDiscoveryScan(7)).rejects.toThrow(/scan identifier/);
 });
+
+it('rejects a calendar overflow even when the normalized interval spans seven days', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(
+      Response.json({
+        ...run,
+        interval_start: '2026-02-29T12:00:00Z',
+        interval_end: '2026-03-08T12:00:00Z',
+      }),
+    ),
+  );
+  await expect(fetchDiscoveryScan(run.scan_id)).rejects.toThrow(
+    /invalid scan response/,
+  );
+});
+
+it.each([fetchDiscoveryScan, continueDiscoveryScan])(
+  'protects the original scan window and lineage on follow-up reads',
+  async (request) => {
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    for (const changed of [
+      {
+        ...run,
+        interval_start: '2026-10-11T12:00:00Z',
+        interval_end: '2026-10-18T12:00:00Z',
+      },
+      { ...run, reprocessed_from: reassessed.scan_id },
+    ]) {
+      fetcher.mockResolvedValueOnce(Response.json(changed));
+      await expect(request(run.scan_id, undefined, run)).rejects.toThrow(
+        /original scan/,
+      );
+    }
+    fetcher.mockResolvedValueOnce(
+      Response.json({ ...run, interval_start: '2026-10-10T19:00:00+07:00' }),
+    );
+    expect((await request(run.scan_id, undefined, run)).scan_id).toBe(run.scan_id);
+  },
+);
+
+it.each([run.scan_id, 'bad-link', ''])(
+  'rejects unusable original scan references %s',
+  async (original) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(Response.json({ ...run, reprocessed_from: original })),
+    );
+    await expect(fetchDiscoveryScan(run.scan_id)).rejects.toThrow(/original scan/);
+  },
+);
+
+it('does not treat a reassessment as a new collection', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(reassessed)));
+  await expect(requestDiscoveryScan(7)).rejects.toThrow(/new scan/);
+});

@@ -53,3 +53,22 @@ describe('OpenAPI response validation', () => {
     expectTypeOf(response).toEqualTypeOf<MonitoringReadinessResponse>();
   });
 });
+
+describe('source timestamp validation', () => {
+  const schema = { type: 'string', format: 'date-time' };
+  it.each([
+    '2026-02-29T00:00:00Z',
+    '2026-04-31T14:00:00-08:00',
+    '2026-12-31T24:00:00Z',
+    '1900-02-29T12:00:00Z',
+  ])('rejects normalized out-of-range dates %s', (value) => {
+    expect(matchesOpenApiSchema(value, schema, {})).toBe(false);
+  });
+  it.each([
+    '2000-02-29T23:59:59.999999Z',
+    '2024-02-29T00:00:00+13:00',
+    '2026-12-31T23:00:00-08:00',
+  ])('keeps valid source-local dates %s', (value) => {
+    expect(matchesOpenApiSchema(value, schema, {})).toBe(true);
+  });
+});

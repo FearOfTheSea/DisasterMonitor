@@ -49,6 +49,23 @@ function incident(disaster: DisasterType, geometry: IncidentGeometry): ActiveInc
 describe('incidentsClient', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('rejects a nonexistent publication date before storing the snapshot', async () => {
+    const source = {
+      ...SPARSE_INCIDENT_RESPONSE.source,
+      published_at: '2026-02-29T00:00:00Z',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          retrieved_at: source.retrieved_at,
+          incidents: [{ ...SPARSE_INCIDENT_RESPONSE, source }],
+        }),
+      ),
+    );
+    await expect(fetchActiveIncidents({})).rejects.toThrow(/invalid response/i);
+  });
+
   it('applies wire defaults to live incidents, coverage, and source evidence', async () => {
     const observation = {
       ...SPARSE_INCIDENT_RESPONSE,

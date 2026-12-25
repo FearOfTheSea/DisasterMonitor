@@ -93,6 +93,8 @@ it.each([
     await act(() => result.current.continueCollection());
     expect(result.current.run?.status).toBe('running');
     expect(result.current.error).toBeUndefined();
+    expect(clients.resume.mock.calls[0][2]).toBe(retained);
+    expect(clients.fetch.mock.calls[1][2]).toBe(retained);
     expect(clients.resume).toHaveBeenCalledOnce();
     expect(clients.fetch).toHaveBeenCalledTimes(2);
     expect(clients.fetch.mock.calls[1][1]).not.toBe(clients.resume.mock.calls[0][1]);
@@ -184,6 +186,7 @@ it('cancels a superseded poll and resumes the retained scan after a failed reque
   const { result } = renderHook(() => useDiscoveryScan());
   await act(async () => {});
   await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(clients.fetch.mock.calls[1][2]).toBe(running);
   const stalePollSignal: AbortSignal = clients.fetch.mock.calls[1][1];
 
   await act(() => result.current.start());

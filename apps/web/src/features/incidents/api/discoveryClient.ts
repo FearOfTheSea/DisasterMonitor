@@ -19,6 +19,18 @@ export type DiscoveryScan = Omit<
   reporting_days: ReportingDays;
 };
 
+type ScanScope = Pick<
+  DiscoveryScan,
+  'interval_start' | 'interval_end' | 'reprocessed_from'
+>;
+
+function sameInterval(response: ScanScope, original: ScanScope) {
+  return (
+    Date.parse(response.interval_start) === Date.parse(original.interval_start) &&
+    Date.parse(response.interval_end) === Date.parse(original.interval_end)
+  );
+}
+
 export function isDiscoveryScanId(id: string) {
   return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
 }
@@ -39,6 +51,7 @@ export async function requestDiscoveryScan(
 export async function fetchDiscoveryScan(
   id: string,
   signal?: AbortSignal,
+  scope?: ScanScope,
 ): Promise<DiscoveryScan> {
   return readScan(
     await fetch(
@@ -47,15 +60,12 @@ export async function fetchDiscoveryScan(
         signal,
       },
     ),
-    { id },
+    { id, scope },
   );
 }
 
 export async function reprocessDiscoveryScan(
-  selected: Pick<
-    DiscoveryScan,
-    'scan_id' | 'reprocessed_from' | 'interval_start' | 'interval_end'
-  >,
+  selected: ScanScope & Pick<DiscoveryScan, 'scan_id'>,
   signal?: AbortSignal,
 ): Promise<DiscoveryScan> {
   const next = await readScan(
@@ -71,9 +81,7 @@ export async function reprocessDiscoveryScan(
   const original = selected.reprocessed_from ?? selected.scan_id;
   if (
     next.reprocessed_from?.toLowerCase() !== original.toLowerCase() ||
-    next.scan_id.toLowerCase() === original.toLowerCase() ||
-    Date.parse(next.interval_start) !== Date.parse(selected.interval_start) ||
-    Date.parse(next.interval_end) !== Date.parse(selected.interval_end)
+    !sameInterval(next, selected)
   )
     throw new Error(
       'Reassessment did not match the original scan and reporting interval.',
@@ -84,6 +92,7 @@ export async function reprocessDiscoveryScan(
 export async function continueDiscoveryScan(
   id: string,
   signal?: AbortSignal,
+  scope?: ScanScope,
 ): Promise<DiscoveryScan> {
   return readScan(
     await fetch(
@@ -93,13 +102,13 @@ export async function continueDiscoveryScan(
         signal,
       },
     ),
-    { id },
+    { id, scope },
   );
 }
 
 async function readScan(
   response: Response,
-  expected: { id?: string; days?: ReportingDays } = {},
+  expected: { id?: string; days?: ReportingDays; scope?: ScanScope } = {},
 ): Promise<DiscoveryScan> {
   const body = await readApiResponse(
     response,
@@ -116,6 +125,24 @@ async function readScan(
     (snapshot.snapshot_version != null && snapshot.snapshot_version !== body.scan_id)
   )
     throw new Error('Discovery returned results for a different scan.');
+  if (body.reprocessed_from != null) {
+    if (
+      !isDiscoveryScanId(body.reprocessed_from) ||
+      body.reprocessed_from.toLowerCase() === body.scan_id.toLowerCase()
+    )
+      throw new Error('Discovery returned an invalid original scan reference.');
+    if (expected.days !== undefined)
+      throw new Error('Expected a new scan but received reassessed reports.');
+  }
+  if (
+    expected.scope &&
+    (!sameInterval(body, expected.scope) ||
+      body.reprocessed_from?.toLowerCase() !==
+        expected.scope.reprocessed_from?.toLowerCase())
+  )
+    throw new Error(
+      'Updated evidence did not match the original scan and reporting interval.',
+    );
   const period = { reporting_days };
   if (
     (expected.days !== undefined && expected.days !== reporting_days) ||

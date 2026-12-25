@@ -1,6 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   fetchDiscoveryScan,
   isDiscoveryScanId,
@@ -127,6 +134,11 @@ export function useDiscoveryScan() {
 
   const retryRestore = useCallback(() => restore(linkedScan.current), [restore]);
 
+  // Read the current evidence window without restarting the poll timer on each result.
+  const readStatus = useEffectEvent((scanId: string, signal: AbortSignal) =>
+    fetchDiscoveryScan(scanId, signal, run),
+  );
+
   useEffect(() => {
     if (!id || !running || submitting || !selectionSignal) return;
     const polling = new AbortController();
@@ -140,7 +152,7 @@ export function useDiscoveryScan() {
     const poll = async () => {
       if (signal.aborted) return;
       try {
-        const next = await fetchDiscoveryScan(id, withRequestTimeout(signal));
+        const next = await readStatus(id, withRequestTimeout(signal));
         if (signal.aborted) return;
         updateFromPoll({ run: next, pollError: undefined });
         if (next.status !== 'running') return;
@@ -162,7 +174,7 @@ export function useDiscoveryScan() {
   const update = useCallback(
     async (
       request: (signal: AbortSignal) => Promise<DiscoveryScan>,
-      continuingId?: string,
+      continuing?: DiscoveryScan,
     ) => {
       controller.current?.abort();
       const nextController = new AbortController();
@@ -175,7 +187,7 @@ export function useDiscoveryScan() {
           next = await request(withRequestTimeout(signal));
         } catch (caught) {
           if (
-            !continuingId ||
+            !continuing ||
             signal.aborted ||
             !(caught instanceof Error || caught instanceof DOMException) ||
             !['TimeoutError', 'AbortError', 'TypeError'].includes(caught.name)
@@ -183,13 +195,17 @@ export function useDiscoveryScan() {
             throw caught;
           // A lost acknowledgement does not mean the server rejected Continue.
           // Read the existing scan with a fresh deadline; never repeat the POST.
-          next = await fetchDiscoveryScan(continuingId, withRequestTimeout(signal));
+          next = await fetchDiscoveryScan(
+            continuing.scan_id,
+            withRequestTimeout(signal),
+            continuing,
+          );
         }
         if (signal.aborted) return;
         setSelection({ signal, run: next, submitting: false });
         linkedScan.current = next.scan_id;
         replaceScanInUrl(next.scan_id);
-        if (!continuingId) {
+        if (!continuing) {
           setSearch('');
           setHazard(undefined);
         }
@@ -218,8 +234,9 @@ export function useDiscoveryScan() {
     if (run) await update((signal) => reprocessDiscoveryScan(run, signal));
   }, [run, update]);
   const continueCollection = useCallback(async () => {
-    if (id) await update((signal) => continueDiscoveryScan(id, signal), id);
-  }, [id, update]);
+    if (run)
+      await update((signal) => continueDiscoveryScan(run.scan_id, signal, run), run);
+  }, [run, update]);
   const clear = useCallback(() => {
     controller.current?.abort();
     setSelection(undefined);
