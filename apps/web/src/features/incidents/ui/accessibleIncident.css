@@ -75,12 +75,20 @@
     overflow: visible;
   }
 
+  html,
+  body {
+    min-height: 0;
+  }
+
   .app-header {
     border-bottom: 2px solid #000000;
     height: auto;
     padding: 0 0 12px;
   }
 
+  .app-header .desktop-nav,
+  .discovery-scan-controls,
+  .hazard-breakdown,
   .app-header .header-actions,
   .incident-data-status,
   .incident-search,
@@ -99,11 +107,15 @@
     display: none !important;
   }
 
-  .workspace,
-  .active-incidents-panel,
-  .active-incidents-scroll {
+  .app-shell:has(.observatory-explore:not([hidden])),
+  .app-shell .workspace.observatory-explore:not([hidden]),
+  .app-shell .observatory-explore .active-incidents-panel,
+  .observatory-explore .active-incidents-scroll,
+  .observatory-explore .incident-list-section {
     display: block;
     height: auto;
+    max-height: none;
+    min-height: 0;
     overflow: visible;
     width: 100%;
   }
@@ -127,6 +139,10 @@
   .incident-text-view > summary,
   .incident-text-view > p {
     display: none;
+  }
+
+  .incident-text-view::details-content {
+    content-visibility: visible;
   }
 
   .incident-text-view:not([open]) > .incident-text-table-wrap,

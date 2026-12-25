@@ -1,5 +1,6 @@
 /** Exercise real layout and input; a DOM-only component test cannot detect clipping. */
 export async function exerciseDesktopIncidentAccess(page, eventButtonName) {
+  await checkIncidentPrint(page);
   for (const viewport of [
     { width: 714, height: 676 },
     { width: 1280, height: 900 },
@@ -51,5 +52,32 @@ export async function exerciseDesktopIncidentAccess(page, eventButtonName) {
       .getByRole('button', { name: /Back to events$/ })
       .waitFor({ state: 'visible' });
     await page.getByRole('button', { name: /Back to events$/ }).click();
+  }
+}
+
+async function checkIncidentPrint(page) {
+  await page.emulateMedia({ media: 'print' });
+  try {
+    const printable = await page.locator('.incident-text-view').evaluate((details) => {
+      const rows = details.querySelectorAll('tbody tr');
+      const last = rows[rows.length - 1]?.getBoundingClientRect();
+      if (
+        !details.clientHeight ||
+        !last?.height ||
+        last.right > document.documentElement.clientWidth + 1
+      )
+        return false;
+      for (let parent = details; parent; parent = parent.parentElement) {
+        if (
+          getComputedStyle(parent).overflowY !== 'visible' &&
+          parent.scrollHeight > parent.clientHeight + 1
+        )
+          return false;
+      }
+      return true;
+    });
+    if (!printable) throw new Error('The incident print view hides or clips records.');
+  } finally {
+    await page.emulateMedia({ media: 'screen' });
   }
 }
