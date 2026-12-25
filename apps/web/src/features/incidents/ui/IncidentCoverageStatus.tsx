@@ -111,9 +111,8 @@ export function IncidentCoverageStatus({
   snapshot: ActiveIncidentsSnapshot;
   label?: string;
 }) {
-  const partial = snapshot.coverage.some(
-    (item) => item.state === 'degraded' || item.state === 'unavailable',
-  );
+  const gap = coverageGap(snapshot);
+  const partial = gap === 'partial';
   const notices = [
     ...new Set([...(snapshot.historical_limitations ?? []), ...snapshot.warnings]),
   ];
@@ -129,7 +128,7 @@ export function IncidentCoverageStatus({
             {checkedProviderCount} source provider
             {checkedProviderCount === 1 ? '' : 's'} checked
           </span>
-          <strong>{label}</strong>
+          <strong>{gap === 'unavailable' ? 'Coverage unavailable' : label}</strong>
         </summary>
         <div className="coverage-heading-row">
           <div>

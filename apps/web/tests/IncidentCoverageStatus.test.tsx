@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import type {
   ActiveIncident,
@@ -9,6 +9,8 @@ import type {
 } from '@/features/incidents/model/activeIncidents';
 import { IncidentCoverageStatus } from '@/features/incidents/ui/IncidentCoverageStatus';
 import { TEST_INCIDENT_COUNTRY } from './fixtures/incidents';
+
+afterEach(cleanup);
 
 const DISASTERS: DisasterType[] = [
   'earthquake',
@@ -110,3 +112,25 @@ describe('IncidentCoverageStatus', () => {
     expect(screen.getByText('1 source provider checked')).toBeVisible();
   });
 });
+
+it.each([true, false])(
+  'labels total coverage loss in the summary (explicit results: %s)',
+  async (explicit) => {
+    const empty = snapshot();
+    empty.incidents = [];
+    empty.coverage = explicit
+      ? empty.coverage.map((row) => ({
+          ...row,
+          state: 'unavailable',
+          incident_count: 0,
+          providers: [],
+        }))
+      : [];
+    render(<IncidentCoverageStatus snapshot={empty} />);
+    const summary = screen.getByText('Coverage unavailable');
+    expect(summary).toBeVisible();
+    await userEvent.setup().click(summary);
+    expect(screen.queryByText('Some gaps')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Source coverage' })).toBeVisible();
+  },
+);
