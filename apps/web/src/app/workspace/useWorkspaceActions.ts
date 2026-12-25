@@ -128,8 +128,19 @@ export function useWorkspaceActions({
     ],
   );
   const closeEvent = useCallback(() => {
+    const card = document.querySelector<HTMLButtonElement>(
+      '.incident-card-selected > button',
+    );
     clearSelectedIncident();
     openPane(null, null);
+    // The event pane hides the rail on smaller desktops until React commits.
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      const target = card?.isConnected
+        ? card
+        : document.querySelector<HTMLInputElement>('.incident-search input');
+      target?.focus();
+    });
   }, [clearSelectedIncident, openPane]);
   const closeAssistant = useCallback(
     () => openPane(selectedIncident ? 'event' : null),

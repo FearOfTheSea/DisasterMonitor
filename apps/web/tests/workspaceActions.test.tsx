@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor, render, cleanup } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +10,27 @@ import {
 import type { AssistantResponse } from '@/shared/types/assistant';
 
 describe('workspace actions', () => {
+  it('returns focus after the selected card loses its selection styling', async () => {
+    const { container } = render(
+      <div className="incident-card-selected">
+        <button>Flood</button>
+      </div>,
+    );
+    const { result } = renderHook(() =>
+      useWorkspaceActions({
+        ...inputs(),
+        clearSelectedIncident: () =>
+          container.firstElementChild?.removeAttribute('class'),
+      }),
+    );
+    try {
+      act(() => result.current.closeEvent());
+      await waitFor(() => expect(container.querySelector('button')).toHaveFocus());
+    } finally {
+      cleanup();
+    }
+  });
+
   it('selects an incident and opens its overview with a restorable URL identity', () => {
     const selectActiveIncident = vi.fn();
     const openPane = vi.fn();
