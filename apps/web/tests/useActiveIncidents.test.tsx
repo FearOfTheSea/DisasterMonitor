@@ -48,6 +48,37 @@ describe('useActiveIncidents', () => {
     window.localStorage.clear();
   });
 
+  it('clears a page failure after retrying the same cursor successfully', async () => {
+    vi.mocked(fetchActiveIncidents)
+      .mockResolvedValueOnce({
+        ...snapshot('first'),
+        next_cursor: 'next',
+        has_more: true,
+      })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce({ ...snapshot('second'), has_more: false });
+    const { result } = renderHook(() => useActiveIncidents());
+    await waitFor(() => expect(result.current.snapshot?.next_cursor).toBe('next'));
+    await act(() => result.current.loadMore());
+    expect(result.current.error).toBe('Page unavailable');
+    expect(result.current.snapshot?.next_cursor).toBe('next');
+    await act(() => result.current.loadMore());
+    expect(result.current.snapshot?.has_more).toBe(false);
+    expect(result.current.error).toBeUndefined();
+  });
+
+  it('keeps the current page when a continuation returns its own cursor', async () => {
+    const first = { ...snapshot('first'), next_cursor: 'same', has_more: true };
+    vi.mocked(fetchActiveIncidents)
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ ...first, total_incident_count: 42 });
+    const { result } = renderHook(() => useActiveIncidents());
+    await waitFor(() => expect(result.current.snapshot?.next_cursor).toBe('same'));
+    await act(() => result.current.loadMore());
+    expect(result.current.error).toMatch(/refresh/i);
+    expect(result.current.snapshot?.total_incident_count).toBeUndefined();
+  });
+
   it('retains the page on expiry and recovers through explicit refresh', async () => {
     vi.mocked(fetchActiveIncidents)
       .mockResolvedValueOnce({ ...snapshot('first'), next_cursor: 'expired' })

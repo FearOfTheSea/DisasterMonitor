@@ -112,6 +112,7 @@ export function useActiveIncidents(enabled = true) {
   }>();
   const [status, setStatus] = useState<ActiveIncidentsStatus>('loading');
   const [error, setError] = useState<string>();
+  const [pageError, setPageError] = useState<string>();
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [view, setView] = useState<IncidentView>('recent');
@@ -144,6 +145,7 @@ export function useActiveIncidents(enabled = true) {
     async (signal: AbortSignal) => {
       setStatus('loading');
       setError(undefined);
+      setPageError(undefined);
       try {
         const key = queryKey;
         const requestedRefresh = forceRefresh.current;
@@ -166,6 +168,7 @@ export function useActiveIncidents(enabled = true) {
         const liveSnapshot = { ...nextSnapshot, availability: 'live' as const };
         setSnapshotState({ key, version: ++version.current, value: liveSnapshot });
         writeCachedSnapshot(key, liveSnapshot);
+        setPageError(undefined);
         setStatus('success');
       } catch (caught) {
         if (signal.aborted) return;
@@ -251,9 +254,19 @@ export function useActiveIncidents(enabled = true) {
         pageSnapshotVersion &&
         nextSnapshot.snapshot_version !== pageSnapshotVersion
       ) {
-        setError('Incident snapshot changed. Refresh to load the current pages.');
+        setPageError('Incident snapshot changed. Refresh to load the current pages.');
         return;
       }
+      if (
+        nextSnapshot.next_cursor === cursor ||
+        (nextSnapshot.has_more && !nextSnapshot.next_cursor)
+      ) {
+        setPageError(
+          'Incident pagination did not advance. Refresh to load current pages.',
+        );
+        return;
+      }
+      setPageError(undefined);
       setSnapshotState((current) => {
         if (!current || current.key !== queryKey || current.version !== pageVersion)
           return current;
@@ -283,7 +296,7 @@ export function useActiveIncidents(enabled = true) {
       });
     } catch (caught) {
       if (!controller.signal.aborted && queryKeyRef.current === queryKey)
-        setError(
+        setPageError(
           caught instanceof HttpResponseError && caught.status === 410
             ? 'This page snapshot expired. Refresh to recover current pages; your selected incident is retained.'
             : errorMessage(caught),
@@ -310,7 +323,7 @@ export function useActiveIncidents(enabled = true) {
   return {
     snapshot,
     status,
-    error,
+    error: error ?? pageError,
     refresh,
     search,
     setSearch,
