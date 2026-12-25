@@ -198,3 +198,28 @@ it('uses the scan totals for its outcome even when the current snapshot has no r
       .closest('[aria-live]'),
   ).toBeNull();
 });
+
+it.each([
+  { failed_operations: 1, truncated: false },
+  { failed_operations: 0, truncated: true },
+])('qualifies an empty completed scan with incomplete acquisition %j', (limits) => {
+  render(
+    <DiscoveryScanControls
+      days={7}
+      onDaysChange={vi.fn()}
+      onScan={vi.fn()}
+      run={
+        {
+          ...limits,
+          status: 'completed',
+          snapshot: { incidents: [] },
+          issues: [],
+          reports_seen: 0,
+        } as unknown as DiscoveryScanResponse
+      }
+    />,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'No matching events · coverage incomplete',
+  );
+});

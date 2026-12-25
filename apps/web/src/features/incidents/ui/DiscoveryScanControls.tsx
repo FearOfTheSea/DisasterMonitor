@@ -25,11 +25,14 @@ function scanTitle(
   if (run.status === 'running') return 'Scanning the world…';
   if (run.status === 'incomplete')
     return 'Scan incomplete — available results retained';
-  return run.snapshot.incidents?.length ||
-    run.associated_event_count ||
-    run.candidate_count
-    ? 'Scan completed'
-    : 'No matching events were found in this scan';
+  const hasResults =
+    run.snapshot.incidents?.length || run.associated_event_count || run.candidate_count;
+  if (run.failed_operations || run.truncated) {
+    return hasResults
+      ? 'Scan completed · coverage incomplete'
+      : 'No matching events · coverage incomplete';
+  }
+  return hasResults ? 'Scan completed' : 'No matching events were found in this scan';
 }
 
 export function DiscoveryScanControls({
