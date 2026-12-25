@@ -103,8 +103,10 @@ async function readScan(
     'Discovery returned an invalid scan response.',
   );
   const { interval_start, interval_end, reporting_days, snapshot } = body;
+  // Both the restore link and the scan routes require a UUID.
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(body.scan_id))
+    throw new Error('Discovery returned an invalid scan identifier.');
   if (
-    !body.scan_id.trim() ||
     (expected.id !== undefined &&
       body.scan_id.toLowerCase() !== expected.id.toLowerCase()) ||
     (snapshot.snapshot_version != null && snapshot.snapshot_version !== body.scan_id)

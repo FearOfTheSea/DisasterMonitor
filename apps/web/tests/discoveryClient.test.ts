@@ -176,3 +176,15 @@ it('accepts a second reassessment linked to the original collection', async () =
     '/api/v1/discovery-scans/' + reassessed.scan_id + '/reprocess',
   );
 });
+
+it('rejects a newly started scan that cannot be restored by its identifier', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValue(
+        new Response(JSON.stringify({ ...run, scan_id: 'not-a-uuid' })),
+      ),
+  );
+  await expect(requestDiscoveryScan(7)).rejects.toThrow(/scan identifier/);
+});
