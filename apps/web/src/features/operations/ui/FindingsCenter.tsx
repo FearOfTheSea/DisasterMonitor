@@ -11,7 +11,6 @@ import type {
 import {
   fetchIncidentWatches,
   fetchIncidentWatchTimeline,
-  markIncidentWatchTimelineRead,
 } from '@/features/operations/api/incidentWatches';
 import type {
   IncidentWatch,
@@ -22,9 +21,10 @@ import {
   type OperationalFindingKind,
 } from '@/features/operations/model/operationalFinding';
 import {
-  readOfflineSnapshot,
-  writeOfflineSnapshot,
-} from '@/shared/model/offlineSnapshot';
+  acknowledgeWatchChanges,
+  cachedWatchFindings,
+  cacheWatchFindings,
+} from '@/features/operations/api/watchFindings';
 
 type FindingsCenterProps = {
   activeSnapshot?: ActiveIncidentsSnapshot;
@@ -42,19 +42,6 @@ const KIND_LABELS: Record<OperationalFindingKind, string> = {
   active_warning: 'Retrieval warning',
   compound_correlation: 'Descriptive correlation',
 };
-
-const FINDINGS_CACHE_KEY = 'disaster-monitor:pwa:watch-findings:v1';
-
-type WatchFindingData = Awaited<ReturnType<typeof fetchWatchFindingData>>;
-
-function isWatchFindingData(value: unknown): value is WatchFindingData {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    Array.isArray((value as WatchFindingData).watches) &&
-    Array.isArray((value as WatchFindingData).changes)
-  );
-}
 
 async function fetchWatchFindingData(signal?: AbortSignal) {
   const watches = await fetchIncidentWatches(signal);
@@ -97,6 +84,7 @@ export function FindingsCenter({
   const [watches, setWatches] = useState<IncidentWatch[]>([]);
   const [watchChanges, setWatchChanges] = useState<IncidentWatchChange[]>([]);
   const [loading, setLoading] = useState(true);
+  const [timelineError, setTimelineError] = useState<string>();
   const [error, setError] = useState<string>();
   const [offlineCachedAt, setOfflineCachedAt] = useState<string>();
   const [markingChangeId, setMarkingChangeId] = useState<string>();
@@ -109,20 +97,18 @@ export function FindingsCenter({
       if (signal?.aborted) return;
       setWatches(result.watches);
       setWatchChanges(result.changes);
-      writeOfflineSnapshot(FINDINGS_CACHE_KEY, result);
+      cacheWatchFindings(result);
       setOfflineCachedAt(undefined);
-      setError(
-        result.timelineError
-          ? `Some watch findings are unavailable: ${result.timelineError}`
-          : undefined,
-      );
+      setTimelineError(result.timelineError);
+      setError(undefined);
     } catch (caught) {
       if (!(caught instanceof DOMException && caught.name === 'AbortError')) {
-        const cached = readOfflineSnapshot(FINDINGS_CACHE_KEY, isWatchFindingData);
+        const cached = cachedWatchFindings();
         if (cached) {
           setWatches(cached.value.watches);
           setWatchChanges(cached.value.changes);
           setOfflineCachedAt(cached.cachedAt);
+          setTimelineError(cached.value.timelineError);
           setError(undefined);
         } else {
           setError(
@@ -142,21 +128,19 @@ export function FindingsCenter({
         if (controller.signal.aborted) return;
         setWatches(result.watches);
         setWatchChanges(result.changes);
-        writeOfflineSnapshot(FINDINGS_CACHE_KEY, result);
+        cacheWatchFindings(result);
         setOfflineCachedAt(undefined);
-        setError(
-          result.timelineError
-            ? `Some watch findings are unavailable: ${result.timelineError}`
-            : undefined,
-        );
+        setTimelineError(result.timelineError);
+        setError(undefined);
       })
       .catch((caught: unknown) => {
         if (!(caught instanceof DOMException && caught.name === 'AbortError')) {
-          const cached = readOfflineSnapshot(FINDINGS_CACHE_KEY, isWatchFindingData);
+          const cached = cachedWatchFindings();
           if (cached) {
             setWatches(cached.value.watches);
             setWatchChanges(cached.value.changes);
             setOfflineCachedAt(cached.cachedAt);
+            setTimelineError(cached.value.timelineError);
             setError(undefined);
           } else {
             setError(
@@ -184,12 +168,15 @@ export function FindingsCenter({
   );
 
   async function markRead(watchId: string, changeId: string) {
+    if (loading || markingChangeId || offlineCachedAt) return;
     setMarkingChangeId(changeId);
     setError(undefined);
     try {
-      const result = await markIncidentWatchTimelineRead(watchId, [changeId]);
+      const result = await acknowledgeWatchChanges(watchId, [changeId]);
       setWatchChanges((current) =>
-        current.filter((change) => change.change_id !== changeId),
+        current.filter(
+          (change) => change.watch_id !== watchId || change.change_id !== changeId,
+        ),
       );
       setWatches((current) =>
         current.map((watch) =>
@@ -218,11 +205,20 @@ export function FindingsCenter({
           </h3>
           <p>Deterministic views of retained changes, coverage, and correlations.</p>
         </div>
-        <button type="button" onClick={() => void load()} disabled={loading}>
+        <button
+          type="button"
+          onClick={() => void load()}
+          disabled={loading || markingChangeId !== undefined}
+        >
           Refresh findings
         </button>
       </div>
       {loading && findings.length === 0 ? <p role="status">Loading findings…</p> : null}
+      {timelineError ? (
+        <div className="assistant-error" role="alert">
+          Some watch findings are unavailable: {timelineError}
+        </div>
+      ) : null}
       {error ? (
         <div className="assistant-error" role="alert">
           {error}
@@ -233,8 +229,12 @@ export function FindingsCenter({
           Offline · read-only · stale findings cached {formatTime(offlineCachedAt)}.
         </p>
       ) : null}
-      {!loading && !error && findings.length === 0 ? (
-        <p className="findings-empty">No current findings match this view.</p>
+      {!loading && !error && !timelineError && findings.length === 0 ? (
+        <p className="findings-empty">
+          {offlineCachedAt
+            ? 'No findings in this cached view.'
+            : 'No current findings match this view.'}
+        </p>
       ) : null}
       <div className="findings-list">
         {findings.map((finding) => (
@@ -273,8 +273,9 @@ export function FindingsCenter({
                 <button
                   type="button"
                   disabled={
+                    loading ||
                     offlineCachedAt !== undefined ||
-                    markingChangeId === finding.changeId
+                    markingChangeId !== undefined
                   }
                   onClick={() =>
                     void markRead(finding.watchId as string, finding.changeId as string)

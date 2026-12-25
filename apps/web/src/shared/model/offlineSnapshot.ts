@@ -32,9 +32,12 @@ export function readOfflineSnapshot<T>(
   }
 }
 
-export function writeOfflineSnapshot<T>(key: string, value: T): string | undefined {
+export function writeOfflineSnapshot<T>(
+  key: string,
+  value: T,
+  cachedAt = new Date().toISOString(),
+): string | undefined {
   try {
-    const cachedAt = new Date().toISOString();
     const serialized = JSON.stringify({ schemaVersion: 1, cachedAt, value });
     if (serialized.length > MAXIMUM_OFFLINE_SNAPSHOT_BYTES) return undefined;
     window.localStorage.setItem(key, serialized);

@@ -1,6 +1,6 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   fetchIncidentWatches,
@@ -95,7 +95,9 @@ const SNAPSHOT: ActiveIncidentsSnapshot = {
 };
 
 describe('FindingsCenter', () => {
+  afterEach(cleanup);
   beforeEach(() => {
+    window.localStorage.removeItem('disaster-monitor:pwa:watch-findings:v1');
     vi.clearAllMocks();
     vi.mocked(fetchIncidentWatches).mockResolvedValue([WATCH]);
     vi.mocked(fetchIncidentWatchTimeline).mockResolvedValue([CHANGE]);
@@ -138,5 +140,64 @@ describe('FindingsCenter', () => {
       CHANGE.change_id,
     ]);
     await waitFor(() => expect(onWatchDataChange).toHaveBeenCalledOnce());
+  });
+
+  const props = {
+    displayedIncidents: [],
+    displayedCorrelations: [],
+    onSelectIncident: vi.fn(),
+  };
+
+  it('keeps confirmed changes read when a refresh falls back to the snapshot', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<FindingsCenter {...props} />);
+    const mark = await screen.findByRole('button', {
+      name: 'Mark New exact event read',
+    });
+    const key = 'disaster-monitor:pwa:watch-findings:v1';
+    const cachedAt = JSON.parse(window.localStorage.getItem(key)!).cachedAt;
+    await user.click(mark);
+    vi.mocked(fetchIncidentWatches).mockRejectedValueOnce(new Error('Unavailable'));
+    rerender(<FindingsCenter {...props} refreshToken={1} />);
+    expect(await screen.findByText(/stale findings cached/)).toBeInTheDocument();
+    expect(screen.queryByText(CHANGE.summary)).not.toBeInTheDocument();
+    expect(screen.getByText(/Vietnam.*Degraded/i)).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject({
+      cachedAt,
+      value: { watches: [{ unread_change_count: 0 }], changes: [] },
+    });
+  });
+
+  it('keeps partial timeline warnings when offline instead of reporting no matches', async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchIncidentWatches)
+      .mockResolvedValueOnce([{ ...WATCH, coverage_state: null }])
+      .mockRejectedValueOnce(new Error('Offline'));
+    vi.mocked(fetchIncidentWatchTimeline).mockRejectedValueOnce(
+      new Error('Timeline unavailable'),
+    );
+    render(<FindingsCenter {...props} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Timeline unavailable');
+    await user.click(screen.getByRole('button', { name: 'Refresh findings' }));
+    expect(await screen.findByText(/stale findings cached/)).toBeInTheDocument();
+    expect(screen.queryByText(/No current findings/)).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /Some watch findings are unavailable/,
+    );
+  });
+
+  it('does not remove a finding on an acknowledgement for another watch', async () => {
+    const user = userEvent.setup();
+    vi.mocked(markIncidentWatchTimelineRead).mockResolvedValueOnce({
+      watch_id: 'different',
+      marked_read_count: 1,
+      unread_change_count: 0,
+    });
+    render(<FindingsCenter {...props} />);
+    await user.click(
+      await screen.findByRole('button', { name: 'Mark New exact event read' }),
+    );
+    expect(screen.getByText(CHANGE.summary)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/confirm/i);
   });
 });

@@ -4,12 +4,12 @@ import { timeWithFallback } from '@/shared/model/localTime';
 import { HAZARD_OPTIONS, disasterLabel } from '@/shared/model/hazards';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
+import { acknowledgeWatchChanges } from '@/features/operations/api/watchFindings';
 import {
   createIncidentWatch,
   deleteIncidentWatch,
   fetchIncidentWatches,
   fetchIncidentWatchTimeline,
-  markIncidentWatchTimelineRead,
   setIncidentWatchEnabled,
 } from '@/features/operations/api/incidentWatches';
 import {
@@ -47,6 +47,7 @@ export function IncidentWatches({
   const [loading, setLoading] = useState(true);
   const timelineRequest = useRef<AbortController | undefined>(undefined);
   const [timelineError, setTimelineError] = useState<string>();
+  const [markingRead, setMarkingRead] = useState(false);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [disaster, setDisaster] = useState<DisasterType>('earthquake');
@@ -182,18 +183,21 @@ export function IncidentWatches({
   }
 
   async function markRead() {
-    if (!selectedWatchId || timelineLoading) return;
+    if (!selectedWatchId || timelineLoading || markingRead) return;
     const unreadIds = timeline
       .filter((item) => item.read_at === null)
       .map((item) => item.change_id);
     if (unreadIds.length === 0) return;
+    setMarkingRead(true);
     setError(undefined);
     try {
-      const result = await markIncidentWatchTimelineRead(selectedWatchId, unreadIds);
+      const result = await acknowledgeWatchChanges(selectedWatchId, unreadIds);
       const readAt = new Date().toISOString();
       setTimeline((current) =>
         current.map((item) =>
-          unreadIds.includes(item.change_id) ? { ...item, read_at: readAt } : item,
+          item.watch_id === selectedWatchId && unreadIds.includes(item.change_id)
+            ? { ...item, read_at: readAt }
+            : item,
         ),
       );
       watchRevision.current += 1;
@@ -207,6 +211,8 @@ export function IncidentWatches({
       onDataChange?.();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Timeline update failed.');
+    } finally {
+      setMarkingRead(false);
     }
   }
 
@@ -379,7 +385,7 @@ export function IncidentWatches({
             <button
               type="button"
               onClick={() => void markRead()}
-              disabled={!timeline.some((item) => item.read_at === null)}
+              disabled={markingRead || !timeline.some((item) => item.read_at === null)}
             >
               Mark timeline read
             </button>

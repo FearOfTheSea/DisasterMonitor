@@ -165,11 +165,56 @@ describe('IncidentWatches', () => {
     await user.click(screen.getByRole('button', { name: 'Show timeline for Japan' }));
     await act(async () => finish([CHANGE]));
     expect(screen.getByText('New Japan report')).toBeVisible();
+    vi.mocked(markIncidentWatchTimelineRead).mockResolvedValueOnce({
+      watch_id: other.watch_id,
+      marked_read_count: 1,
+      unread_change_count: 0,
+    });
     expect(screen.queryByText(CHANGE.summary)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Mark timeline read' }));
     expect(markIncidentWatchTimelineRead).toHaveBeenCalledWith(other.watch_id, [
       'change-2',
     ]);
+  });
+
+  it('submits a pending timeline acknowledgement once and updates offline activity', async () => {
+    const key = 'disaster-monitor:pwa:watch-findings:v1';
+    const cachedAt = '2026-10-01T10:00:00Z';
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        schemaVersion: 1,
+        cachedAt,
+        value: { watches: [WATCH], changes: [CHANGE] },
+      }),
+    );
+    const user = userEvent.setup();
+    let finish!: () => void;
+    vi.mocked(markIncidentWatchTimelineRead).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              watch_id: WATCH.watch_id,
+              marked_read_count: 1,
+              unread_change_count: 0,
+            });
+        }),
+    );
+    render(<IncidentWatches onSelectIncident={vi.fn()} />);
+    await user.click(
+      await screen.findByRole('button', { name: 'Show timeline for Vietnam' }),
+    );
+    await screen.findByText(CHANGE.summary);
+    const mark = screen.getByRole('button', { name: 'Mark timeline read' });
+    await user.dblClick(mark);
+    expect(markIncidentWatchTimelineRead).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject({
+      cachedAt,
+      value: { changes: [], watches: [{ unread_change_count: 0 }] },
+    });
+    window.localStorage.removeItem(key);
   });
 
   it('does not report an empty timeline when loading failed', async () => {
