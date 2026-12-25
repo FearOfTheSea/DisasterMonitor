@@ -44,7 +44,7 @@ class IncidentWatchStore(Protocol):
     ) -> int: ...
 
     async def watch_changes(
-        self, watch_id: str, *, limit: int = 100
+        self, watch_id: str, *, limit: int = 100, unread_only: bool = False
     ) -> tuple[IncidentWatchChange, ...]: ...
 
     async def mark_watch_changes_read(

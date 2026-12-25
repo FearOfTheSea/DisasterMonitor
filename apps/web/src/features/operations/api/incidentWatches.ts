@@ -1,8 +1,10 @@
-import type {
-  IncidentWatch,
-  IncidentWatchChange,
-  IncidentWatchCreate,
-  IncidentWatchReadResult,
+import {
+  isIncidentWatch,
+  isIncidentWatchChange,
+  type IncidentWatch,
+  type IncidentWatchChange,
+  type IncidentWatchCreate,
+  type IncidentWatchReadResult,
 } from '@/features/operations/model/incidentWatch';
 import { API_BASE_URL } from '@/shared/config/runtime';
 import { fetchJson, jsonRequest, readJsonResponse } from '@/shared/api/http';
@@ -14,23 +16,32 @@ function watchPath(watchId: string, suffix = ''): string {
 export async function fetchIncidentWatches(
   signal?: AbortSignal,
 ): Promise<IncidentWatch[]> {
-  return fetchJson<IncidentWatch[]>('/incident-watches', { signal });
+  const data = await fetchJson<unknown>('/incident-watches', { signal });
+  if (!Array.isArray(data) || !data.every(isIncidentWatch))
+    throw new Error('Invalid watch list. Refresh to try again.');
+  return data;
 }
 
 export async function createIncidentWatch(
   request: IncidentWatchCreate,
 ): Promise<IncidentWatch> {
-  return fetchJson<IncidentWatch>('/incident-watches', jsonRequest(request));
+  const data = await fetchJson<unknown>('/incident-watches', jsonRequest(request));
+  if (!isIncidentWatch(data))
+    throw new Error('Could not confirm watch creation. Refresh before trying again.');
+  return data;
 }
 
 export async function setIncidentWatchEnabled(
   watchId: string,
   enabled: boolean,
 ): Promise<IncidentWatch> {
-  return fetchJson<IncidentWatch>(
+  const data = await fetchJson<unknown>(
     watchPath(watchId, '/enabled'),
     jsonRequest({ enabled }),
   );
+  if (!isIncidentWatch(data) || data.watch_id !== watchId || data.enabled !== enabled)
+    throw new Error('Could not confirm the watch update. Refresh and try again.');
+  return data;
 }
 
 export async function deleteIncidentWatch(watchId: string): Promise<void> {
@@ -43,8 +54,23 @@ export async function deleteIncidentWatch(watchId: string): Promise<void> {
 export async function fetchIncidentWatchTimeline(
   watchId: string,
   signal?: AbortSignal,
+  { unreadOnly = false, limit }: { unreadOnly?: boolean; limit?: number } = {},
 ): Promise<IncidentWatchChange[]> {
-  return fetchJson<IncidentWatchChange[]>(watchPath(watchId, '/timeline'), { signal });
+  const path = watchPath(watchId, '/timeline');
+  const params = new URLSearchParams();
+  if (unreadOnly) params.set('unread_only', 'true');
+  if (limit !== undefined) params.set('limit', String(limit));
+  const data = await fetchJson<unknown>(
+    params.size ? path + '?' + params.toString() : path,
+    { signal },
+  );
+  if (
+    !Array.isArray(data) ||
+    !data.every(isIncidentWatchChange) ||
+    data.some((change) => change.watch_id !== watchId)
+  )
+    throw new Error('Invalid watch timeline. Reload the timeline to try again.');
+  return data;
 }
 
 export async function markIncidentWatchTimelineRead(

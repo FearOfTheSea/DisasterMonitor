@@ -1,7 +1,7 @@
 'use client';
 
 import { formatTime } from '@/shared/model/localTime';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type {
   ActiveIncident,
@@ -50,7 +50,9 @@ async function fetchWatchFindingData(signal?: AbortSignal) {
     watchesWithUnread.map(async (watch) => {
       try {
         return {
-          changes: await fetchIncidentWatchTimeline(watch.watch_id, signal),
+          changes: await fetchIncidentWatchTimeline(watch.watch_id, signal, {
+            unreadOnly: true,
+          }),
         };
       } catch (caught) {
         if (caught instanceof DOMException && caught.name === 'AbortError') {
@@ -81,6 +83,7 @@ export function FindingsCenter({
   onWatchDataChange,
   refreshToken = 0,
 }: FindingsCenterProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
   const [watches, setWatches] = useState<IncidentWatch[]>([]);
   const [watchChanges, setWatchChanges] = useState<IncidentWatchChange[]>([]);
   const [loading, setLoading] = useState(true);
@@ -167,6 +170,15 @@ export function FindingsCenter({
     [activeSnapshot, displayedCorrelations, displayedIncidents, watchChanges, watches],
   );
 
+  const unreadCount = watches.reduce(
+    (sum, watch) => sum + watch.unread_change_count,
+    0,
+  );
+  const displayedUnread = findings.filter(
+    (finding) => finding.kind === 'watch_change',
+  ).length;
+  const hasMoreUnread = displayedUnread < unreadCount;
+
   async function markRead(watchId: string, changeId: string) {
     if (loading || markingChangeId || offlineCachedAt) return;
     setMarkingChangeId(changeId);
@@ -200,7 +212,7 @@ export function FindingsCenter({
     <section className="findings-center" aria-labelledby="findings-center-heading">
       <div className="operations-heading">
         <div>
-          <h3 id="findings-center-heading" tabIndex={-1}>
+          <h3 ref={heading} id="findings-center-heading" tabIndex={-1}>
             Findings
           </h3>
           <p>Deterministic views of retained changes, coverage, and correlations.</p>
@@ -229,7 +241,21 @@ export function FindingsCenter({
           Offline · read-only · stale findings cached {formatTime(offlineCachedAt)}.
         </p>
       ) : null}
-      {!loading && !error && !timelineError && findings.length === 0 ? (
+      {!loading && !error && !timelineError && hasMoreUnread ? (
+        <p role="status">
+          Showing {displayedUnread} of {unreadCount} unread changes.{' '}
+          {offlineCachedAt
+            ? 'Reconnect and refresh for more.'
+            : displayedUnread
+              ? 'Mark displayed changes read to see more.'
+              : 'Refresh findings to retry.'}
+        </p>
+      ) : null}
+      {!loading &&
+      !error &&
+      !timelineError &&
+      !hasMoreUnread &&
+      findings.length === 0 ? (
         <p className="findings-empty">
           {offlineCachedAt
             ? 'No findings in this cached view.'
@@ -277,9 +303,13 @@ export function FindingsCenter({
                     offlineCachedAt !== undefined ||
                     markingChangeId !== undefined
                   }
-                  onClick={() =>
-                    void markRead(finding.watchId as string, finding.changeId as string)
-                  }
+                  onClick={(event) => {
+                    if (event.detail === 0) heading.current?.focus();
+                    void markRead(
+                      finding.watchId as string,
+                      finding.changeId as string,
+                    );
+                  }}
                   aria-label={`Mark ${finding.title} read`}
                 >
                   {markingChangeId === finding.changeId ? 'Marking…' : 'Mark read'}

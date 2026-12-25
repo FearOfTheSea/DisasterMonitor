@@ -141,7 +141,7 @@ class WatchMemoryPort(MemoryState):
         return len(pending)
 
     async def watch_changes(
-        self, watch_id: str, *, limit: int = 100
+        self, watch_id: str, *, limit: int = 100, unread_only: bool = False
     ) -> tuple[IncidentWatchChange, ...]:
         if limit < 1 or limit > 500:
             raise ValueError("Watch timeline limit must be between 1 and 500.")
@@ -151,6 +151,7 @@ class WatchMemoryPort(MemoryState):
                     item
                     for item in self.watch_change_records.values()
                     if item.watch_id == watch_id
+                    and (not unread_only or item.read_at is None)
                 ),
                 key=lambda item: (item.created_at, item.change_id),
                 reverse=True,

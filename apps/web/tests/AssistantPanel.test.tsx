@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AssistantPanel } from '@/features/assistant/ui/AssistantPanel';
+import { japanWatch } from './fixtures/watch';
 import { commonOperationalPicture, multimodalState } from './fixtures/multimodal';
 
 afterEach(cleanup);
@@ -169,12 +170,10 @@ describe('AssistantPanel', () => {
     expect(fetchMock.mock.calls[1][1]?.body).toContain('"country":"Japan"');
 
     releaseCreate(
-      new Response(
-        JSON.stringify({
-          watch_id: 'incident-watch:1',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
+      new Response(JSON.stringify(japanWatch), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
     );
     await waitFor(() =>
       expect(
@@ -188,21 +187,10 @@ describe('AssistantPanel', () => {
     const user = userEvent.setup();
     const onWatchReady = vi.fn();
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify([
-          {
-            enabled: true,
-            disaster: 'earthquake',
-            scope: {
-              kind: 'country',
-              country_code: 'JPN',
-              country_name: 'Japan',
-            },
-            refresh_interval_seconds: 900,
-          },
-        ]),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
+      new Response(JSON.stringify([japanWatch]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
     );
 
     render(

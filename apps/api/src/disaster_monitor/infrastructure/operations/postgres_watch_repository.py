@@ -253,17 +253,17 @@ class PostgresIncidentWatchRepository(PostgresRepositoryBase):
         return inserted
 
     async def watch_changes(
-        self, watch_id: str, *, limit: int = 100
+        self, watch_id: str, *, limit: int = 100, unread_only: bool = False
     ) -> tuple[IncidentWatchChange, ...]:
         if limit < 1 or limit > 500:
             raise ValueError("Watch timeline limit must be between 1 and 500.")
         rows = await self._fetchall(
             """
             SELECT * FROM incident_watch_change
-            WHERE watch_id=%s
+            WHERE watch_id=%s AND (NOT %s OR read_at IS NULL)
             ORDER BY occurred_at DESC, change_id DESC LIMIT %s
             """,
-            (watch_id, limit),
+            (watch_id, unread_only, limit),
         )
         return tuple(_watch_change(row) for row in rows)
 

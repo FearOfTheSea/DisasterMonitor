@@ -217,6 +217,68 @@ describe('IncidentWatches', () => {
     window.localStorage.removeItem(key);
   });
 
+  it('can reach unread changes outside the recent timeline and only acknowledge displayed IDs', async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchIncidentWatchTimeline)
+      .mockResolvedValueOnce([
+        {
+          ...CHANGE,
+          change_id: 'recent',
+          read_at: WATCH.updated_at,
+          summary: 'Already read',
+        },
+      ])
+      .mockResolvedValueOnce([CHANGE]);
+    render(<IncidentWatches onSelectIncident={vi.fn()} />);
+    await user.click(
+      await screen.findByRole('button', { name: 'Show timeline for Vietnam' }),
+    );
+    expect(await screen.findByText('Already read')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Mark timeline read' })).toBeDisabled();
+    screen.getByRole('button', { name: 'Load unread changes' }).focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('heading', { name: 'Vietnam timeline' })).toHaveFocus();
+    expect(fetchIncidentWatchTimeline).toHaveBeenLastCalledWith(
+      WATCH.watch_id,
+      expect.any(AbortSignal),
+      { unreadOnly: true, limit: 500 },
+    );
+    expect(await screen.findByText(CHANGE.summary)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Mark timeline read' }));
+    expect(markIncidentWatchTimelineRead).toHaveBeenCalledWith(WATCH.watch_id, [
+      CHANGE.change_id,
+    ]);
+    expect(
+      screen.queryByRole('button', { name: 'Load unread changes' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('offers a larger unread batch once and explains when the batch is full', async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchIncidentWatches).mockResolvedValueOnce([
+      { ...WATCH, unread_change_count: 501 },
+    ]);
+    const batch = Array.from({ length: 500 }, (_, i) => ({
+      ...CHANGE,
+      change_id: 'item-' + i,
+      incident: null,
+      summary: 'Item ' + i,
+    }));
+    vi.mocked(fetchIncidentWatchTimeline)
+      .mockResolvedValueOnce(batch.slice(0, 100))
+      .mockResolvedValueOnce(batch);
+    render(<IncidentWatches onSelectIncident={vi.fn()} />);
+    await user.click(
+      await screen.findByRole('button', { name: 'Show timeline for Vietnam' }),
+    );
+    await user.click(await screen.findByText('Load unread changes'));
+    expect(await screen.findByText('Item 499')).toBeVisible();
+    expect(screen.queryByText('Load unread changes')).not.toBeInTheDocument();
+    expect(screen.getByText(/Showing 500 of 501/)).toHaveTextContent(
+      /Showing 500 of 501 unread changes.*Mark/i,
+    );
+  });
+
   it('does not report an empty timeline when loading failed', async () => {
     vi.mocked(fetchIncidentWatchTimeline).mockRejectedValueOnce(
       new Error('Timeline offline'),

@@ -3,11 +3,62 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createIncidentWatch,
   fetchIncidentWatches,
+  fetchIncidentWatchTimeline,
   markIncidentWatchTimelineRead,
 } from '@/features/operations/api/incidentWatches';
 
 describe('incident watches client', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps the default timeline and opts in to unread entries for activity', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+    await fetchIncidentWatchTimeline('watch:1');
+    await fetchIncidentWatchTimeline('watch:1', undefined, { unreadOnly: true });
+    await fetchIncidentWatchTimeline('watch:1', undefined, {
+      unreadOnly: true,
+      limit: 500,
+    });
+    expect(
+      fetchMock.mock.calls.map(([url]) => new URL(url, 'http://local').search),
+    ).toEqual(['', '?unread_only=true', '?unread_only=true&limit=500']);
+  });
+
+  it('rejects malformed watch lists and timelines while allowing a later retry', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([null]))
+      .mockResolvedValueOnce(Response.json({ changes: [] }))
+      .mockResolvedValueOnce(Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(fetchIncidentWatches()).rejects.toThrow(/watch/i);
+    await expect(fetchIncidentWatchTimeline('watch:1')).rejects.toThrow(/timeline/i);
+    await expect(fetchIncidentWatchTimeline('watch:1')).resolves.toEqual([]);
+  });
+
+  it('keeps timeline records scoped to the requested watch', async () => {
+    const entry = {
+      watch_id: 'watch:2',
+      change_id: 'c1',
+      kind: 'coverage_changed',
+      summary: 'Coverage',
+      detail: 'Source checked',
+      created_at: '2026-12-01T10:00:00Z',
+      read_at: null,
+      source_ids: [],
+      observation_id: 'obs',
+      previous_observation_id: null,
+      before_hash: null,
+      after_hash: null,
+      incident: null,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () => Response.json([entry])),
+    );
+    await expect(fetchIncidentWatchTimeline('watch:1')).rejects.toThrow(/timeline/i);
+    await expect(fetchIncidentWatchTimeline('watch:2')).resolves.toEqual([entry]);
+  });
 
   it('uses typed local watch endpoints', async () => {
     const fetchMock = vi

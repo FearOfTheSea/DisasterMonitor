@@ -27,6 +27,7 @@ import {
   type RefreshController,
 } from '@/shared/model/refreshPolicy';
 
+const UNREAD_BATCH_LIMIT = 500;
 const formatTime = timeWithFallback('Never');
 
 type IncidentWatchesProps = {
@@ -45,6 +46,7 @@ export function IncidentWatches({
   const [selectedWatchId, setSelectedWatchId] = useState<string>();
   const [timeline, setTimeline] = useState<IncidentWatchChange[]>([]);
   const [loading, setLoading] = useState(true);
+  const timelineHeading = useRef<HTMLHeadingElement>(null);
   const timelineRequest = useRef<AbortController | undefined>(undefined);
   const [timelineError, setTimelineError] = useState<string>();
   const [markingRead, setMarkingRead] = useState(false);
@@ -126,7 +128,7 @@ export function IncidentWatches({
     }
   }
 
-  async function showTimeline(watch: IncidentWatch) {
+  async function showTimeline(watch: IncidentWatch, unreadOnly = false) {
     timelineRequest.current?.abort();
     const controller = new AbortController();
     timelineRequest.current = controller;
@@ -138,6 +140,7 @@ export function IncidentWatches({
       const changes = await fetchIncidentWatchTimeline(
         watch.watch_id,
         controller.signal,
+        unreadOnly ? { unreadOnly, limit: UNREAD_BATCH_LIMIT } : undefined,
       );
       if (!controller.signal.aborted) setTimeline(changes);
     } catch (caught) {
@@ -216,6 +219,7 @@ export function IncidentWatches({
     }
   }
 
+  const displayedUnread = timeline.filter((item) => item.read_at === null).length;
   const selectedWatch = watches.find((item) => item.watch_id === selectedWatchId);
 
   return (
@@ -381,18 +385,51 @@ export function IncidentWatches({
       {selectedWatch ? (
         <section className="incident-watch-timeline" aria-label="Watch timeline">
           <div className="operations-heading">
-            <h4>{watchScopeLabel(selectedWatch)} timeline</h4>
+            <h4 tabIndex={-1} ref={timelineHeading}>
+              {watchScopeLabel(selectedWatch)} timeline
+            </h4>
             <button
               type="button"
-              onClick={() => void markRead()}
-              disabled={markingRead || !timeline.some((item) => item.read_at === null)}
+              onClick={(event) => {
+                if (event.detail === 0) timelineHeading.current?.focus();
+                void markRead();
+              }}
+              disabled={markingRead || !displayedUnread}
             >
               Mark timeline read
             </button>
           </div>
           {timelineLoading ? <p role="status">Loading watch timeline…</p> : null}
           {timelineError ? <p role="alert">{timelineError}</p> : null}
-          {!timelineLoading && !timelineError && timeline.length === 0 ? (
+          {!timelineLoading &&
+          !timelineError &&
+          selectedWatch.unread_change_count > displayedUnread ? (
+            <div className="incident-watch-actions">
+              <span role="status">
+                Showing {displayedUnread} of {selectedWatch.unread_change_count} unread
+                changes.
+                {displayedUnread >= UNREAD_BATCH_LIMIT
+                  ? ' Mark this batch read to load more.'
+                  : null}
+              </span>
+              {displayedUnread < UNREAD_BATCH_LIMIT ? (
+                <button
+                  type="button"
+                  disabled={markingRead}
+                  onClick={(event) => {
+                    if (event.detail === 0) timelineHeading.current?.focus();
+                    void showTimeline(selectedWatch, true);
+                  }}
+                >
+                  Load unread changes
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {!timelineLoading &&
+          !timelineError &&
+          !selectedWatch.unread_change_count &&
+          timeline.length === 0 ? (
             <p>No meaningful source-backed changes have been recorded.</p>
           ) : null}
           <div className="incident-watch-change-list">

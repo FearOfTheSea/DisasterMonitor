@@ -1,7 +1,9 @@
 import { markIncidentWatchTimelineRead } from './incidentWatches';
-import type {
-  IncidentWatch,
-  IncidentWatchChange,
+import {
+  type IncidentWatch,
+  type IncidentWatchChange,
+  isIncidentWatch,
+  isIncidentWatchChange,
 } from '@/features/operations/model/incidentWatch';
 import {
   readOfflineSnapshot,
@@ -20,14 +22,9 @@ function isWatchFindingData(value: unknown): value is WatchFindingData {
   const data = value as Partial<WatchFindingData> | null;
   return (
     Array.isArray(data?.watches) &&
-    data.watches.every((watch) => typeof watch?.watch_id === 'string' && watch.scope) &&
+    data.watches.every(isIncidentWatch) &&
     Array.isArray(data.changes) &&
-    data.changes.every(
-      (change) =>
-        typeof change?.change_id === 'string' &&
-        typeof change.created_at === 'string' &&
-        Array.isArray(change.source_ids),
-    ) &&
+    data.changes.every(isIncidentWatchChange) &&
     (data.timelineError === undefined || typeof data.timelineError === 'string')
   );
 }

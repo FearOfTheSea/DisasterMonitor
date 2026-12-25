@@ -1,3 +1,4 @@
+import { matchesApiSchema } from '@/shared/api/generated/assistant';
 import { COVERAGE_LABELS } from '@/shared/model/hazards';
 import type {
   ActiveIncident,
@@ -82,3 +83,30 @@ export type IncidentWatchReadResult = {
   marked_read_count: number;
   unread_change_count: number;
 };
+
+export function isIncidentWatch(value: unknown): value is IncidentWatch {
+  return (
+    matchesApiSchema('IncidentWatchResponse', value) &&
+    !!value.watch_id.trim() &&
+    Number.isSafeInteger(value.unread_change_count) &&
+    value.unread_change_count >= 0
+  );
+}
+
+export function isIncidentWatchChange(value: unknown): value is IncidentWatchChange {
+  if (
+    !matchesApiSchema('IncidentWatchChangeResponse', value) ||
+    !value.change_id.trim() ||
+    !value.watch_id.trim() ||
+    !Array.isArray(value.source_ids)
+  )
+    return false;
+  const incident = value.incident;
+  return (
+    !incident ||
+    (Array.isArray(incident.measurements) &&
+      Array.isArray(incident.provider_ids) &&
+      Array.isArray(incident.evidence_sources) &&
+      (!incident.geometry || Array.isArray(incident.geometry.coordinates)))
+  );
+}

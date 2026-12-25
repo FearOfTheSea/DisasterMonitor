@@ -111,6 +111,7 @@ async def test_replayed_refresh_preserves_read_receipts(watch_store):
     assert await writer.record_watch_refresh(observation, (change,)) == 0
     (stored,) = await reader.watch_changes(watch.watch_id)
     assert stored.read_at == NOW
+    assert not await reader.watch_changes(watch.watch_id, unread_only=True)
     assert (await reader.get_watch(watch.watch_id)).unread_change_count == 0
 
 

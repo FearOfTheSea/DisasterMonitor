@@ -2,6 +2,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { OperatorActionCard } from '@/features/assistant/ui/OperatorActionCard';
+import { japanWatch } from './fixtures/watch';
 import { watchScopeLabel } from '@/features/operations/model/incidentWatch';
 
 const action = {
@@ -24,7 +25,7 @@ async function confirm(watches: unknown[]) {
   const fetcher = vi
     .fn()
     .mockResolvedValueOnce(Response.json(watches))
-    .mockResolvedValueOnce(Response.json({ watch_id: 'created' }));
+    .mockResolvedValueOnce(Response.json(japanWatch));
   vi.stubGlobal('fetch', fetcher);
   const ready = vi.fn();
   render(<OperatorActionCard action={action} onWatchReady={ready} />);
@@ -37,7 +38,7 @@ async function confirm(watches: unknown[]) {
 
 it('does not match countries by two absent names', async () => {
   const fetcher = await confirm([
-    { ...action, enabled: true, scope: { ...action.scope, country_code: 'VNM' } },
+    { ...japanWatch, scope: { ...action.scope, country_code: 'VNM' } },
   ]);
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(fetcher.mock.calls[1][1].method).toBe('POST');
@@ -45,11 +46,29 @@ it('does not match countries by two absent names', async () => {
 });
 
 it('identifies a paused watch without creating or enabling a duplicate', async () => {
-  const fetcher = await confirm([{ ...action, enabled: false }]);
+  const fetcher = await confirm([
+    { ...japanWatch, scope: action.scope, enabled: false },
+  ]);
   expect(fetcher).toHaveBeenCalledOnce();
   expect(screen.getByRole('button', { name: /paused/i })).toBeDisabled();
 });
 
 it('shows a country code when its name is missing', () => {
   expect(watchScopeLabel({ scope: action.scope })).toBe('JPN');
+});
+
+it('does not submit a duplicate when the watch list is malformed', async () => {
+  const user = userEvent.setup();
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([{ ...japanWatch, enabled: 'false' }]));
+  vi.stubGlobal('fetch', fetcher);
+  const ready = vi.fn();
+  render(<OperatorActionCard action={action} onWatchReady={ready} />);
+  await user.click(
+    screen.getByRole('button', { name: 'Confirm and create Incident Watch' }),
+  );
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(ready).not.toHaveBeenCalled();
+  expect(screen.getByText(/Invalid watch list/)).toBeVisible();
 });

@@ -184,6 +184,8 @@ const runtimeSchemaNames = new Set([
   'GroundImageryObservationPageResponse',
   'GroundImageryManifestResponse',
   'ActiveIncidentsSnapshotResponse',
+  'IncidentWatchResponse',
+  'IncidentWatchChangeResponse',
   'SectionEvidenceResponse',
   'MonitoringReadinessResponse',
   'SatelliteAvailabilityResponse',

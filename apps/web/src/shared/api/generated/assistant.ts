@@ -4540,6 +4540,287 @@ const apiSchemas = {
     },
     type: 'object',
   },
+  IncidentWatchChangeResponse: {
+    properties: {
+      after_hash: {
+        anyOf: [
+          {
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      before_hash: {
+        anyOf: [
+          {
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      change_id: {
+        type: 'string',
+      },
+      created_at: {
+        format: 'date-time',
+        type: 'string',
+      },
+      detail: {
+        type: 'string',
+      },
+      incident: {
+        anyOf: [
+          {
+            $ref: '#/components/schemas/IncidentWatchEventResponse',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      kind: {
+        enum: [
+          'new_event',
+          'observation_gap',
+          'measurements_changed',
+          'geometry_changed',
+          'evidence_set_changed',
+          'coverage_changed',
+        ],
+        type: 'string',
+      },
+      observation_id: {
+        type: 'string',
+      },
+      previous_observation_id: {
+        anyOf: [
+          {
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      read_at: {
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      source_ids: {
+        items: {
+          type: 'string',
+        },
+        type: 'array',
+      },
+      summary: {
+        type: 'string',
+      },
+      watch_id: {
+        type: 'string',
+      },
+    },
+    required: [
+      'change_id',
+      'watch_id',
+      'kind',
+      'summary',
+      'detail',
+      'created_at',
+      'read_at',
+      'observation_id',
+      'previous_observation_id',
+      'before_hash',
+      'after_hash',
+      'incident',
+    ],
+    type: 'object',
+  },
+  IncidentWatchEventResponse: {
+    properties: {
+      disaster: {
+        $ref: '#/components/schemas/Disaster',
+      },
+      event_id: {
+        type: 'string',
+      },
+      event_time: {
+        format: 'date-time',
+        type: 'string',
+      },
+      evidence_sources: {
+        items: {
+          $ref: '#/components/schemas/SourceResponse',
+        },
+        type: 'array',
+      },
+      geometry: {
+        anyOf: [
+          {
+            $ref: '#/components/schemas/EventGeometryResponse',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      location: {
+        type: 'string',
+      },
+      measurements: {
+        items: {
+          $ref: '#/components/schemas/EventMeasurementResponse',
+        },
+        type: 'array',
+      },
+      physical_event_id: {
+        type: 'string',
+      },
+      provider_ids: {
+        items: {
+          type: 'string',
+        },
+        type: 'array',
+      },
+      provider_tier: {
+        $ref: '#/components/schemas/ProviderTier',
+      },
+      source: {
+        $ref: '#/components/schemas/SourceResponse',
+      },
+      source_authority: {
+        $ref: '#/components/schemas/SourceAuthority',
+      },
+    },
+    required: [
+      'physical_event_id',
+      'event_id',
+      'disaster',
+      'location',
+      'event_time',
+      'geometry',
+      'provider_tier',
+      'source_authority',
+      'source',
+    ],
+    type: 'object',
+  },
+  IncidentWatchResponse: {
+    properties: {
+      coverage_state: {
+        anyOf: [
+          {
+            enum: [
+              'events_found',
+              'no_matching_records',
+              'stale',
+              'degraded',
+              'unavailable',
+            ],
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      created_at: {
+        format: 'date-time',
+        type: 'string',
+      },
+      disaster: {
+        $ref: '#/components/schemas/Disaster',
+      },
+      enabled: {
+        type: 'boolean',
+      },
+      last_checked_at: {
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      next_refresh_at: {
+        format: 'date-time',
+        type: 'string',
+      },
+      refresh_interval_seconds: {
+        type: 'integer',
+      },
+      scope: {
+        $ref: '#/components/schemas/IncidentWatchScopeResponse',
+      },
+      unread_change_count: {
+        type: 'integer',
+      },
+      updated_at: {
+        format: 'date-time',
+        type: 'string',
+      },
+      watch_id: {
+        type: 'string',
+      },
+    },
+    required: [
+      'watch_id',
+      'disaster',
+      'scope',
+      'enabled',
+      'refresh_interval_seconds',
+      'created_at',
+      'updated_at',
+      'next_refresh_at',
+      'last_checked_at',
+      'coverage_state',
+      'unread_change_count',
+    ],
+    type: 'object',
+  },
+  IncidentWatchScopeResponse: {
+    properties: {
+      country_code: {
+        anyOf: [
+          {
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      country_name: {
+        anyOf: [
+          {
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      kind: {
+        enum: ['country', 'worldwide'],
+        type: 'string',
+      },
+    },
+    required: ['kind', 'country_code', 'country_name'],
+    type: 'object',
+  },
   IndexedReportingItemResponse: {
     properties: {
       canonical_url: {
@@ -7734,6 +8015,10 @@ export type ApiSchemaTypes = {
   HumanitarianIndicatorKind: HumanitarianIndicatorKind;
   IncidentActivityStatus: IncidentActivityStatus;
   IncidentDetectionTimelineResponse: IncidentDetectionTimelineResponse;
+  IncidentWatchChangeResponse: IncidentWatchChangeResponse;
+  IncidentWatchEventResponse: IncidentWatchEventResponse;
+  IncidentWatchResponse: IncidentWatchResponse;
+  IncidentWatchScopeResponse: IncidentWatchScopeResponse;
   IndexedReportingItemResponse: IndexedReportingItemResponse;
   IndexedReportingResponse: IndexedReportingResponse;
   InfrastructureAsset: InfrastructureAsset;

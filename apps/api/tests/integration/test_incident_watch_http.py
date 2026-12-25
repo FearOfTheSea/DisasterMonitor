@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -127,10 +127,28 @@ async def test_incident_watch_crud_timeline_and_read_contract(tmp_path: Path) ->
             f"/api/v1/incident-watches/{watch_id}/enabled",
             json={"enabled": False},
         )
+        # A full page of newer read entries must not hide an older unread event.
+        original = repository.watch_change_records[timeline.json()[0]["change_id"]]
+        for index in range(100):
+            recent = replace(
+                original,
+                change_id=f"recent-{index}",
+                created_at=NOW + timedelta(minutes=index + 1),
+                read_at=NOW + timedelta(hours=2),
+            )
+            repository.watch_change_records[recent.change_id] = recent
+        path = f"/api/v1/incident-watches/{watch_id}/timeline"
+        latest = await client.get(path)
+        assert len(latest.json()) == 100
+        assert all(item["read_at"] for item in latest.json())
+        unread = await client.get(path, params={"unread_only": True})
+        assert unread.json() == timeline.json()
         marked_read = await client.post(
             f"/api/v1/incident-watches/{watch_id}/timeline/read",
             json={"change_ids": [timeline.json()[0]["change_id"]]},
         )
+        remaining = await client.get(path, params={"unread_only": True})
+        assert remaining.json() == []
         deleted = await client.delete(f"/api/v1/incident-watches/{watch_id}")
         missing = await client.get(f"/api/v1/incident-watches/{watch_id}/timeline")
 

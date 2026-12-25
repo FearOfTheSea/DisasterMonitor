@@ -253,9 +253,10 @@ async def incident_watch_timeline(
     watch_id: str,
     use_case: IncidentWatchesDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    unread_only: bool = False,
 ) -> list[IncidentWatchChangeResponse]:
     with _existing_watch():
-        values = await use_case.timeline(watch_id, limit=limit)
+        values = await use_case.timeline(watch_id, limit=limit, unread_only=unread_only)
     return [_incident_watch_change_response(item) for item in values]
 
 

@@ -112,11 +112,13 @@ class ManageIncidentWatches:
             raise IncidentWatchNotFoundError(watch_id)
 
     async def timeline(
-        self, watch_id: str, *, limit: int = 100
+        self, watch_id: str, *, limit: int = 100, unread_only: bool = False
     ) -> tuple[IncidentWatchChange, ...]:
         if await self._store.get_watch(watch_id) is None:
             raise IncidentWatchNotFoundError(watch_id)
-        return await self._store.watch_changes(watch_id, limit=limit)
+        return await self._store.watch_changes(
+            watch_id, limit=limit, unread_only=unread_only
+        )
 
     async def mark_read(
         self, watch_id: str, change_ids: tuple[str, ...]

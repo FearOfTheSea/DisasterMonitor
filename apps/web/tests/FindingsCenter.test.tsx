@@ -148,6 +148,37 @@ describe('FindingsCenter', () => {
     onSelectIncident: vi.fn(),
   };
 
+  it('requests unread entries first and shows when more changes remain', async () => {
+    vi.mocked(fetchIncidentWatches).mockResolvedValueOnce([
+      { ...WATCH, unread_change_count: 2 },
+    ]);
+    render(<FindingsCenter {...props} />);
+    expect(await screen.findByText(CHANGE.summary)).toBeVisible();
+    expect(fetchIncidentWatchTimeline).toHaveBeenCalledWith(
+      WATCH.watch_id,
+      expect.any(AbortSignal),
+      { unreadOnly: true },
+    );
+    expect(screen.getByText(/Showing 1 of 2 unread changes/)).toBeVisible();
+  });
+
+  it('rejects a malformed cached source instead of breaking the workspace', async () => {
+    window.localStorage.setItem(
+      'disaster-monitor:pwa:watch-findings:v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        cachedAt: WATCH.updated_at,
+        value: { watches: [WATCH], changes: [{ ...CHANGE, source_ids: [{}] }] },
+      }),
+    );
+    vi.mocked(fetchIncidentWatches).mockRejectedValueOnce(
+      new Error('Watches unavailable'),
+    );
+    render(<FindingsCenter {...props} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Watches unavailable');
+    expect(screen.queryByText(CHANGE.summary)).not.toBeInTheDocument();
+  });
+
   it('keeps confirmed changes read when a refresh falls back to the snapshot', async () => {
     const user = userEvent.setup();
     const { rerender } = render(<FindingsCenter {...props} />);
@@ -156,7 +187,9 @@ describe('FindingsCenter', () => {
     });
     const key = 'disaster-monitor:pwa:watch-findings:v1';
     const cachedAt = JSON.parse(window.localStorage.getItem(key)!).cachedAt;
-    await user.click(mark);
+    mark.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('heading', { name: 'Findings' })).toHaveFocus();
     vi.mocked(fetchIncidentWatches).mockRejectedValueOnce(new Error('Unavailable'));
     rerender(<FindingsCenter {...props} refreshToken={1} />);
     expect(await screen.findByText(/stale findings cached/)).toBeInTheDocument();
