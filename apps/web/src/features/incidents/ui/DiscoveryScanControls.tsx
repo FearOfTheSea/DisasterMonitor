@@ -167,6 +167,7 @@ export function DiscoveryScanControls({
       {run?.collection ? (
         <IndexedReporting
           key={`indexed:${run.scan_id}`}
+          originalScanId={run.reprocessed_from}
           scanId={run.scan_id}
           gap={gap}
           revision={[

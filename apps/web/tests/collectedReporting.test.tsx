@@ -534,3 +534,38 @@ it.each(['unavailable', 'degraded'] as const)(
     }
   },
 );
+
+it('reads the original index but keeps reassessed report links on the new scan', async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ items: [], query: '', snapshot: 'first', next_cursor: null }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        items: [],
+        version: 'a'.repeat(64),
+        offset: 0,
+        total: 0,
+        next_offset: null,
+        unlinked_only: true,
+      }),
+    );
+  vi.stubGlobal('fetch', fetcher);
+  render(
+    <DiscoveryScanControls
+      days={7}
+      onDaysChange={vi.fn()}
+      onScan={vi.fn()}
+      run={{ ...run, reprocessed_from: 'original', collection: { state: 'finished' } }}
+    />,
+  );
+  fireEvent.click(screen.getByText('Inspect indexed reporting'));
+  await screen.findByText('0 index observations loaded.');
+  expect(fetcher.mock.calls[0][0]).toContain('/original/indexed-reporting?');
+  expect(screen.getByText(/Index entries come from the original scan/)).toBeVisible();
+  fireEvent.click(screen.getByText('Close indexed reporting'));
+  fireEvent.click(screen.getByText('Inspect collected reporting'));
+  await screen.findByText('0 of 0 reports loaded.');
+  expect(fetcher.mock.calls[1][0]).toContain('/retained-scan/reporting?');
+});

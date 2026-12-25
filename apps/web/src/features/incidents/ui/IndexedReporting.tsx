@@ -20,12 +20,14 @@ const time = (value: string | null) =>
 
 export function IndexedReporting({
   scanId,
+  originalScanId,
   gap,
   revision,
   intervalStart,
   intervalEnd,
 }: {
   scanId: string;
+  originalScanId?: string | null;
   gap?: 'partial' | 'unavailable';
   revision?: string;
   intervalStart: string;
@@ -76,7 +78,7 @@ export function IndexedReporting({
     if (reset) setPages([]);
     try {
       const page = await fetchIndexedReporting(
-        scanId,
+        originalScanId ?? scanId,
         reset ? query : (last?.query ?? ''),
         reset ? null : (last?.next_cursor ?? null),
         reset ? null : (last?.snapshot ?? null),
@@ -125,6 +127,12 @@ export function IndexedReporting({
                 Close indexed reporting
               </button>
             </header>
+            {originalScanId ? (
+              <p>
+                Index entries come from the original scan and may include later
+                collection.
+              </p>
+            ) : null}
             <p>
               Headlines, links and excerpts returned by news indexes remain available
               even when article access is pending or unavailable. Index wording can be
