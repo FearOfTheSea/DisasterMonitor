@@ -84,20 +84,19 @@ export function IncidentPanelControls({
   const hasFilters = Boolean(
     search.trim() || view !== 'recent' || hazard || occurrenceStart || occurrenceEnd,
   );
-  const statusTitle =
-    snapshot?.refresh_state === 'refreshing'
-      ? 'Refreshing sources; retained snapshot'
-      : snapshot?.is_stale
-        ? 'Stale snapshot; source retrieval degraded'
-        : offline
-          ? 'Offline snapshot'
-          : unavailable
-            ? 'Incidents unavailable'
-            : loading
-              ? snapshot
-                ? 'Updating snapshot'
-                : 'Loading active incidents…'
-              : 'Snapshot received';
+  function statusTitle() {
+    if (offline) return 'Offline snapshot';
+    if (unavailable)
+      return snapshot
+        ? 'Refresh failed · showing saved results'
+        : 'Incidents unavailable';
+    if (loading) return snapshot ? 'Updating snapshot' : 'Loading active incidents…';
+    if (snapshot?.refresh_state === 'refreshing')
+      return 'Refreshing sources; retained snapshot';
+    if (snapshot?.is_stale || snapshot?.refresh_state === 'stale')
+      return 'Stale snapshot; source retrieval degraded';
+    return 'Snapshot received';
+  }
   const statusDetail = unavailable
     ? (error ?? 'Incident providers could not be reached.')
     : loading && !snapshot
@@ -123,7 +122,7 @@ export function IncidentPanelControls({
       >
         <StatusIcon status={status} />
         <span>
-          <strong>{statusTitle}</strong>
+          <strong>{statusTitle()}</strong>
           <small>{statusDetail}</small>
           {loading && !snapshot ? (
             <small>Some providers can take a moment to respond.</small>

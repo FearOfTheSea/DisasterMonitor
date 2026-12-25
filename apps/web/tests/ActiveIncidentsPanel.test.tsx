@@ -810,3 +810,42 @@ it('keeps source disclosures with their own report when same-country rows reorde
     screen.getByRole('button', { name: /Focus Japan on map.*Fixture Fire Authority/ }),
   ).toBeVisible();
 });
+
+it.each([
+  ['offline', 'refreshing', 'Offline snapshot'],
+  ['offline', 'stale', 'Offline snapshot'],
+  ['error', 'refreshing', 'Refresh failed'],
+  ['loading', 'stale', 'Updating snapshot'],
+] as const)('prioritizes %s over a saved %s status', (status, refresh_state, title) => {
+  render(
+    <ActiveIncidentsPanel
+      snapshot={{ ...snapshot(), is_stale: true, refresh_state }}
+      status={status}
+      onRefresh={vi.fn()}
+      onSelectIncident={vi.fn()}
+    />,
+  );
+  const notice = screen.getByRole(status === 'error' ? 'alert' : 'status', {
+    name: 'Incident data status',
+  });
+  expect(notice).toHaveTextContent(title);
+  expect(notice).not.toHaveTextContent(/refreshing/i);
+  expect(screen.getByRole('button', { name: 'Focus Japan on map' })).toBeVisible();
+});
+
+it.each([
+  ['refreshing', /refreshing .*snapshot|refreshing saved results/i],
+  ['stale', /stale/i],
+] as const)('shows the live provider state %s', (refresh_state, title) => {
+  render(
+    <ActiveIncidentsPanel
+      snapshot={{ ...snapshot(), refresh_state }}
+      status="success"
+      onRefresh={vi.fn()}
+      onSelectIncident={vi.fn()}
+    />,
+  );
+  expect(
+    screen.getByRole('status', { name: 'Incident data status' }),
+  ).toHaveTextContent(title);
+});
