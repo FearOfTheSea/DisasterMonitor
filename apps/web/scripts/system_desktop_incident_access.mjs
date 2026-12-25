@@ -3,6 +3,7 @@ export async function exerciseDesktopIncidentAccess(page, eventButtonName) {
   for (const viewport of [
     { width: 714, height: 676 },
     { width: 1280, height: 900 },
+    { width: 1280, height: 650 },
   ]) {
     await page.setViewportSize(viewport);
     const actual = await page.locator('html').evaluate((element) => ({
@@ -25,6 +26,25 @@ export async function exerciseDesktopIncidentAccess(page, eventButtonName) {
     await page
       .getByRole('button', { name: /Back to events$/ })
       .waitFor({ state: 'visible' });
+    if (viewport.height === 650) {
+      const readable = await page.locator('.selected-event-pane').evaluate((pane) => {
+        const header = pane.querySelector('.selected-event-header');
+        const context = document.createElement('p');
+        context.className = 'event-source-location';
+        context.textContent =
+          'Regional flood report covering multiple districts '.repeat(14);
+        header.append(context);
+        try {
+          const body = pane
+            .querySelector('.selected-event-body')
+            .getBoundingClientRect();
+          return body.height >= 180 && body.bottom <= window.innerHeight + 1;
+        } finally {
+          context.remove();
+        }
+      });
+      if (!readable) throw new Error('Long report pushed Evidence outside the window.');
+    }
     await page.getByRole('button', { name: /Back to events$/ }).click();
     await eventButton.press('Enter');
     await page

@@ -1,0 +1,74 @@
+/* Long provider headlines must leave the tabs and their content reachable. */
+@media (min-width: 851px) {
+  .observatory-explore .selected-event-header {
+    max-height: 42%;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+
+  .selected-event-body > section:first-child {
+    padding-top: 0;
+  }
+
+  .event-brief-disclosures > details > summary {
+    padding-block: 6px;
+    cursor: pointer;
+  }
+
+  .event-brief-disclosures > details[open] > summary {
+    color: var(--accent);
+  }
+
+  .event-brief-disclosures > details {
+    padding-block: 8px;
+  }
+
+  .observatory-explore .active-incidents-panel {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+
+  .observatory-explore .active-incidents-panel .active-incidents-scroll {
+    min-height: 180px;
+  }
+}
+
+@media (min-width: 851px) and (max-height: 820px) {
+  .observatory-explore .active-incidents-header {
+    padding-block: 8px 4px;
+  }
+
+  .observatory-explore .active-incidents-header h2 {
+    font-size: 21px;
+    line-height: 30px;
+  }
+
+  .observatory-explore
+    :is(
+      .discovery-scan-controls,
+      .incident-data-status,
+      .hazard-breakdown,
+      .incident-search,
+      .incident-query-controls
+    ) {
+    margin-bottom: 7px;
+  }
+
+  .observatory-explore .selected-event-header {
+    padding: 10px 20px 12px;
+  }
+
+  .selected-event-header .event-location-label {
+    margin-block: 4px 0;
+  }
+
+  .selected-event-header .event-source-location {
+    margin-block: 2px 8px;
+  }
+
+  .observatory-explore .selected-event-body {
+    padding: 16px 20px 24px;
+  }
+}
