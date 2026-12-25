@@ -70,6 +70,16 @@ describe('SourceCatalog', () => {
     expect(screen.getByText(/stale source catalog cached/)).toBeVisible();
   });
 
+  it('distinguishes an empty catalog from a search with no matches', async () => {
+    vi.mocked(fetchSourceCatalog).mockResolvedValue({
+      catalog_version: '1',
+      sources: [],
+    });
+    render(<SourceCatalog onClose={vi.fn()} />);
+    expect(await screen.findByText(/no sources are listed/i)).toBeVisible();
+    expect(screen.queryByText(/match these directory filters/i)).toBeNull();
+  });
+
   it('is read-only and explains metadata separately from runtime state', async () => {
     vi.mocked(fetchSourceCatalog).mockResolvedValue({
       catalog_version: '2.8.0',
@@ -110,6 +120,16 @@ describe('SourceCatalog', () => {
     await waitFor(() =>
       expect(screen.getByText('NWS active weather alerts')).toBeVisible(),
     );
+    const user = userEvent.setup();
+    const search = screen.getByRole('searchbox', { name: 'Search sources' });
+    await user.selectOptions(screen.getByLabelText('Role'), 'official_warning');
+    await user.type(search, 'no match');
+    expect(screen.getByRole('status')).toHaveTextContent('0 of 1');
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(search).toHaveValue('');
+    expect(search).toHaveFocus();
+    expect(screen.getByLabelText('Role')).toHaveValue('');
+    await user.type(search, 'nws-weather-alerts');
     expect(screen.getByText('NOAA/National Weather Service')).toBeVisible();
     expect(
       screen.getByText(/official warning.*United States land areas/i),

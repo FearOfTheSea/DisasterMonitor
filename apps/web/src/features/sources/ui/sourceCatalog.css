@@ -190,3 +190,37 @@
     gap: 8px;
   }
 }
+
+.source-results {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  font-size: 14px;
+  justify-content: space-between;
+  min-height: 32px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+
+.source-results button {
+  background: transparent;
+  border: 0;
+  color: var(--accent);
+}
+
+.source-directory-filters :is(input, select) {
+  font-weight: 400;
+}
+
+.source-catalog-card header > .source-availability {
+  background: var(--surface-soft);
+  border-radius: var(--radius-sm);
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.source-catalog-card dl > div {
+  align-items: baseline;
+  grid-template-columns: minmax(165px, 24%) 1fr;
+  gap: 12px;
+}

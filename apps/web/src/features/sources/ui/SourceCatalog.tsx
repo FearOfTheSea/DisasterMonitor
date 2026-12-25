@@ -38,8 +38,10 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
   const [hazard, setHazard] = useState('');
   const [role, setRole] = useState('');
   const [selectedSourceId, setSelectedSourceId] = useState<string>();
+  const searchInput = useRef<HTMLInputElement>(null);
   const refreshController = useRef<RefreshController | undefined>(undefined);
   const load = useCallback(async (signal: AbortSignal) => {
+    setLoading(true);
     try {
       const next = await fetchSourceCatalog(signal);
       if (signal.aborted) return;
@@ -84,9 +86,12 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
   const sources = (snapshot?.sources ?? []).filter(
     (source) =>
       (!query ||
-        [source.provider, source.publisher, source.coverage_description].some((value) =>
-          value.toLocaleLowerCase().includes(query),
-        )) &&
+        [
+          source.source_id,
+          source.provider,
+          source.publisher,
+          source.coverage_description,
+        ].some((value) => value.toLocaleLowerCase().includes(query))) &&
       (!hazard || source.supported_disasters.some((value) => value === hazard)) &&
       (!role || source.information_roles.includes(role)),
   );
@@ -112,13 +117,16 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
       </header>
       <div className="source-catalog-scroll">
         <div className="source-catalog-summary">
-          <span>Catalog version {snapshot?.catalog_version ?? 'unavailable'}</span>
+          <span>
+            Catalog version{' '}
+            {snapshot?.catalog_version ?? (loading ? '…' : 'unavailable')}
+          </span>
           <button
             type="button"
             disabled={loading}
             onClick={() => void refreshController.current?.refreshNow()}
           >
-            Refresh metadata
+            {loading && snapshot ? 'Refreshing…' : 'Refresh metadata'}
           </button>
         </div>
         {loading && !snapshot ? <p role="status">Loading Source Catalog…</p> : null}
@@ -137,10 +145,11 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
           <label>
             Search sources
             <input
+              ref={searchInput}
               type="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Publisher or coverage"
+              placeholder="Name, ID, publisher or coverage"
             />
           </label>
           <label>
@@ -174,7 +183,29 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
             </select>
           </label>
         </div>
-        {snapshot && sources.length === 0 ? (
+        {snapshot && (
+          <div className="source-results">
+            <span role="status" aria-atomic="true">
+              {snapshot.sources.length === 0
+                ? 'No sources are listed in this catalog.'
+                : `${sources.length} of ${snapshot.sources.length} ${snapshot.sources.length === 1 ? 'source' : 'sources'}`}
+            </span>
+            {search || hazard || role ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setHazard('');
+                  setRole('');
+                  searchInput.current?.focus();
+                }}
+              >
+                Clear filters
+              </button>
+            ) : null}
+          </div>
+        )}
+        {snapshot && snapshot.sources.length > 0 && sources.length === 0 ? (
           <p>No sources match these directory filters.</p>
         ) : null}
         <div className="source-catalog-list">
@@ -182,10 +213,10 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
             <article className="source-catalog-card" key={source.source_id}>
               <header>
                 <div>
-                  <h3>{source.provider}</h3>
+                  <h3 id={`catalog-provider-${source.source_id}`}>{source.provider}</h3>
                   <p>{source.publisher}</p>
                 </div>
-                <span>
+                <span className="source-availability">
                   Configuration: {label(source.operational_state.availability)}
                 </span>
               </header>
@@ -195,6 +226,7 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
               </p>
               <button
                 type="button"
+                aria-describedby={`catalog-provider-${source.source_id}`}
                 aria-expanded={selectedSourceId === source.source_id}
                 onClick={() =>
                   setSelectedSourceId((current) =>
@@ -202,11 +234,16 @@ export function SourceCatalog({ onClose }: SourceCatalogProps) {
                   )
                 }
               >
-                View provenance and limitations
+                {selectedSourceId === source.source_id ? 'Hide' : 'View'} provenance and
+                limitations
               </button>
               {selectedSourceId === source.source_id && (
                 <>
                   <dl>
+                    <div>
+                      <dt>Source ID</dt>
+                      <dd>{source.source_id}</dd>
+                    </div>
                     <div>
                       <dt>Authority</dt>
                       <dd>
