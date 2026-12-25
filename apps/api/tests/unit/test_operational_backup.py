@@ -460,3 +460,28 @@ def test_truncated_archive_returns_controlled_validation_error(tmp_path):
     archive.write_bytes(content[: len(content) // 2])
     with pytest.raises(BackupError):
         validate_backup(archive)
+
+
+def test_compose_archive_is_private_and_owned_by_the_host_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = tmp_path / "operator.tar.gz"
+    owners: list[tuple[int, int]] = []
+
+    def assign(path: Path, uid: int, gid: int, *, follow_symlinks: bool) -> None:
+        assert not follow_symlinks
+        assert not archive.exists()
+        assert path.stat().st_mode & 0o777 == 0o600
+        owners.append((uid, gid))
+
+    monkeypatch.setenv("DM_BACKUP_VOLUME_ROOTS", "1")
+    monkeypatch.setenv("DM_BACKUP_OWNER_UID", "1025")
+    monkeypatch.setattr(_BACKUP_MODULE.os, "chown", assign, raising=False)
+    create_backup(
+        backup_path=archive,
+        database_url=None,
+        component_roots=_roots(tmp_path / "source"),
+        filesystem_only=True,
+    )
+    assert owners == [(1025, -1)]
+    assert archive.stat().st_mode & 0o777 == 0o600

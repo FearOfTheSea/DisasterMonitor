@@ -118,6 +118,18 @@ def create_backup(
                         path, arcname=path.relative_to(staging), recursive=False
                     )
             validate_backup(temporary_archive)
+            owner = os.getenv("DM_BACKUP_OWNER_UID")
+            if os.getenv("DM_BACKUP_VOLUME_ROOTS") == "1" and owner is not None:
+                if (
+                    not owner.isascii()
+                    or not owner.isdecimal()
+                    or len(owner) > 10
+                    or int(owner) >= 2**32 - 1
+                ):
+                    raise BackupError("Invalid host backup owner.")
+                # Publish with private permissions already in place. Never chown
+                # the final path, which another process could have replaced.
+                os.chown(temporary_archive, int(owner), -1, follow_symlinks=False)
             # Staging shares the destination filesystem. Publish atomically
             # without replacing a file created while we were taking the dump.
             try:

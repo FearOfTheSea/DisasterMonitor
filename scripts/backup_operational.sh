@@ -13,7 +13,8 @@ if [ -e "data/backups/$archive_name" ]; then
   exit 2
 fi
 . ./scripts/operational_writers.sh
-docker compose --profile tools run --rm backup-tool backup \
+# Map only the new archive to the caller. The tool still needs volume access.
+docker compose --profile tools run --rm -e "DM_BACKUP_OWNER_UID=$(id -u)" backup-tool backup \
   --archive "/backups/$archive_name" \
   --application-state /application-state \
   --country-catalog /country-catalog \
