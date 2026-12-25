@@ -281,6 +281,9 @@ export default function Home() {
           error={activeIncidents.error}
           selectedIncidentId={usableSelectedIncidentId}
           displayTimeWindow={presentation.displayTimeWindow}
+          onResetDisplayWindow={() =>
+            setMapLayerState((current) => ({ ...current, timeWindow: '7d' }))
+          }
           search={activeIncidents.search}
           onSearchChange={activeIncidents.setSearch}
           view={activeIncidents.view}

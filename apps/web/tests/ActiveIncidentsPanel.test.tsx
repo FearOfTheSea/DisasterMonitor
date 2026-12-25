@@ -640,13 +640,16 @@ describe('ActiveIncidentsPanel', () => {
     expect(age).not.toHaveTextContent('2h 0m old');
   });
 
-  it('keeps coverage freshness from the unfiltered snapshot while filtering records', () => {
+  it('keeps coverage freshness from the unfiltered snapshot while filtering records', async () => {
+    const reset = vi.fn();
+    const user = userEvent.setup();
     const view = render(
       <ActiveIncidentsPanel
         snapshot={snapshot([])}
         coverageSnapshot={snapshot([INCIDENT])}
         status="success"
         displayTimeWindow="1h"
+        onResetDisplayWindow={reset}
         selectedIncidentId={undefined}
         onSelectIncident={vi.fn()}
         onRefresh={vi.fn()}
@@ -656,9 +659,16 @@ describe('ActiveIncidentsPanel', () => {
     const panel = within(view.container);
     expect(panel.getByText(/fixture-wildfires.*Source updated/)).toBeInTheDocument();
     expect(
-      panel.getByText('No incident records matched this bounded retrieval.'),
-    ).toBeInTheDocument();
-    expect(panel.getByText(/Provider coverage above is unchanged/)).toBeVisible();
+      panel.getByText('No loaded incidents in this display window.'),
+    ).toBeVisible();
+    expect(view.container.querySelector('.incident-empty')).toHaveTextContent(
+      'Coverage incomplete.',
+    );
+    const button = panel.getByRole('button', { name: 'Show 7 days' });
+    button.focus();
+    await user.keyboard('{Enter}');
+    expect(reset).toHaveBeenCalledOnce();
+    expect(panel.getByRole('heading', { name: 'Recent onset' })).toHaveFocus();
   });
 
   it('distinguishes preliminary week reports from acquisition observations', async () => {

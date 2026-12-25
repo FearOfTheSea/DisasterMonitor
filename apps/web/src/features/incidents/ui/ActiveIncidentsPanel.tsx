@@ -4,7 +4,7 @@ import { IncidentTime } from './IncidentTime';
 
 import { incidentIdentity } from '@/features/incidents/model/incidentIdentity';
 import { timeWithFallback } from '@/shared/model/localTime';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 
 import type { ActiveIncidentsStatus } from '@/features/incidents/hooks/useActiveIncidents';
 import {
@@ -45,6 +45,7 @@ type ActiveIncidentsPanelProps = {
   error?: string;
   selectedIncidentId?: string;
   displayTimeWindow?: MapTimeWindow;
+  onResetDisplayWindow?: () => void;
   search?: string;
   onSearchChange?: (value: string) => void;
   view?: IncidentView;
@@ -135,6 +136,8 @@ function emptyResults(
   coverage: ActiveIncidentsSnapshot,
   hazard: DisasterType | undefined,
   noMatches: string,
+  hiddenByWindow: boolean,
+  resetButton?: ReactNode,
 ) {
   if (status === 'running')
     return <strong>Collected events will appear here as the scan runs.</strong>;
@@ -142,6 +145,15 @@ function emptyResults(
     return <strong>Discovery failed. No successful empty result is available.</strong>;
   if (status === 'incomplete') return <strong>Scan incomplete.</strong>;
   const gap = coverageGap(coverage, hazard);
+  if (hiddenByWindow)
+    return (
+      <>
+        <strong>No loaded incidents in this display window.</strong>
+        {gap === 'partial' ? <p>Coverage incomplete.</p> : null}
+        {gap === 'unavailable' ? <p>Coverage unavailable.</p> : null}
+        {resetButton}
+      </>
+    );
   if (gap === 'unavailable') return <strong>Coverage unavailable.</strong>;
   return (
     <>
@@ -160,6 +172,7 @@ export function ActiveIncidentsPanel({
   error,
   selectedIncidentId,
   displayTimeWindow,
+  onResetDisplayWindow,
   search,
   onSearchChange,
   view = 'recent',
@@ -176,6 +189,7 @@ export function ActiveIncidentsPanel({
   onRefresh,
   compact = false,
 }: ActiveIncidentsPanelProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
   const [localSearch, setLocalSearch] = useState('');
   const [contextLimit, setContextLimit] = useState(20);
   const isServerSearch = search !== undefined;
@@ -393,7 +407,7 @@ export function ActiveIncidentsPanel({
             aria-labelledby="incident-list-heading"
           >
             <div className="incident-section-heading">
-              <h3 id="incident-list-heading">
+              <h3 ref={heading} tabIndex={-1} id="incident-list-heading">
                 {snapshot.publication_scan
                   ? 'Events and candidates'
                   : VIEW_LABELS[view]}
@@ -435,6 +449,26 @@ export function ActiveIncidentsPanel({
                       ? 'No records match your search.'
                       : 'No loaded records match your search.'
                     : 'No incident records matched this bounded retrieval.',
+                  Boolean(
+                    displayTimeWindow &&
+                    !snapshot.publication_scan &&
+                    (isServerSearch || !query) &&
+                    coverageSnapshot?.incidents.some(
+                      (incident) => !isContextOnlyIncident(incident),
+                    ),
+                  ),
+                  displayTimeWindow !== '7d' && onResetDisplayWindow ? (
+                    <button
+                      className="incident-load-more"
+                      type="button"
+                      onClick={() => {
+                        heading.current?.focus();
+                        onResetDisplayWindow();
+                      }}
+                    >
+                      Show 7 days
+                    </button>
+                  ) : null,
                 )}
               </div>
             ) : (
