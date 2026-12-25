@@ -83,10 +83,10 @@ def _index_time(value: str | None, observed_at: datetime) -> datetime | None:
 
 def feed_articles(
     body: bytes, locale: tuple[str, str, str], *, observed_at: datetime
-) -> tuple[GoogleArticleMetadata, ...]:
+) -> tuple[tuple[GoogleArticleMetadata, ...], int]:
     try:
         root = ElementTree.fromstring(body)
-    except (ParseError, DefusedXmlException, ValueError) as error:
+    except (ParseError, DefusedXmlException, ValueError, LookupError) as error:
         raise CollectionProviderError(
             "invalid_response", "Google RSS returned malformed XML."
         ) from error
@@ -95,9 +95,11 @@ def feed_articles(
             "invalid_response", "Google RSS returned no channel."
         )
     result: dict[str, GoogleArticleMetadata] = {}
+    invalid = 0
     for item in root.findall("./channel/item")[:100]:
         source = item.find("source")
         if source is None:
+            invalid += 1
             continue
         try:
             value = GoogleArticleMetadata(
@@ -109,9 +111,14 @@ def feed_articles(
                 locale,
             )
         except (ValueError, TypeError, OverflowError):
+            invalid += 1
             continue
         result.setdefault(value.identity, value)
-    return tuple(result.values())
+    if invalid and not result:
+        raise CollectionProviderError(
+            "invalid_response", "Google RSS returned only malformed citations."
+        )
+    return tuple(result.values()), invalid
 
 
 def article_parameters(document: str, identity: str) -> tuple[int, str]:

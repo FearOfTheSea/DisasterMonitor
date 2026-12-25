@@ -251,6 +251,10 @@ class BingRssCollectionProvider:
                 invalid += 1
             else:
                 leads[item.canonical_url] = item
+        if invalid and not leads:
+            raise CollectionProviderError(
+                "invalid_response", "News RSS returned only malformed leads."
+            )
         return CollectionPage(
             leads=tuple(leads.values()),
             next_cursor=next_cursor,
@@ -302,15 +306,15 @@ def _lead(fields: dict[str, str]) -> NewsFeedItem | None:
         indexed = parsedate_to_datetime(fields.get("pubdate", ""))
         if indexed.tzinfo is None:
             return None
-    except (ValueError, TypeError):
+        return NewsFeedItem(
+            external_id=url,
+            publisher=fields.get("source") or hostname,
+            title=fields["title"],
+            canonical_url=url,
+            published_at=None,
+            updated_at=None,
+            indexed_at=indexed.astimezone(UTC),
+            discovery_hint=_summary_hint(fields.get("description", "")),
+        )
+    except (ValueError, TypeError, OverflowError):
         return None
-    return NewsFeedItem(
-        external_id=url,
-        publisher=fields.get("source") or hostname,
-        title=fields["title"],
-        canonical_url=url,
-        published_at=None,
-        updated_at=None,
-        indexed_at=indexed.astimezone(UTC),
-        discovery_hint=_summary_hint(fields.get("description", "")),
-    )
