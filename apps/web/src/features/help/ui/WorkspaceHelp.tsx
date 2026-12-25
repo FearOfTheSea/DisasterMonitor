@@ -24,6 +24,14 @@ export function WorkspaceHelp({ onSearchCommands }: { onSearchCommands?: () => v
   }, [open]);
 
   function handleDialogKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      if (onSearchCommands) {
+        close();
+        onSearchCommands();
+      }
+      return;
+    }
     if (event.key !== 'Tab' || !dialog.current) return;
     const controls = [
       ...dialog.current.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]'),

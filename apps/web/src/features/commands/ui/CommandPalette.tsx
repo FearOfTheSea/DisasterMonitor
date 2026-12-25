@@ -59,9 +59,11 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
 
   useEffect(() => {
     function onShortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === 'k') {
         event.preventDefault();
-        show();
+        if (input.current) input.current.focus();
+        else show();
       }
     }
     window.addEventListener('keydown', onShortcut);
