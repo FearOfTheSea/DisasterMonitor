@@ -117,6 +117,7 @@ export default function Home() {
   } = useMapWorkspace();
 
   const presentation = useWorkspacePresentation({
+    view: activeIncidents.view,
     messages: conversation.messages,
     snapshot: activeIncidents.snapshot,
     mapLayerState,
@@ -279,7 +280,7 @@ export default function Home() {
           status={activeIncidents.status}
           error={activeIncidents.error}
           selectedIncidentId={usableSelectedIncidentId}
-          displayTimeWindow={mapLayerState.timeWindow}
+          displayTimeWindow={presentation.displayTimeWindow}
           search={activeIncidents.search}
           onSearchChange={activeIncidents.setSearch}
           view={activeIncidents.view}
@@ -306,6 +307,7 @@ export default function Home() {
             </div>
           </div>
           <DisasterMap
+            showTimeControls={Boolean(presentation.displayTimeWindow)}
             onViewChange={handleViewChange}
             onSelectIncident={selectIncident}
             commonOperationalPicture={commonOperationalPicture}

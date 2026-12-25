@@ -9,6 +9,7 @@ import {
 import type {
   ActiveIncidentsSnapshot,
   IncidentMapRecord,
+  IncidentView,
 } from '@/features/incidents/model/activeIncidents';
 import { assistantMapAreaOfInterest } from '@/features/map/model/assistantMapFocus';
 import {
@@ -20,12 +21,14 @@ import type { ConversationMessage } from '@/shared/types/assistant';
 
 export function useWorkspacePresentation({
   messages,
+  view = 'recent',
   snapshot,
   mapLayerState,
   watchFocusIncident,
   selectedIncidentId,
 }: {
   messages: ConversationMessage[];
+  view?: IncidentView;
   snapshot?: ActiveIncidentsSnapshot;
   mapLayerState: MapLayerState;
   watchFocusIncident?: IncidentMapRecord;
@@ -45,35 +48,27 @@ export function useWorkspacePresentation({
     .reverse()
     .find((message) => message.report?.decisionSupport?.evidence_state_version)?.report
     ?.decisionSupport?.evidence_state_version;
-  const displayedIncidents = useMemo(
-    () =>
-      snapshot?.publication_scan
-        ? snapshot.incidents
-        : snapshot
-          ? filterIncidentsForDisplay(
-              snapshot.incidents,
-              snapshot.retrieved_at,
-              mapLayerState.timeWindow,
-            )
-          : [],
-    [snapshot, mapLayerState.timeWindow],
-  );
-  const timeFilteredCorrelations = useMemo(
-    () =>
-      snapshot
-        ? filterCorrelationsForDisplay(
-            snapshot.correlations ?? [],
-            snapshot.incidents,
-            snapshot.retrieved_at,
-            mapLayerState.timeWindow,
-          )
-        : [],
-    [snapshot, mapLayerState.timeWindow],
-  );
+  // Historical intervals, ongoing activity and reporting scans have their own inclusion rules.
+  const displayTimeWindow =
+    !snapshot?.publication_scan && (view === 'recent' || view === 'recently_updated')
+      ? mapLayerState.timeWindow
+      : undefined;
+  const displayedIncidents = useMemo(() => {
+    if (!snapshot) return [];
+    if (!displayTimeWindow) return snapshot.incidents;
+    return filterIncidentsForDisplay(
+      snapshot.incidents,
+      snapshot.retrieved_at,
+      displayTimeWindow,
+      view === 'recently_updated' ? 'recently_updated' : 'recent',
+    );
+  }, [snapshot, displayTimeWindow, view]);
   const displayedCorrelations = useMemo(
     () =>
-      mapLayerState.visibility['compound-correlations'] ? timeFilteredCorrelations : [],
-    [mapLayerState.visibility, timeFilteredCorrelations],
+      mapLayerState.visibility['compound-correlations']
+        ? filterCorrelationsForDisplay(snapshot?.correlations ?? [], displayedIncidents)
+        : [],
+    [mapLayerState.visibility, snapshot, displayedIncidents],
   );
   const displayedSnapshot = useMemo(
     () =>
@@ -122,6 +117,7 @@ export function useWorkspacePresentation({
     commonOperationalPicture,
     selectedEvent,
     evidenceStateVersion,
+    displayTimeWindow,
     displayedIncidents,
     displayedCorrelations,
     displayedSnapshot,

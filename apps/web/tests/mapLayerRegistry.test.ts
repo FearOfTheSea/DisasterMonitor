@@ -151,18 +151,26 @@ describe('map layer registry', () => {
     expect(
       filterCorrelationsForDisplay(
         [CORRELATION],
-        records,
-        '2026-09-01T12:00:00Z',
-        '1h',
+        filterIncidentsForDisplay(records, '2026-09-01T12:00:00Z', '1h'),
       ),
     ).toEqual([CORRELATION]);
     expect(
       filterCorrelationsForDisplay(
         [{ ...CORRELATION, second_event_id: 'earthquake-old' }],
-        records,
-        '2026-09-01T12:00:00Z',
-        '1h',
+        filterIncidentsForDisplay(records, '2026-09-01T12:00:00Z', '1h'),
       ),
     ).toEqual([]);
   });
+});
+
+it('includes a period overlapping the display cutoff and excludes its exclusive end', () => {
+  const period = {
+    ...incident('flood-old', '2026-08-01T00:00:00Z'),
+    event_time_precision: 'range' as const,
+    event_time_end: '2026-09-01T00:00:00Z',
+  };
+  expect(filterIncidentsForDisplay([period], '2026-09-01T00:30:00Z', '1h')).toEqual([
+    period,
+  ]);
+  expect(filterIncidentsForDisplay([period], '2026-09-01T01:00:00Z', '1h')).toEqual([]);
 });

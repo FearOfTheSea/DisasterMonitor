@@ -86,29 +86,31 @@ export function filterIncidentsForDisplay(
   incidents: readonly ActiveIncident[],
   snapshotRetrievedAt: string,
   timeWindow: MapTimeWindow,
+  basis: 'recent' | 'recently_updated' = 'recent',
 ): ActiveIncident[] {
   const retrievedAt = Date.parse(snapshotRetrievedAt);
   if (!Number.isFinite(retrievedAt)) return [];
   const cutoff = retrievedAt - WINDOW_MILLISECONDS[timeWindow];
   return incidents.filter((incident) => {
-    const eventTime = Date.parse(incident.event_time ?? '');
-    return (
-      Number.isFinite(eventTime) && eventTime >= cutoff && eventTime <= retrievedAt
-    );
+    const changed = basis === 'recently_updated' && incident.last_meaningful_change_at;
+    const start = Date.parse(changed || incident.event_time || '');
+    if (!Number.isFinite(start) || start > retrievedAt) return false;
+    if (basis === 'recently_updated' || incident.event_time_precision === 'exact')
+      return start >= cutoff;
+    const end = Date.parse(incident.event_time_end ?? '');
+    if (incident.event_time_precision === 'range') return end > cutoff;
+    if (incident.event_time_precision === 'week') {
+      return end >= Math.floor(cutoff / 86_400_000) * 86_400_000;
+    }
+    return (Number.isFinite(end) ? end : start) >= cutoff;
   });
 }
 
 export function filterCorrelationsForDisplay(
   correlations: readonly CompoundHazardCorrelation[],
-  incidents: readonly ActiveIncident[],
-  snapshotRetrievedAt: string,
-  timeWindow: MapTimeWindow,
+  displayedIncidents: readonly ActiveIncident[],
 ): CompoundHazardCorrelation[] {
-  const displayedIds = new Set(
-    filterIncidentsForDisplay(incidents, snapshotRetrievedAt, timeWindow).map(
-      (incident) => incident.event_id,
-    ),
-  );
+  const displayedIds = new Set(displayedIncidents.map((incident) => incident.event_id));
   return correlations.filter(
     (correlation) =>
       displayedIds.has(correlation.first_event_id) &&

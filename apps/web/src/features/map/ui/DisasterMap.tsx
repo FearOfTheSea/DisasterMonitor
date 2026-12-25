@@ -81,6 +81,7 @@ type DisasterMapProps = {
   selectedEvent?: SelectedEvent;
   standaloneCycloneLayers?: CycloneMapLayer[];
   layerState?: MapLayerState;
+  showTimeControls?: boolean;
   onLayerStateChange?: (state: MapLayerState) => void;
   correlationCount?: number;
   view?: MapView;
@@ -104,6 +105,7 @@ export function DisasterMap({
   selectedEvent,
   standaloneCycloneLayers,
   layerState: controlledLayerState,
+  showTimeControls = true,
   onLayerStateChange,
   correlationCount = 0,
   view,
@@ -538,7 +540,7 @@ export function DisasterMap({
           Made with Natural Earth
         </a>
       ) : null}
-      <fieldset className="map-display-time">
+      <fieldset className="map-display-time" hidden={!showTimeControls}>
         <legend>Display time</legend>
         <div>
           {MAP_TIME_WINDOWS.map((window) => (

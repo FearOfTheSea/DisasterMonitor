@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, renderHook, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useWorkspacePresentation } from '@/app/workspace/useWorkspacePresentation';
@@ -193,3 +193,26 @@ it('shows partial administrative scope and the actual map source', () => {
     screen.getByRole('link', { name: 'Map source: OpenStreetMap contributors' }),
   ).toHaveAttribute('href', 'https://www.openstreetmap.org/relation/123');
 });
+
+it.each(['ongoing', 'historical', 'recently_updated', 'recent'] as const)(
+  'respects the %s catalog when applying display time',
+  (view) => {
+    const old = { ...located, last_meaningful_change_at: '2026-10-17T11:45:00Z' };
+    const { result } = renderHook(() =>
+      useWorkspacePresentation({
+        messages: [],
+        view,
+        snapshot: {
+          ...snapshot,
+          publication_scan: false,
+          scan_status: undefined,
+          incidents: [old],
+        },
+        mapLayerState: { ...createDefaultMapLayerState(), timeWindow: '1h' },
+      }),
+    );
+    const expected = view === 'recent' ? [] : [old];
+    expect(result.current.displayedSnapshot?.incidents).toEqual(expected);
+    expect(result.current.mapIncidents).toEqual(expected);
+  },
+);
