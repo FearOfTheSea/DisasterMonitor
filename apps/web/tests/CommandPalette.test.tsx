@@ -1,8 +1,10 @@
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CommandPalette } from '@/features/commands/ui/CommandPalette';
+
+afterEach(cleanup);
 
 describe('CommandPalette', () => {
   it('supports shortcut, deterministic search, keyboard execution, and focus restore', async () => {
@@ -40,6 +42,17 @@ describe('CommandPalette', () => {
     const input = screen.getByRole('combobox', { name: 'Search commands' });
     expect(input).toHaveFocus();
     expect(input).toHaveAttribute('placeholder', 'Type a command or location…');
+    await user.keyboard('{ArrowUp}');
+    const last = screen.getByRole('option', { name: 'Open Source Catalog' });
+    expect(last.id).not.toBe('');
+    expect(input).toHaveAttribute('aria-activedescendant', last.id);
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Close command palette' })).toHaveFocus();
+    await user.tab();
+    expect(input).toHaveFocus();
+    await user.type(input, 'No such command');
+    expect(input).not.toHaveAttribute('aria-activedescendant');
+    await user.clear(input);
     await user.type(input, 'Europe');
     await user.keyboard('{Control>}k{/Control}');
     expect(input).toHaveValue('Europe');
@@ -57,5 +70,23 @@ describe('CommandPalette', () => {
     expect(
       screen.queryByRole('dialog', { name: 'Command palette' }),
     ).not.toBeInTheDocument();
+  });
+  it('keeps global shortcuts out of a native reporting dialog', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <>
+        <CommandPalette commands={[]} />
+        <dialog open aria-label="Collected reporting">
+          <button>Read</button>
+        </dialog>
+      </>,
+    );
+    try {
+      await user.click(screen.getByRole('button', { name: 'Read' }));
+      await user.keyboard('{Control>}k{/Control}');
+      expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull();
+    } finally {
+      unmount();
+    }
   });
 });

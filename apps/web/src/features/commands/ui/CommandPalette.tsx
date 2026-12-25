@@ -27,7 +27,7 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  const dialog = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
   const filtered = useMemo(() => {
     const term = normalized(query);
@@ -36,6 +36,14 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
       normalized([command.label, ...command.keywords].join(' ')).includes(term),
     );
   }, [commands, query]);
+
+  const selected = activeIndex < filtered.length ? activeIndex : 0;
+  const activeId = filtered.length ? `command-option-${selected}` : undefined;
+  useEffect(() => {
+    if (open && activeId) {
+      document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [open, activeId, query]);
 
   function show() {
     restoreFocus.current =
@@ -62,6 +70,7 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
       if (event.defaultPrevented || event.isComposing) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === 'k') {
         event.preventDefault();
+        if (document.querySelector('dialog[open]')) return;
         if (input.current) input.current.focus();
         else show();
       }
@@ -77,13 +86,11 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
   function onInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setActiveIndex((index) =>
-        filtered.length === 0 ? 0 : (index + 1) % filtered.length,
-      );
+      setActiveIndex(filtered.length === 0 ? 0 : (selected + 1) % filtered.length);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setActiveIndex((index) =>
-        filtered.length === 0 ? 0 : (index - 1 + filtered.length) % filtered.length,
+      setActiveIndex(
+        filtered.length === 0 ? 0 : (selected - 1 + filtered.length) % filtered.length,
       );
     } else if (event.key === 'Enter') {
       event.preventDefault();
@@ -101,19 +108,10 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
       close();
       return;
     }
-    if (event.key !== 'Tab' || !dialog.current) return;
-    const focusable = [
-      ...dialog.current.querySelectorAll<HTMLElement>('input, button:not(:disabled)'),
-    ];
-    const first = focusable[0];
-    const last = focusable.at(-1);
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
+    if (event.key !== 'Tab') return;
+    event.preventDefault();
+    if (document.activeElement === input.current) closeButton.current?.focus();
+    else input.current?.focus();
   }
 
   return (
@@ -133,7 +131,6 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
       {open ? (
         <div className="command-palette-backdrop">
           <div
-            ref={dialog}
             className="command-palette"
             role="dialog"
             aria-modal="true"
@@ -142,7 +139,12 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
           >
             <header>
               <label htmlFor="command-palette-search">Search commands</label>
-              <button type="button" onClick={close} aria-label="Close command palette">
+              <button
+                ref={closeButton}
+                type="button"
+                onClick={close}
+                aria-label="Close command palette"
+              >
                 Escape
               </button>
             </header>
@@ -153,6 +155,7 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
               aria-label="Search commands"
               aria-controls="command-palette-results"
               aria-expanded="true"
+              aria-activedescendant={activeId}
               aria-autocomplete="list"
               placeholder="Type a command or location…"
               value={query}
@@ -162,15 +165,21 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
               }}
               onKeyDown={onInputKeyDown}
             />
-            <div id="command-palette-results" role="listbox">
+            <div
+              id="command-palette-results"
+              role="listbox"
+              aria-label="Matching commands"
+            >
               {filtered.map((command, index) => (
                 <button
                   type="button"
                   role="option"
+                  tabIndex={-1}
+                  id={`command-option-${index}`}
                   aria-label={command.label}
-                  aria-selected={index === activeIndex}
+                  aria-selected={index === selected}
                   key={command.id}
-                  onMouseEnter={() => setActiveIndex(index)}
+                  onMouseMove={() => setActiveIndex(index)}
                   onClick={() => execute(command)}
                 >
                   <span>{command.label}</span>
@@ -178,7 +187,7 @@ export function CommandPalette({ commands, ref }: CommandPaletteProps) {
                 </button>
               ))}
               {filtered.length === 0 ? (
-                <p>No registered commands match this query.</p>
+                <p role="status">No registered commands match this query.</p>
               ) : null}
             </div>
           </div>
