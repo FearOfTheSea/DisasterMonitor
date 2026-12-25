@@ -2,12 +2,63 @@ import { formatTime } from '@/shared/model/localTime';
 import { COVERAGE_LABELS } from '@/shared/model/hazards';
 import { HAZARD_OPTIONS, sourceTimestamp } from './incidentPresentation';
 import type {
+  ActiveIncident,
   ActiveIncidentsSnapshot,
   DisasterIncidentCoverage,
   DisasterType,
   IncidentCoverageState,
 } from '@/features/incidents/model/activeIncidents';
 import { DataAgeBadge } from '@/shared/ui/DataAgeBadge';
+
+// A retrieval timestamp breaks ties but cannot establish publication time.
+function evidenceTime(source: ActiveIncident['source']) {
+  const value = source.updated_at ?? source.published_at;
+  return value ? Date.parse(value) : -Infinity;
+}
+
+function latestEvidence(records: ActiveIncident[]) {
+  const latest = new Map<string, ActiveIncident>();
+  for (const record of records) {
+    const source = record.source;
+    const previous = latest.get(source.source_id)?.source;
+    if (
+      !previous ||
+      evidenceTime(source) > evidenceTime(previous) ||
+      (evidenceTime(source) === evidenceTime(previous) &&
+        Date.parse(source.retrieved_at) > Date.parse(previous.retrieved_at))
+    ) {
+      latest.set(source.source_id, record);
+    }
+  }
+  return [...latest.values()];
+}
+
+function SourceAge({ record }: { record: ActiveIncident }) {
+  const { source } = record;
+  const timestamp = sourceTimestamp(record);
+  const dateOnly =
+    !source.updated_at && source.published_at && source.publication_precision === 'day';
+  return (
+    <div className="coverage-source-age">
+      <small>
+        {source.source_id} · {timestamp.label}:{' '}
+        {dateOnly
+          ? `${timestamp.value.slice(0, 10)} (date only)`
+          : formatTime(timestamp.value)}
+      </small>
+      {!dateOnly &&
+      source.source_age_seconds != null &&
+      (source.updated_at || source.published_at) ? (
+        <DataAgeBadge
+          kind="source"
+          label="Age at retrieval"
+          timestamp={timestamp.value}
+          ageSeconds={source.source_age_seconds}
+        />
+      ) : null}
+    </div>
+  );
+}
 
 function coverageFor(
   snapshot: ActiveIncidentsSnapshot,
@@ -96,17 +147,6 @@ export function IncidentCoverageStatus({
             const sourceRecords = snapshot.incidents.filter(
               (incident) => incident.disaster === definition.value,
             );
-            const timestamps = new Map<
-              string,
-              { label: string; value: string; ageSeconds: number | null | undefined }
-            >();
-            for (const incident of sourceRecords) {
-              const timestamp = sourceTimestamp(incident);
-              timestamps.set(incident.source.source_id, {
-                ...timestamp,
-                ageSeconds: incident.source.source_age_seconds,
-              });
-            }
             return (
               <article
                 key={definition.value}
@@ -127,17 +167,8 @@ export function IncidentCoverageStatus({
                     ? coverage.providers.join(', ')
                     : 'No providers reported'}
                 </small>
-                {[...timestamps].map(([sourceId, timestamp]) => (
-                  <div key={sourceId} className="coverage-source-age">
-                    <small>
-                      {sourceId} · {timestamp.label}: {formatTime(timestamp.value)}
-                    </small>
-                    <DataAgeBadge
-                      kind="source"
-                      timestamp={timestamp.value}
-                      ageSeconds={timestamp.ageSeconds}
-                    />
-                  </div>
+                {latestEvidence(sourceRecords).map((record) => (
+                  <SourceAge key={record.source.source_id} record={record} />
                 ))}
               </article>
             );

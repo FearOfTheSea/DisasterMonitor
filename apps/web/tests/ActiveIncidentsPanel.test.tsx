@@ -529,6 +529,79 @@ describe('ActiveIncidentsPanel', () => {
     expect(screen.getByText('Showing 1 of 265 incidents')).toBeVisible();
   });
 
+  it('shows the latest dated evidence per source regardless of incident order', () => {
+    const newer = {
+      ...INCIDENT,
+      source: { ...INCIDENT.source, source_age_seconds: 3600 },
+    };
+    const older = {
+      ...INCIDENT,
+      event_id: 'old',
+      source: {
+        ...INCIDENT.source,
+        updated_at: '2026-08-20T09:00:00+07:00',
+        source_age_seconds: 14400,
+      },
+    };
+    const undated = {
+      ...INCIDENT,
+      event_id: 'undated',
+      source: { ...INCIDENT.source, published_at: null, updated_at: null },
+    };
+    const props = {
+      snapshot: snapshot([]),
+      status: 'success' as const,
+      onSelectIncident: vi.fn(),
+      onRefresh: vi.fn(),
+    };
+    const view = render(
+      <ActiveIncidentsPanel
+        {...props}
+        coverageSnapshot={snapshot([newer, older, undated])}
+      />,
+    );
+    for (const order of [
+      [newer, older, undated],
+      [undated, older, newer],
+    ]) {
+      view.rerender(
+        <ActiveIncidentsPanel {...props} coverageSnapshot={snapshot(order)} />,
+      );
+      const age = view.container.querySelector('.coverage-source-age');
+      expect(age).toHaveTextContent('Source updated');
+      expect(age).toHaveTextContent('Age at retrieval');
+      expect(age).toHaveTextContent('1h 0m old');
+      expect(age?.querySelector('time')).toHaveAttribute(
+        'datetime',
+        INCIDENT.source.updated_at,
+      );
+    }
+  });
+
+  it('keeps date-only publication evidence free of inferred clock times', () => {
+    const dated = {
+      ...INCIDENT,
+      source: {
+        ...INCIDENT.source,
+        updated_at: null,
+        publication_precision: 'day' as const,
+        source_age_seconds: 7200,
+      },
+    };
+    const view = render(
+      <ActiveIncidentsPanel
+        snapshot={snapshot([])}
+        coverageSnapshot={snapshot([dated])}
+        status="success"
+        onSelectIncident={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    const age = view.container.querySelector('.coverage-source-age');
+    expect(age).toHaveTextContent('2026-08-20 (date only)');
+    expect(age).not.toHaveTextContent('2h 0m old');
+  });
+
   it('keeps coverage freshness from the unfiltered snapshot while filtering records', () => {
     const view = render(
       <ActiveIncidentsPanel
