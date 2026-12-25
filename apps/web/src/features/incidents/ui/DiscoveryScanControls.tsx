@@ -13,6 +13,7 @@ function scanTitle(
   run: DiscoveryScanResponse | undefined,
   submitting: boolean,
   reassessing: boolean,
+  gap: 'partial' | 'unavailable' | undefined,
 ) {
   if (submitting) return 'Updating reporting…';
   if (!run) return;
@@ -33,9 +34,7 @@ function scanTitle(
   }
   if (run.status === 'running') return 'Scanning the world…';
   if (run.status === 'incomplete') {
-    const coverage = run.snapshot.coverage;
-    if (coverage?.length && coverage.every((row) => row.state === 'unavailable'))
-      return 'Scan incomplete · coverage unavailable';
+    if (gap === 'unavailable') return 'Scan incomplete · coverage unavailable';
     return 'Scan incomplete' + retained;
   }
   if (run.failed_operations || run.truncated) {
@@ -81,10 +80,17 @@ export function DiscoveryScanControls({
   const reassessing = run?.status === 'running' && Boolean(run.reprocessed_from);
   const contextCount =
     run?.snapshot.incidents?.filter(isContextOnlyIncident).length ?? 0;
+  const coverage = run?.snapshot.coverage;
+  const gap =
+    coverage?.length && coverage.every((row) => row.state === 'unavailable')
+      ? 'unavailable'
+      : coverage?.some((row) => row.state === 'degraded' || row.state === 'unavailable')
+        ? 'partial'
+        : undefined;
   const title =
     restoreStatus === 'loading'
       ? 'Restoring saved scan…'
-      : scanTitle(run, submitting, reassessing);
+      : scanTitle(run, submitting, reassessing, gap);
   return (
     <section
       ref={controls}
@@ -149,6 +155,7 @@ export function DiscoveryScanControls({
         <CollectedReporting
           key={run.scan_id}
           scanId={run.scan_id}
+          gap={gap}
           revision={[
             run.status,
             run.reports_seen,
@@ -161,6 +168,7 @@ export function DiscoveryScanControls({
         <IndexedReporting
           key={`indexed:${run.scan_id}`}
           scanId={run.scan_id}
+          gap={gap}
           revision={[
             run.status,
             run.collection.pages_acquired,

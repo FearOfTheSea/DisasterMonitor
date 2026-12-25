@@ -8,6 +8,8 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+from pydantic import AnyHttpUrl
+
 from disaster_monitor.application.ports.indexed_reporting import (
     IndexedReportingObservation,
     IndexedReportingPage,
@@ -86,43 +88,56 @@ class SQLiteIndexedReportingReader:
             )
             observations: list[IndexedReportingObservation] = []
             last = None
+            unreadable = False
             for page, token, acquired, provider, payload in rows:
                 try:
                     document = json.loads(payload)
                     if not isinstance(document, dict):
                         raise ValueError
-                    leads = document.get("leads", [])
+                    leads = document.get("leads")
                     observed = datetime.fromtimestamp(acquired, UTC)
                     if not isinstance(leads, list):
                         raise ValueError
                 except (ValueError, TypeError, OverflowError, OSError, RecursionError):
+                    unreadable = True
                     _LOG.warning("Skipped unreadable index page %s", page)
                     continue
                 warned = False
                 for index, value in enumerate(leads):
                     if page == position.page and index <= position.item:
                         continue
-                    if query and isinstance(value, dict):
-                        text = " ".join(
-                            str(value.get(key) or "") for key in _SEARCH_FIELDS
-                        )
-                        if query not in text.casefold():
-                            continue
                     try:
                         item = NEWS_FEED_ITEM.validate_python(value)
+                        link = AnyHttpUrl(item.canonical_url)
+                        if link.username or link.password:
+                            raise ValueError
                     except ValueError:
+                        unreadable = True
                         if not warned:
                             _LOG.warning(
                                 "Skipped unreadable entries on index page %s", page
                             )
                             warned = True
                         continue
+                    if query:
+                        text = " ".join(
+                            getattr(item, key) or "" for key in _SEARCH_FIELDS
+                        )
+                        if query not in text.casefold():
+                            continue
                     if len(observations) == limit:
-                        return IndexedReportingPage(tuple(observations), snapshot, last)
+                        return IndexedReportingPage(
+                            tuple(observations),
+                            snapshot,
+                            last,
+                            unreadable_entries=unreadable,
+                        )
                     observations.append(
                         IndexedReportingObservation(
                             f"{token}:{index}", provider, observed, item
                         )
                     )
                     last = IndexReportingPosition(page, index)
-            return IndexedReportingPage(tuple(observations), snapshot, None)
+            return IndexedReportingPage(
+                tuple(observations), snapshot, None, unreadable_entries=unreadable
+            )

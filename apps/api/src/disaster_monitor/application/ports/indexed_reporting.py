@@ -32,6 +32,7 @@ class IndexedReportingPage:
     observations: tuple[IndexedReportingObservation, ...]
     snapshot: IndexReportingSnapshot
     next_position: IndexReportingPosition | None
+    unreadable_entries: bool = False
 
 
 class IndexedReportingReader(Protocol):

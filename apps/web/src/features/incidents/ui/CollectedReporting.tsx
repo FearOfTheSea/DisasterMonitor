@@ -17,9 +17,11 @@ const ELIGIBILITY = {
 
 export function CollectedReporting({
   scanId,
+  gap,
   revision,
 }: {
   scanId: string;
+  gap?: 'partial' | 'unavailable';
   revision?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -141,7 +143,14 @@ export function CollectedReporting({
                 Scan advanced. Reload collected reports to check for updates.
               </p>
             ) : null}
-            {last && !stale && !items.length ? (
+            {last && !stale && !items.length && gap ? (
+              <p role="status">
+                {gap === 'unavailable'
+                  ? 'Coverage unavailable.'
+                  : 'Coverage incomplete.'}
+              </p>
+            ) : null}
+            {last && !stale && gap !== 'unavailable' && !items.length ? (
               <p>No retained reports in this selection.</p>
             ) : null}
             <div className="collected-reporting-list">

@@ -174,3 +174,51 @@ it.each(['duplicate', 'cursor'])(
     expect(screen.getAllByRole('link', { name: /Local Daily:/ })).toHaveLength(2);
   },
 );
+
+it('distinguishes unreadable index data from an empty search and clears the notice after a clean search', async () => {
+  const result = (unreadable_entries: boolean) =>
+    Response.json({
+      items: [],
+      query: '',
+      snapshot: 'first',
+      next_cursor: null,
+      unreadable_entries,
+    });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValueOnce(result(true)).mockResolvedValueOnce(result(false)),
+  );
+  render(<IndexedReporting {...props} />);
+  fireEvent.click(screen.getByText('Inspect indexed reporting'));
+  await screen.findByText('0 index observations loaded.');
+  const empty = 'No matching index observations in this scan.';
+  expect(screen.queryByText(empty)).toBeNull();
+  expect(screen.getByText(/some index entries could not be read/i)).toBeVisible();
+  fireEvent.click(screen.getByText('Search index entries'));
+  await screen.findByText(empty);
+  expect(screen.queryByText(/some index entries could not be read/i)).toBeNull();
+});
+
+it('keeps partial coverage visible alongside later readable pages', async () => {
+  const result = (id: string, next_cursor: string | null) =>
+    Response.json({
+      items: [{ ...item, observation_id: id }],
+      query: '',
+      snapshot: 'first',
+      next_cursor,
+      unreadable_entries: !!next_cursor,
+    });
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValueOnce(result('a', 'next'))
+      .mockResolvedValueOnce(result('b', null)),
+  );
+  render(<IndexedReporting {...props} />);
+  fireEvent.click(screen.getByText('Inspect indexed reporting'));
+  fireEvent.click(await screen.findByText('Load more index entries'));
+  await screen.findByText('2 index observations loaded.');
+  expect(screen.getByText(/some index entries could not be read/i)).toBeVisible();
+  expect(screen.getAllByRole('link')).toHaveLength(2);
+});

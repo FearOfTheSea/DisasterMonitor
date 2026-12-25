@@ -38,6 +38,7 @@ class IndexedReportingResponse(BaseModel):
     query: str
     snapshot: str
     next_cursor: str | None
+    unreadable_entries: bool = False
 
 
 def service(request: Request) -> IndexedReportingQueries:
@@ -77,4 +78,5 @@ async def indexed_reporting(
         query=page.query,
         snapshot=page.snapshot,
         next_cursor=page.next_cursor,
+        unreadable_entries=page.unreadable_entries,
     )

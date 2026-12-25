@@ -4654,6 +4654,9 @@ const apiSchemas = {
       snapshot: {
         type: 'string',
       },
+      unreadable_entries: {
+        type: 'boolean',
+      },
     },
     required: ['items', 'query', 'snapshot', 'next_cursor'],
     type: 'object',
@@ -9108,6 +9111,7 @@ export type IndexedReportingResponse = {
   next_cursor: string | null;
   query: string;
   snapshot: string;
+  unreadable_entries?: boolean;
 };
 
 export type InfrastructureAsset = {

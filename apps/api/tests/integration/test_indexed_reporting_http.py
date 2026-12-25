@@ -306,3 +306,53 @@ async def test_corrupt_pages_and_entries_do_not_hide_or_renumber_valid_observati
     assert "unreadable" in caplog.text and item.title not in caplog.text
     with sqlite3.connect(path) as db:
         assert list(db.iterdump()) == before
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"{", b"{}", b'{"leads":[null]}', b'{"leads":[{"title":"missing attribution"}]}'],
+)
+async def test_unreadable_index_is_distinct_from_an_empty_search(retained, payload):
+    client, _, run, other, path, _ = retained
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE pages SET page=? WHERE rowid=(SELECT MIN(rowid) FROM pages)",
+            (payload,),
+        )
+    for scan, partial in ((run, True), (other, False)):
+        result = await client.get(
+            f"/api/v1/discovery-scans/{scan.scan_id}/indexed-reporting",
+            params={"query": "unmatched"},
+        )
+        assert result.status_code == 200
+        assert result.json()["items"] == []
+        assert result.json()["unreadable_entries"] is partial
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://",
+        "https://bad host/entry",
+        "https://user@example.org/story",
+        "https://example.org:99999/story",
+    ],
+)
+async def test_invalid_index_links_do_not_hide_valid_neighbors(retained, url):
+    client, _, run, _, path, _ = retained
+    with sqlite3.connect(path) as db:
+        token, payload = db.execute(
+            "SELECT token,page FROM pages ORDER BY rowid LIMIT 1"
+        ).fetchone()
+        document = json.loads(payload)
+        document["leads"][0]["canonical_url"] = url
+        db.execute(
+            "UPDATE pages SET page=? WHERE token=?", (json.dumps(document), token)
+        )
+    response = await client.get(
+        f"/api/v1/discovery-scans/{run.scan_id}/indexed-reporting"
+    )
+    data = response.json()
+    assert data["items"][0]["observation_id"] == f"{token}:1"
+    assert len(data["items"]) == 25 and data["next_cursor"]
+    assert data["unreadable_entries"] is True

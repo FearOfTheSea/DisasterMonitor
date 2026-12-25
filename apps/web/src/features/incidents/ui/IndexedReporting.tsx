@@ -19,11 +19,13 @@ const time = (value: string | null) =>
 
 export function IndexedReporting({
   scanId,
+  gap,
   revision,
   intervalStart,
   intervalEnd,
 }: {
   scanId: string;
+  gap?: 'partial' | 'unavailable';
   revision?: string;
   intervalStart: string;
   intervalEnd: string;
@@ -38,6 +40,7 @@ export function IndexedReporting({
   const [loadedRevision, setLoadedRevision] = useState(revision);
   const last = pages.at(-1);
   const stale = Boolean(last) && loadedRevision !== revision;
+  const unreadable = pages.some((page) => page.unreadable_entries);
   const items = pages.flatMap((page) => page.items);
 
   useEffect(() => {
@@ -154,7 +157,19 @@ export function IndexedReporting({
             {stale ? (
               <p role="status">Scan advanced. Search again to check for updates.</p>
             ) : null}
-            {last && !stale && !items.length ? (
+            {unreadable ? (
+              <p role="status">
+                Some index entries could not be read. Results may be incomplete.
+              </p>
+            ) : null}
+            {last && !stale && !unreadable && !items.length && gap ? (
+              <p role="status">
+                {gap === 'unavailable'
+                  ? 'Coverage unavailable.'
+                  : 'Coverage incomplete.'}
+              </p>
+            ) : null}
+            {last && !stale && gap !== 'unavailable' && !unreadable && !items.length ? (
               <p>No matching index observations in this scan.</p>
             ) : null}
             <div className="collected-reporting-list">

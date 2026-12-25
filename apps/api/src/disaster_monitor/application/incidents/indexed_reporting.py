@@ -23,6 +23,7 @@ class IndexedReportingResult:
     query: str
     snapshot: str
     next_cursor: str | None
+    unreadable_entries: bool = False
 
 
 class IndexedReportingQueries:
@@ -61,6 +62,7 @@ class IndexedReportingQueries:
             _encode([*identity, page.next_position.page, page.next_position.item])
             if page.next_position is not None
             else None,
+            unreadable_entries=page.unreadable_entries,
         )
 
 

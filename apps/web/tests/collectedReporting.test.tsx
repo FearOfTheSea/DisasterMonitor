@@ -480,3 +480,52 @@ it('keeps text attributed to another publisher out of a collected report', async
   expect(await screen.findByRole('alert')).toHaveTextContent(/does not match/i);
   expect(screen.queryByText(text)).toBeNull();
 });
+
+it.each(['unavailable', 'degraded'] as const)(
+  'carries %s scan coverage into both empty evidence dialogs',
+  async (state) => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ items: [], query: '', snapshot: 'initial', next_cursor: null }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          items: [],
+          version: 'a'.repeat(64),
+          offset: 0,
+          total: 0,
+          next_offset: null,
+          unlinked_only: true,
+        }),
+      );
+    vi.stubGlobal('fetch', fetcher);
+    const result = {
+      ...run,
+      reports_seen: 0,
+      collection: { state: 'partial' },
+      snapshot: { incidents: [], coverage: [{ disaster: 'flood', state }] },
+    } as unknown as DiscoveryScanResponse;
+    render(
+      <DiscoveryScanControls
+        days={7}
+        onDaysChange={vi.fn()}
+        onScan={vi.fn()}
+        run={result}
+      />,
+    );
+    for (const label of ['indexed reporting', 'collected reporting']) {
+      fireEvent.click(screen.getByText('Inspect ' + label));
+      const dialog = within(screen.getByRole('dialog'));
+      await dialog.findByText(/loaded\./);
+      expect(
+        dialog.getByText(
+          state === 'unavailable' ? 'Coverage unavailable.' : 'Coverage incomplete.',
+        ),
+      ).toBeVisible();
+      if (state === 'unavailable')
+        expect(dialog.queryByText(/No matching|No retained/)).toBeNull();
+      fireEvent.click(dialog.getByText('Close ' + label));
+    }
+  },
+);
