@@ -782,3 +782,31 @@ it('preserves event periods and publication-only dates in cards and print', asyn
     container.querySelector('.incident-card time[datetime="2026-08-20"]'),
   ).toHaveTextContent('Reported: 2026-08-20 (date only)');
 });
+
+it('keeps source disclosures with their own report when same-country rows reorder', async () => {
+  const user = userEvent.setup();
+  const second = {
+    ...INCIDENT,
+    source: { ...INCIDENT.source, source_id: 'second', publisher: 'Regional Daily' },
+  };
+  const panel = (items: ActiveIncident[]) => (
+    <ActiveIncidentsPanel
+      snapshot={snapshot(items)}
+      status="success"
+      onSelectIncident={vi.fn()}
+      onRefresh={vi.fn()}
+    />
+  );
+  const { rerender, container } = render(panel([INCIDENT, second]));
+  await user.click(screen.getAllByText('Source details')[0]);
+  rerender(panel([second, INCIDENT]));
+  expect(container.querySelector('.incident-card details[open]')).toHaveTextContent(
+    'Fixture Fire Authority',
+  );
+  expect(
+    screen.getByRole('button', { name: /Focus Japan on map.*Regional Daily/ }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole('button', { name: /Focus Japan on map.*Fixture Fire Authority/ }),
+  ).toBeVisible();
+});

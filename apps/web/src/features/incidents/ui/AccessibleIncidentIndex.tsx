@@ -1,3 +1,4 @@
+import { incidentIdentity } from '@/features/incidents/model/incidentIdentity';
 import { timeWithFallback } from '@/shared/model/localTime';
 import {
   ActiveIncident,
@@ -45,7 +46,7 @@ export function AccessibleIncidentIndex({
           </thead>
           <tbody>
             {incidents.map((incident) => (
-              <tr key={`${incident.disaster}:${incident.event_id}`}>
+              <tr key={incidentIdentity(incident)}>
                 <th scope="row">{displayActiveIncidentCountry(incident)}</th>
                 <td>{disasterLabel(incident.disaster)}</td>
                 <td>{activityStatusLabel(incident.activity_status)}</td>

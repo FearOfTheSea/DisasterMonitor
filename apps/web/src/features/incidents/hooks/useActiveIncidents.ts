@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { incidentIdentity } from '@/features/incidents/model/incidentIdentity';
 import { fetchActiveIncidents } from '@/features/incidents/api/incidentsClient';
 import { toActiveIncidentsSnapshot } from '@/features/incidents/api/incidentResponse';
 import type {
@@ -77,15 +78,6 @@ function errorMessage(caught: unknown): string {
   return caught instanceof Error
     ? caught.message
     : 'Active incidents could not be loaded.';
-}
-
-function incidentIdentity(incident: ActiveIncident): string {
-  return [
-    incident.event_id,
-    incident.physical_event_id ?? '',
-    incident.source.source_id,
-    incident.observation_kind ?? '',
-  ].join('|');
 }
 
 function appendUnique(

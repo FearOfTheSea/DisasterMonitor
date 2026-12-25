@@ -2,6 +2,7 @@
 
 import { IncidentTime } from './IncidentTime';
 
+import { incidentIdentity } from '@/features/incidents/model/incidentIdentity';
 import { timeWithFallback } from '@/shared/model/localTime';
 import { useState, type ReactNode } from 'react';
 
@@ -194,6 +195,11 @@ export function ActiveIncidentsPanel({
           .some((value) => value.toLocaleLowerCase().includes(query)),
       );
   const incidents = matching.filter((incident) => !isContextOnlyIncident(incident));
+  const titleCounts = new Map<string, number>();
+  for (const incident of incidents) {
+    const title = displayActiveIncidentCountry(incident);
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+  }
   const context = matching.filter(isContextOnlyIncident);
   const updateSearch = (value: string) => {
     setLocalSearch(value);
@@ -280,7 +286,7 @@ export function ActiveIncidentsPanel({
               evidence. They do not establish a current physical occurrence.
             </p>
             {context.slice(0, contextLimit).map((item) => (
-              <article key={item.event_id}>
+              <article key={incidentIdentity(item)}>
                 <button
                   type="button"
                   aria-label={`Inspect retained ${item.location}`}
@@ -367,7 +373,7 @@ export function ActiveIncidentsPanel({
               </p>
               <ul>
                 {snapshot.observations?.slice(0, 5).map((observation) => (
-                  <li key={`${observation.source.source_id}:${observation.event_id}`}>
+                  <li key={incidentIdentity(observation)}>
                     <span>
                       {observationKindLabel(observation)} ·{' '}
                       {formatObservationPeriod(observation)}
@@ -433,23 +439,27 @@ export function ActiveIncidentsPanel({
               </div>
             ) : (
               <div className="incident-list">
-                {incidents.map((incident) => {
+                {incidents.map((incident, index) => {
                   const timestamp = sourceTimestamp(incident);
                   const title = displayActiveIncidentCountry(incident);
                   const context = displayActiveIncidentContext(incident);
+                  const action =
+                    snapshot.publication_scan && !incident.geometry
+                      ? `Inspect ${title}`
+                      : `Focus ${title} on map`;
                   const provisional =
                     incident.verification_status === 'provisional_news_detected';
                   return (
                     <article
-                      key={`${incident.disaster}:${incident.event_id}`}
+                      key={incidentIdentity(incident)}
                       className={`incident-card incident-card-${incident.disaster}${selectedIncidentId === incident.event_id ? ' incident-card-selected' : ''}`}
                     >
                       <button
                         type="button"
                         aria-label={
-                          snapshot.publication_scan && !incident.geometry
-                            ? `Inspect ${title}`
-                            : `Focus ${title} on map`
+                          (titleCounts.get(title) ?? 0) > 1
+                            ? `${action}, ${disasterLabel(incident.disaster)}, ${incident.source.publisher}, record ${index + 1}`
+                            : action
                         }
                         aria-pressed={selectedIncidentId === incident.event_id}
                         onClick={() => onSelectIncident(incident.event_id)}
