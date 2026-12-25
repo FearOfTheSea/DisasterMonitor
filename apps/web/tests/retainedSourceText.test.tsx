@@ -143,3 +143,39 @@ it.each([
     expect(vi.mocked(fetchRetainedReporting).mock.calls[2][2]).toBe(0);
   },
 );
+
+it.each([0, 18])(
+  'can retry a stalled read at offset %i after hiding the text',
+  async (offset) => {
+    const fetcher = vi.mocked(fetchRetainedReporting);
+    if (offset) fetcher.mockResolvedValueOnce(page);
+    fetcher
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({
+        ...page,
+        offset,
+        text: 'Recovered text.',
+        next_offset: null,
+      });
+    render(<RetainedSourceText incidentId="event" captureId="one" />);
+    const open = () =>
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Read retained source text' }),
+      );
+    open();
+    if (offset)
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Read more source text' }),
+      );
+    const signal = fetcher.mock.calls.at(-1)?.[3];
+    fireEvent.click(screen.getByRole('button', { name: 'Hide retained source text' }));
+    expect(signal?.aborted).toBe(true);
+    open();
+    if (offset) {
+      expect(screen.getByText('Regional account.')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Read more source text' }));
+    }
+    expect(fetcher.mock.calls.at(-1)?.[2]).toBe(offset);
+    expect(await screen.findByText(/Recovered text/)).toBeVisible();
+  },
+);

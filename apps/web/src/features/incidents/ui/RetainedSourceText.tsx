@@ -84,7 +84,13 @@ export function RetainedSourceText({
         aria-expanded={expanded}
         onClick={() => {
           setExpanded(!expanded);
-          if (!expanded && !pages.length && !error) void load();
+          if (expanded) {
+            pending.current?.abort();
+            pending.current = null;
+            setLoading(false);
+          } else if (!pages.length && !error) {
+            void load();
+          }
         }}
       >
         {expanded ? 'Hide retained source text' : 'Read retained source text'}
