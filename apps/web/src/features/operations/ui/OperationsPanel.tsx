@@ -11,12 +11,7 @@ import {
   recordOperatorReview,
   requestCountryCatalogUpdate,
 } from '@/features/operations/api/operationsClient';
-import type {
-  CountryCatalogStatus,
-  EvidenceSnapshot,
-  ProviderBudget,
-  ProviderFreshness,
-} from '@/shared/types/operations';
+import type { ProviderFreshness } from '@/shared/types/operations';
 import type {
   ActiveIncident,
   ActiveIncidentsSnapshot,
@@ -83,16 +78,22 @@ export function OperationsPanel({
   displayedCorrelations = [],
   section = 'all',
 }: OperationsPanelProps) {
-  const [providers, setProviders] = useState<ProviderFreshness[]>([]);
-  const [budgets, setBudgets] = useState<ProviderBudget[]>([]);
-  const [history, setHistory] = useState<EvidenceSnapshot[]>([]);
-  const [countryCatalog, setCountryCatalog] = useState<CountryCatalogStatus | null>(
-    null,
+  const health = useOperationRead(
+    section === 'all' || section === 'source-health',
+    fetchProviderFreshness,
   );
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [rationale, setRationale] = useState('');
-  const [reviewStatus, setReviewStatus] = useState<string | null>(null);
+  const snapshots = useOperationRead(
+    section === 'all' || section === 'evidence-history',
+    fetchEvidenceHistory,
+  );
+  const maintenance = section === 'all' || section === 'maintenance';
+  const catalog = useOperationRead(maintenance, fetchCountryCatalogStatus);
+  const ledger = useOperationRead(maintenance, fetchProviderBudgets);
+  const providers = health.data ?? [];
+  const history = snapshots.data ?? [];
+  const budgets = ledger.data ?? [];
+  const countryCatalog = catalog.data;
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [catalogUpdating, setCatalogUpdating] = useState(false);
   const [watchRefreshToken, setWatchRefreshToken] = useState(0);
   const handleWatchDataChange = useCallback(
@@ -109,66 +110,17 @@ export function OperationsPanel({
     { fresh: 0, stale: 0, unavailable: 0, never_ingested: 0 },
   );
 
-  const refresh = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [nextProviders, nextHistory, nextCatalog, nextBudgets] = await Promise.all([
-        fetchProviderFreshness(signal),
-        fetchEvidenceHistory(signal),
-        fetchCountryCatalogStatus(signal),
-        fetchProviderBudgets(signal),
-      ]);
-      setProviders(nextProviders);
-      setHistory(nextHistory);
-      setCountryCatalog(nextCatalog);
-      setBudgets(nextBudgets ?? []);
-    } catch (caught) {
-      if (!(caught instanceof DOMException && caught.name === 'AbortError')) {
-        setError(caught instanceof Error ? caught.message : 'Operations data failed.');
-      }
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!['all', 'source-health', 'evidence-history', 'maintenance'].includes(section))
-      return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => void refresh(controller.signal), 0);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [refresh, section]);
-
   async function updateCountryCatalog() {
     setCatalogUpdating(true);
-    setError(null);
+    setUpdateError(null);
     try {
-      setCountryCatalog(await requestCountryCatalogUpdate());
+      catalog.accept(await requestCountryCatalogUpdate());
     } catch (caught) {
-      setError(
+      setUpdateError(
         caught instanceof Error ? caught.message : 'Country catalog update failed.',
       );
     } finally {
       setCatalogUpdating(false);
-    }
-  }
-
-  async function submitReview(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!evidenceStateVersion || !rationale.trim()) return;
-    setReviewStatus('Recording review…');
-    try {
-      const result = await recordOperatorReview(evidenceStateVersion, rationale.trim());
-      setReviewStatus(`Review recorded for ${result.operator_id}.`);
-      setRationale('');
-    } catch (caught) {
-      setReviewStatus(
-        caught instanceof Error ? caught.message : 'The review could not be recorded.',
-      );
     }
   }
 
@@ -222,23 +174,6 @@ export function OperationsPanel({
             section={section === 'bookmarks' ? 'bookmarks' : 'workspace'}
           />
         )}
-        {loading &&
-          ['all', 'source-health', 'evidence-history', 'maintenance'].includes(
-            section,
-          ) && (
-            <div className="operations-loading" role="status">
-              <span className="loading-indicator" aria-hidden="true" />
-              <span>Loading operational evidence…</span>
-            </div>
-          )}
-        {error &&
-          ['all', 'source-health', 'evidence-history', 'maintenance'].includes(
-            section,
-          ) && (
-            <div className="assistant-error" role="alert">
-              {error}
-            </div>
-          )}
         {(section === 'all' || section === 'maintenance') && (
           <section className="operations-section">
             <div className="operations-heading">
@@ -246,11 +181,22 @@ export function OperationsPanel({
               <button
                 type="button"
                 onClick={() => void updateCountryCatalog()}
-                disabled={loading || catalogUpdating}
+                disabled={catalog.loading || catalogUpdating}
               >
                 {catalogUpdating ? 'Updating countries…' : 'Update countries now'}
               </button>
             </div>
+            {updateError && <p role="alert">{updateError}</p>}
+            <ReadStatus state={catalog} label="country catalog" />
+            {catalog.error && (
+              <button
+                type="button"
+                disabled={catalogUpdating}
+                onClick={catalog.refresh}
+              >
+                Retry catalog status
+              </button>
+            )}
             {countryCatalog ? (
               <div className="catalog-status">
                 <div>
@@ -276,9 +222,7 @@ export function OperationsPanel({
                   </small>
                 ))}
               </div>
-            ) : (
-              !loading && <p>Country catalog status is unavailable.</p>
-            )}
+            ) : null}
           </section>
         )}
         {(section === 'all' || section === 'source-health') && (
@@ -287,13 +231,14 @@ export function OperationsPanel({
               <h3>Source health &amp; coverage</h3>
               <button
                 type="button"
-                onClick={() => void refresh()}
-                disabled={loading}
+                onClick={health.refresh}
+                aria-disabled={health.loading}
                 aria-label="Refresh source health"
               >
                 Refresh
               </button>
             </div>
+            <ReadStatus state={health} label="source health" />
             {providers.length > 0 && (
               <div className="provider-summary" aria-label="Source health summary">
                 <span>Sources {providers.length}</span>
@@ -355,7 +300,7 @@ export function OperationsPanel({
                   )}
                 </article>
               ))}
-              {!loading && !error && providers.length === 0 && (
+              {!health.loading && !health.error && providers.length === 0 && (
                 <p className="provider-empty">
                   No provider freshness records are available.
                 </p>
@@ -370,8 +315,17 @@ export function OperationsPanel({
                 <h3>Provider budget ledger</h3>
                 <p>Reserved work is visible before requests are sent upstream.</p>
               </div>
+              <button
+                type="button"
+                onClick={ledger.refresh}
+                aria-label="Refresh provider budgets"
+                aria-disabled={ledger.loading}
+              >
+                Refresh
+              </button>
             </div>
-            {!loading && !error && budgets.length === 0 ? (
+            <ReadStatus state={ledger} label="provider budgets" />
+            {!ledger.loading && !ledger.error && budgets.length === 0 ? (
               <p>No provider budget windows are active.</p>
             ) : (
               <div className="provider-budget-grid">
@@ -400,8 +354,19 @@ export function OperationsPanel({
         )}
         {(section === 'all' || section === 'evidence-history') && (
           <section className="operations-section">
-            <h3>Latest immutable snapshots</h3>
-            {!loading && !error && history.length === 0 ? (
+            <div className="operations-heading">
+              <h3>Latest immutable snapshots</h3>
+              <button
+                type="button"
+                onClick={snapshots.refresh}
+                aria-label="Refresh evidence history"
+                aria-disabled={snapshots.loading}
+              >
+                Refresh
+              </button>
+            </div>
+            <ReadStatus state={snapshots} label="evidence history" />
+            {!snapshots.loading && !snapshots.error && history.length === 0 ? (
               <p>No source snapshots have been admitted in this runtime.</p>
             ) : (
               <div className="snapshot-list">
@@ -425,35 +390,144 @@ export function OperationsPanel({
             )}
           </section>
         )}
-        {(section === 'all' || section === 'evidence-history') && (
-          <section className="operations-section">
-            <h3>Record bounded review</h3>
-            <p>
-              This records that an evidence state was reviewed. It does not issue a
-              public warning or operational command.
-            </p>
-            {evidenceStateVersion ? (
-              <form className="review-form" onSubmit={submitReview}>
-                <small>State: {evidenceStateVersion}</small>
-                <textarea
-                  aria-label="Review rationale"
-                  value={rationale}
-                  onChange={(event) => setRationale(event.target.value)}
-                  maxLength={2000}
-                  rows={3}
-                  placeholder="Describe the evidence and freshness checked."
-                />
-                <button type="submit" disabled={!rationale.trim()}>
-                  Record review
-                </button>
-              </form>
-            ) : (
-              <p>Run an evidence-backed investigation before recording a review.</p>
-            )}
-            {reviewStatus && <p role="status">{reviewStatus}</p>}
-          </section>
-        )}
+        <EvidenceReview
+          key={evidenceStateVersion}
+          version={evidenceStateVersion}
+          active={section === 'all' || section === 'evidence-history'}
+        />
       </div>
     </aside>
+  );
+}
+
+function useOperationRead<T>(
+  active: boolean,
+  read: (signal?: AbortSignal) => Promise<T>,
+) {
+  const [data, setData] = useState<T>();
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const accept = useCallback((value: T) => {
+    setData(value);
+    setError(undefined);
+  }, []);
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      setLoading(true);
+      setError(undefined);
+      try {
+        const next = await read(signal);
+        if (!signal.aborted) accept(next);
+      } catch (caught) {
+        if (!signal.aborted)
+          setError(caught instanceof Error ? caught.message : 'Request failed.');
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }
+    const timer = window.setTimeout(() => void load(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [active, read, revision, accept]);
+  function refresh() {
+    if (loading) return;
+    setLoading(true);
+    setRevision((current) => current + 1);
+  }
+  return { data, error, loading, refresh, accept };
+}
+
+function ReadStatus({
+  state,
+  label,
+}: {
+  state: { loading: boolean; error?: string; data: unknown };
+  label: string;
+}) {
+  if (state.loading)
+    return (
+      <div className="operations-loading" role="status">
+        <span className="loading-indicator" aria-hidden="true" />
+        Loading {label}…
+      </div>
+    );
+  if (!state.error) return null;
+  return (
+    <div className="assistant-error" role="alert">
+      Could not load {label}. {state.error}
+      {state.data !== undefined ? ' Showing previously loaded data.' : ''}
+    </div>
+  );
+}
+
+function EvidenceReview({ version, active }: { version?: string; active: boolean }) {
+  const [rationale, setRationale] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  async function submitReview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!version || saving || !rationale.trim()) return;
+    setSaving(true);
+    setStatus('Recording review…');
+    setError('');
+    try {
+      const result = await recordOperatorReview(version, rationale.trim());
+      if (
+        result?.state_version !== version ||
+        result.decision !== 'reviewed' ||
+        !result.operator_id
+      ) {
+        throw new Error(
+          'Review confirmation did not match this evidence state. Check the recorded action before retrying.',
+        );
+      }
+      setStatus(`Review recorded for ${result.operator_id}.`);
+      setRationale('');
+    } catch (caught) {
+      setStatus('');
+      setError(
+        caught instanceof Error ? caught.message : 'The review could not be recorded.',
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+  if (!active) return null;
+  return (
+    <section className="operations-section">
+      <h3>Record bounded review</h3>
+      <p>
+        This records that an evidence state was reviewed. It does not issue a public
+        warning or operational command.
+      </p>
+      {version ? (
+        <form className="review-form" onSubmit={submitReview}>
+          <small>State: {version}</small>
+          <textarea
+            aria-label="Review rationale"
+            readOnly={saving}
+            value={rationale}
+            onChange={(event) => setRationale(event.target.value)}
+            maxLength={2000}
+            rows={3}
+            placeholder="Describe the evidence and freshness checked."
+          />
+          <button type="submit" disabled={saving || !rationale.trim()}>
+            Record review
+          </button>
+          {status && <p role="status">{status}</p>}
+          {error && <p role="alert">{error}</p>}
+        </form>
+      ) : (
+        <p>Run an evidence-backed investigation before recording a review.</p>
+      )}
+    </section>
   );
 }

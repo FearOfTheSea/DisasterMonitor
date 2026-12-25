@@ -46,6 +46,7 @@ describe('OperationsPanel', () => {
   afterEach(() => cleanup());
 
   beforeEach(() => {
+    vi.clearAllMocks();
     vi.mocked(fetchProviderFreshness).mockResolvedValue([
       {
         source_id: 'global-warnings-vietnam-warnings',
@@ -238,5 +239,160 @@ describe('OperationsPanel', () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Refresh source health' }));
     expect(fetchProviderFreshness).toHaveBeenCalled();
+  });
+
+  it('loads evidence history without touching maintenance or health endpoints', async () => {
+    render(
+      <OperationsPanel
+        section="evidence-history"
+        onClose={vi.fn()}
+        onSelectWatchIncident={vi.fn()}
+      />,
+    );
+    await screen.findByText('Content retained');
+    expect(fetchEvidenceHistory).toHaveBeenCalledOnce();
+    expect(fetchCountryCatalogStatus).not.toHaveBeenCalled();
+    expect(fetchProviderBudgets).not.toHaveBeenCalled();
+    expect(fetchProviderFreshness).not.toHaveBeenCalled();
+  });
+
+  it('refreshes evidence history after an outage without submitting the draft review', async () => {
+    vi.mocked(fetchEvidenceHistory).mockRejectedValueOnce(
+      new Error('History offline.'),
+    );
+    render(
+      <OperationsPanel
+        section="evidence-history"
+        evidenceStateVersion="v1"
+        onClose={vi.fn()}
+        onSelectWatchIncident={vi.fn()}
+      />,
+    );
+    const user = userEvent.setup();
+    await screen.findByRole('alert');
+    expect(screen.queryByText(/No source snapshots/)).toBeNull();
+    await user.type(screen.getByLabelText('Review rationale'), 'Checked timestamps');
+    await user.click(screen.getByRole('button', { name: 'Refresh evidence history' }));
+    await screen.findByText('Content retained');
+    expect(screen.getByLabelText('Review rationale')).toHaveValue('Checked timestamps');
+    expect(recordOperatorReview).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps catalog details when budgets fail and retries only the budget read', async () => {
+    vi.mocked(fetchProviderBudgets).mockRejectedValueOnce(new Error('Budget offline.'));
+    render(
+      <OperationsPanel
+        section="maintenance"
+        onClose={vi.fn()}
+        onSelectWatchIncident={vi.fn()}
+      />,
+    );
+    await screen.findByRole('alert');
+    expect(screen.getByText('242 active countries')).toBeVisible();
+    expect(screen.queryByText(/No provider budget windows/)).toBeNull();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Refresh provider budgets' }),
+    );
+    await screen.findByText('No provider budget windows are active.');
+    expect(fetchCountryCatalogStatus).toHaveBeenCalledOnce();
+    expect(fetchProviderBudgets).toHaveBeenCalledTimes(2);
+    expect(requestCountryCatalogUpdate).not.toHaveBeenCalled();
+  });
+
+  it('does not accept an old manual refresh after leaving and reopening source health', async () => {
+    const props = { onClose: vi.fn(), onSelectWatchIncident: vi.fn() };
+    const view = render(<OperationsPanel {...props} section="source-health" />);
+    await screen.findByText('Status: fresh');
+    const old = Promise.withResolvers<never[]>();
+    vi.mocked(fetchProviderFreshness).mockReturnValueOnce(old.promise);
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Refresh source health' }),
+    );
+    await waitFor(() => expect(fetchProviderFreshness).toHaveBeenCalledTimes(2));
+    const signal = vi.mocked(fetchProviderFreshness).mock.calls[1][0];
+    view.rerender(<OperationsPanel {...props} section="evidence-history" />);
+    await screen.findByText('Content retained');
+    expect(signal?.aborted).toBe(true);
+    view.rerender(<OperationsPanel {...props} section="source-health" />);
+    await waitFor(() => expect(fetchProviderFreshness).toHaveBeenCalledTimes(3));
+    old.resolve([]);
+    await waitFor(() => expect(screen.getByText('Status: fresh')).toBeVisible());
+  });
+
+  it('does not submit twice or clear a review while it is being recorded', async () => {
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<never>();
+    vi.mocked(recordOperatorReview).mockReturnValueOnce(pending.promise);
+    render(
+      <OperationsPanel
+        section="evidence-history"
+        evidenceStateVersion="v1"
+        onClose={vi.fn()}
+        onSelectWatchIncident={vi.fn()}
+      />,
+    );
+    const text = screen.getByLabelText('Review rationale');
+    await user.type(text, 'Checked timestamps');
+    await user.dblClick(screen.getByRole('button', { name: 'Record review' }));
+    expect(recordOperatorReview).toHaveBeenCalledOnce();
+    expect(text).toHaveAttribute('readonly');
+    pending.reject(new Error('Review failed.'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Review failed.');
+    expect(text).toHaveValue('Checked timestamps');
+    expect(text).not.toHaveAttribute('readonly');
+  });
+
+  it('keeps a rationale tied to the evidence state it was written against', async () => {
+    const props = { onClose: vi.fn(), onSelectWatchIncident: vi.fn() };
+    const view = render(
+      <OperationsPanel
+        {...props}
+        section="evidence-history"
+        evidenceStateVersion="v1"
+      />,
+    );
+    await userEvent.type(screen.getByLabelText('Review rationale'), 'For v1 only');
+    view.rerender(
+      <OperationsPanel
+        {...props}
+        section="evidence-history"
+        evidenceStateVersion="v2"
+      />,
+    );
+    expect(screen.getByLabelText('Review rationale')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Record review' })).toBeDisabled();
+  });
+
+  it('keeps an unsent review when checking freshness for the same evidence state', async () => {
+    const props = {
+      onClose: vi.fn(),
+      onSelectWatchIncident: vi.fn(),
+      evidenceStateVersion: 'v1',
+    };
+    const view = render(<OperationsPanel {...props} section="evidence-history" />);
+    await userEvent.type(screen.getByLabelText('Review rationale'), 'Check lag');
+    view.rerender(<OperationsPanel {...props} section="source-health" />);
+    expect(screen.queryByLabelText('Review rationale')).toBeNull();
+    view.rerender(<OperationsPanel {...props} section="evidence-history" />);
+    expect(screen.getByLabelText('Review rationale')).toHaveValue('Check lag');
+  });
+
+  it('keeps the rationale when a review confirmation references a different version', async () => {
+    const user = userEvent.setup();
+    render(
+      <OperationsPanel
+        onClose={vi.fn()}
+        onSelectWatchIncident={vi.fn()}
+        section="evidence-history"
+        evidenceStateVersion="world-state:2"
+      />,
+    );
+    const input = screen.getByLabelText('Review rationale');
+    await user.type(input, 'For version two');
+    await user.click(screen.getByRole('button', { name: 'Record review' }));
+    expect(input).toHaveValue('For version two');
+    expect(screen.getByRole('alert')).toHaveTextContent(/confirmation/i);
+    expect(screen.queryByText(/Review recorded for/)).toBeNull();
   });
 });
