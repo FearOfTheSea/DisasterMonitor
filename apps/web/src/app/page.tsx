@@ -177,7 +177,8 @@ export default function Home() {
   } = actions;
   const explorePane = navigation.explorePane ?? (selectedIncident ? 'event' : null);
   const eventPaneOpen = explorePane === 'event' && Boolean(selectedIncident);
-  const assistantOpen = explorePane === 'assistant';
+  const assistantOpen =
+    navigation.destination === 'explore' && explorePane === 'assistant';
   const groundOpen = explorePane === 'ground' && Boolean(selectedIncident);
   const operationsProps = {
     evidenceStateVersion,

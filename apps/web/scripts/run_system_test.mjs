@@ -383,6 +383,12 @@ try {
   await page.getByRole('button', { name: 'Explore', exact: true }).click();
   await page.getByRole('button', { name: 'Ask a question' }).click();
   await page.getByRole('textbox', { name: 'Question' }).fill('Zoom into Japan.');
+  await page.getByRole('button', { name: 'Sources', exact: true }).click();
+  await expect(headerAction).toHaveAttribute('aria-expanded', 'false');
+  await headerAction.click();
+  const resumedQuestion = page.getByRole('textbox', { name: 'Question' });
+  await expect(resumedQuestion).toBeFocused();
+  await expect(resumedQuestion).toHaveValue('Zoom into Japan.');
   const mapActionResponse = page.waitForResponse((response) =>
     response.url().endsWith('/api/v1/assistant'),
   );
