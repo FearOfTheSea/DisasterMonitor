@@ -16,6 +16,9 @@ from disaster_monitor.domain.disaster import (
 from disaster_monitor.infrastructure.disaster.composite import (
     CompositeDisasterEventProvider,
 )
+from disaster_monitor.infrastructure.disaster.errors import (
+    DisasterProviderResponseError,
+)
 from disaster_monitor.infrastructure.disaster.nasa_coolr_adapter import (
     NasaCoolrLandslideAdapter,
 )
@@ -349,3 +352,37 @@ async def test_coolr_honors_local_bound_and_service_transfer_limit(
     assert [issue.reason_code for issue in result.issues] == [
         "acquisition_limit_reached"
     ]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [{"wkid": 3857}, {"latestWkid": 3857}, {"wkid": 4326, "latestWkid": 3857}, {}],
+)
+async def test_coolr_rejects_non_geographic_or_ambiguous_page_coordinates(
+    reference: dict[str, int],
+) -> None:
+    payload = load_fixture("nasa_coolr_landslides.json")
+    payload["spatialReference"] = reference
+    async with client_for(payload, []) as client:
+        with pytest.raises(DisasterProviderResponseError, match="WGS84"):
+            await NasaCoolrLandslideAdapter(client=client).find_worldwide_events(
+                WorldwideDisasterQuery(Disaster.LANDSLIDE), now=NOW
+            )
+
+
+async def test_coolr_excludes_only_the_conflicting_projection() -> None:
+    payload = load_fixture("nasa_coolr_landslides.json")
+    features = payload["features"]
+    assert isinstance(features, list)
+    good = features[0]
+    bad = copy.deepcopy(good)
+    bad["attributes"]["event_id"] = "wrong-projection"
+    bad["geometry"]["spatialReference"] = {"wkid": 4326, "latestWkid": 3857}
+    payload["features"] = [bad, good]
+    payload["spatialReference"] = {"latestWkid": 4326}
+    async with client_for(payload, []) as client:
+        page = await NasaCoolrLandslideAdapter(client=client).find_worldwide_events(
+            WorldwideDisasterQuery(Disaster.LANDSLIDE), now=NOW
+        )
+    assert [row.event_id for row in page.records] == ["coolr:COOLR_FIXTURE_1"]
+    assert [issue.reason_code for issue in page.issues] == ["invalid_record"]

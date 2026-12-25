@@ -93,16 +93,22 @@ def _point_from_fields(attributes: Mapping[str, object]) -> tuple[float, float] 
     return latitude, longitude
 
 
+def _check_spatial_reference(record: Mapping[str, object]) -> None:
+    # The query requests WGS84. An explicit reference must confirm it at
+    # both the response and feature levels, even for small projected values.
+    if "spatialReference" not in record:
+        return
+    reference = require_mapping(record["spatialReference"], "WGS84 spatial reference")
+    identifiers = [reference[key] for key in ("wkid", "latestWkid") if key in reference]
+    if not identifiers or any(value != 4326 for value in identifiers):
+        raise ValueError("Coordinates have no consistent WGS84 spatial reference")
+
+
 def _point_from_geometry(raw_geometry: object) -> tuple[float, float] | None:
     if raw_geometry is None:
         return None
     geometry = require_mapping(raw_geometry, "feature geometry")
-    spatial_reference = geometry.get("spatialReference")
-    if spatial_reference is not None:
-        reference = require_mapping(spatial_reference, "geometry spatial reference")
-        wkid = reference.get("wkid", reference.get("latestWkid"))
-        if wkid is not None and wkid != 4326:
-            raise ValueError("feature geometry is not WGS84")
+    _check_spatial_reference(geometry)
     if geometry.get("x") is None or geometry.get("y") is None:
         raise ValueError("feature point geometry is incomplete")
     longitude = require_number(geometry.get("x"), "feature longitude")
@@ -334,7 +340,13 @@ class NasaCoolrLandslideAdapter(NasaEventCatalog):
             params=params,
             capture=capture,
         )
-        response = require_mapping(payload, "COOLR response")
+        try:
+            response = require_mapping(payload, "COOLR response")
+            _check_spatial_reference(response)
+        except ValueError as error:
+            raise DisasterProviderResponseError(
+                str(error), reason_code="invalid_schema"
+            ) from error
         if "error" in response:
             raise DisasterProviderResponseError(
                 "The COOLR response contained an ArcGIS error.",
