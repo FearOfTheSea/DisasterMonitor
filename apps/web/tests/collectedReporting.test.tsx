@@ -240,3 +240,48 @@ it('keeps loaded reporting visible after a changed-catalog response and allows r
   await screen.findByText('1 of 1 reports loaded.');
   expect(screen.queryByRole('alert')).toBeNull();
 });
+
+it.each(['button', 'escape'])(
+  'retries a stalled collection after closing by %s',
+  async (method) => {
+    const fetcher = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            items: [item],
+            version: 'a'.repeat(64),
+            offset: 0,
+            total: 1,
+            next_offset: null,
+            unlinked_only: true,
+          }),
+        ),
+      );
+    vi.stubGlobal('fetch', fetcher);
+    render(
+      <DiscoveryScanControls
+        days={7}
+        onDaysChange={vi.fn()}
+        onScan={vi.fn()}
+        run={run}
+      />,
+    );
+    const inspect = () =>
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Inspect collected reporting' }),
+      );
+    inspect();
+    if (method === 'escape') {
+      fireEvent(screen.getByRole('dialog'), new Event('cancel'));
+    } else {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Close collected reporting' }),
+      );
+    }
+    expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+    inspect();
+    expect(await screen.findByRole('article', { name: source.title })).toBeVisible();
+  },
+);

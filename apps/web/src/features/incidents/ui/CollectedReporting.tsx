@@ -32,6 +32,13 @@ export function CollectedReporting({ scanId }: { scanId: string }) {
   const last = pages.at(-1);
   const items = pages.flatMap((page) => page.items);
 
+  function cancelAndClose() {
+    pending.current?.abort();
+    pending.current = null;
+    setLoading(false);
+    setOpen(false);
+  }
+
   async function load(reset = false, onlyUnlinked = unlinkedOnly) {
     if (pending.current && !reset) return;
     pending.current?.abort();
@@ -69,8 +76,9 @@ export function CollectedReporting({ scanId }: { scanId: string }) {
         type="button"
         aria-expanded={open}
         onClick={() => {
-          setOpen(!open);
-          if (!open && !pages.length && !loading) void load(true);
+          if (open) return cancelAndClose();
+          setOpen(true);
+          if (!pages.length && !loading) void load(true);
         }}
       >
         {open ? 'Hide collected reporting' : 'Inspect collected reporting'}
@@ -79,14 +87,14 @@ export function CollectedReporting({ scanId }: { scanId: string }) {
         ref={dialog}
         className="collected-reporting-dialog"
         aria-label="Collected reporting"
-        onCancel={() => setOpen(false)}
-        onClose={() => setOpen(false)}
+        onCancel={cancelAndClose}
+        onClose={cancelAndClose}
       >
         {open ? (
           <>
             <header className="collected-reporting-header">
               <h3>Collected reporting</h3>
-              <button type="button" onClick={() => setOpen(false)}>
+              <button type="button" onClick={cancelAndClose}>
                 Close collected reporting
               </button>
             </header>
