@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -251,6 +258,39 @@ describe('IncidentWatches', () => {
       await screen.findByRole('button', { name: 'Enable Vietnam watch' }),
     ).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Create watch' })).toBeDisabled();
+  });
+
+  it('sends only one create request while a submission is pending', async () => {
+    const user = userEvent.setup();
+    vi.mocked(createIncidentWatch).mockImplementationOnce(() => new Promise(() => {}));
+    render(<IncidentWatches onSelectIncident={vi.fn()} />);
+    await user.selectOptions(screen.getByLabelText('Watch scope'), 'worldwide');
+    const form = screen.getByRole('button', { name: 'Create watch' }).closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(createIncidentWatch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a newly created watch when an earlier refresh finishes late', async () => {
+    let finish!: (value: IncidentWatch[]) => void;
+    vi.mocked(fetchIncidentWatches)
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+    const user = userEvent.setup();
+    render(<IncidentWatches onSelectIncident={vi.fn()} />);
+    await screen.findByText('No incident watches have been created.');
+    await user.selectOptions(screen.getByLabelText('Watch scope'), 'worldwide');
+    await user.click(screen.getByRole('button', { name: 'Refresh watches' }));
+    await user.click(screen.getByRole('button', { name: 'Create watch' }));
+    const card = await screen.findByRole('button', {
+      name: 'Show timeline for Worldwide',
+    });
+    await act(async () => finish([]));
+    expect(card).toBeVisible();
   });
 
   it('creates a worldwide single-disaster watch', async () => {

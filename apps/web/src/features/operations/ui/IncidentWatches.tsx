@@ -54,14 +54,19 @@ export function IncidentWatches({
   const [country, setCountry] = useState('');
   const [interval, setInterval] = useState(900);
   const [saving, setSaving] = useState(false);
+  const creating = useRef(false);
+  const watchRevision = useRef(0);
   const refreshController = useRef<RefreshController | undefined>(undefined);
 
   const loadWatches = useCallback(async (signal?: AbortSignal) => {
+    const revision = watchRevision.current;
     setLoading(true);
     setError(undefined);
     try {
-      setWatches(await fetchIncidentWatches(signal));
+      const records = await fetchIncidentWatches(signal);
+      if (!signal?.aborted && revision === watchRevision.current) setWatches(records);
     } catch (caught) {
+      if (signal?.aborted || revision !== watchRevision.current) return;
       if (!(caught instanceof DOMException && caught.name === 'AbortError')) {
         setError(caught instanceof Error ? caught.message : 'Incident watches failed.');
       }
@@ -91,8 +96,9 @@ export function IncidentWatches({
 
   async function submitCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!monitoring.available) return;
+    if (!monitoring.available || creating.current) return;
     if (scopeKind === 'country' && !country.trim()) return;
+    creating.current = true;
     setSaving(true);
     setError(undefined);
     try {
@@ -104,12 +110,17 @@ export function IncidentWatches({
             : { kind: 'country', country: country.trim() },
         refresh_interval_seconds: interval,
       });
-      setWatches((current) => [created, ...current]);
+      watchRevision.current += 1;
+      setWatches((current) => [
+        created,
+        ...current.filter((item) => item.watch_id !== created.watch_id),
+      ]);
       setCountry('');
       onDataChange?.();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Watch creation failed.');
     } finally {
+      creating.current = false;
       setSaving(false);
     }
   }
@@ -143,6 +154,7 @@ export function IncidentWatches({
     setError(undefined);
     try {
       const updated = await setIncidentWatchEnabled(watch.watch_id, !watch.enabled);
+      watchRevision.current += 1;
       setWatches((current) =>
         current.map((item) => (item.watch_id === updated.watch_id ? updated : item)),
       );
@@ -156,6 +168,7 @@ export function IncidentWatches({
     setError(undefined);
     try {
       await deleteIncidentWatch(watch.watch_id);
+      watchRevision.current += 1;
       setWatches((current) =>
         current.filter((item) => item.watch_id !== watch.watch_id),
       );
@@ -183,6 +196,7 @@ export function IncidentWatches({
           unreadIds.includes(item.change_id) ? { ...item, read_at: readAt } : item,
         ),
       );
+      watchRevision.current += 1;
       setWatches((current) =>
         current.map((item) =>
           item.watch_id === selectedWatchId
