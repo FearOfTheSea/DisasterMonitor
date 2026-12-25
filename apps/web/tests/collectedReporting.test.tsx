@@ -252,8 +252,10 @@ it('continues the report catalog without losing earlier rows', async () => {
   );
   fireEvent.click(screen.getByRole('button', { name: 'Inspect collected reporting' }));
   await screen.findByRole('article', { name: 'Account 0' });
-  fireEvent.click(screen.getByRole('button', { name: 'Show more collected reports' }));
-  await screen.findByRole('article', { name: 'Account 25' });
+  const more = screen.getByRole('button', { name: 'Show more collected reports' });
+  more.focus();
+  fireEvent.click(more);
+  expect(await screen.findByRole('article', { name: 'Account 25' })).toHaveFocus();
   expect(screen.getAllByRole('article')).toHaveLength(26);
   expect(screen.getByText('26 of 26 reports loaded.')).toBeVisible();
   expect(fetcher.mock.calls[1][0]).toContain(
@@ -300,10 +302,13 @@ it('keeps loaded reporting visible after a changed-catalog response and allows r
   );
   fireEvent.click(screen.getByRole('button', { name: 'Inspect collected reporting' }));
   await screen.findByRole('article', { name: 'Road construction account' });
-  fireEvent.click(screen.getByRole('button', { name: 'Show more collected reports' }));
+  const more = screen.getByRole('button', { name: 'Show more collected reports' });
+  more.focus();
+  fireEvent.click(more);
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Collected reporting changed',
   );
+  expect(screen.getByRole('alert')).toHaveFocus();
   expect(
     screen.getByRole('article', { name: 'Road construction account' }),
   ).toBeVisible();

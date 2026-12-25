@@ -222,3 +222,36 @@ it('keeps partial coverage visible alongside later readable pages', async () => 
   expect(screen.getByText(/some index entries could not be read/i)).toBeVisible();
   expect(screen.getAllByRole('link')).toHaveLength(2);
 });
+
+it.each([true, false])(
+  'moves focus to the first added observation only while the reader stays on Load more (%s)',
+  async (stay) => {
+    const page = (ids: string[], next_cursor: string | null) =>
+      Response.json({
+        items: ids.map((id) => ({
+          ...item,
+          title: 'Observation ' + id,
+          observation_id: id,
+        })),
+        query: '',
+        snapshot: 'initial',
+        next_cursor,
+      });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(page(['a'], 'next'))
+        .mockResolvedValueOnce(page(['b', 'c'], null)),
+    );
+    render(<IndexedReporting {...props} />);
+    fireEvent.click(screen.getByText('Inspect indexed reporting'));
+    const more = await screen.findByText('Load more index entries');
+    const search = screen.getByRole('searchbox');
+    more.focus();
+    fireEvent.click(more);
+    if (!stay) search.focus();
+    const first = await screen.findByRole('article', { name: 'Observation b' });
+    expect(stay ? first : search).toHaveFocus();
+  },
+);

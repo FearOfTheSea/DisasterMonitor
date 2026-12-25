@@ -1,5 +1,6 @@
 'use client';
 
+import { useReportingPageFocus } from '@/features/incidents/hooks/useReportingPageFocus';
 import { useEffect, useRef, useState } from 'react';
 import { fetchIndexedReporting } from '@/features/incidents/api/indexedReportingClient';
 import type { IndexedReportingResponse } from '@/shared/api/generated/assistant';
@@ -57,6 +58,12 @@ export function IndexedReporting({
     setLoading(false);
     setOpen(false);
   }
+
+  const {
+    list: listRef,
+    alert: alertRef,
+    loadMore,
+  } = useReportingPageFocus(items.length, loading, error);
 
   async function load(reset: boolean, query = search) {
     if (reset) setLoadedRevision(revision);
@@ -131,7 +138,7 @@ export function IndexedReporting({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                void load(true);
+                if (!loading) void load(true);
               }}
             >
               <label htmlFor="indexed-reporting-search">Search indexed reporting</label>
@@ -142,7 +149,7 @@ export function IndexedReporting({
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
-              <button type="submit" disabled={loading}>
+              <button type="submit" aria-disabled={loading}>
                 Search index entries
               </button>
             </form>
@@ -153,7 +160,11 @@ export function IndexedReporting({
               </p>
             ) : null}
             {loading ? <p role="status">Loading indexed reporting…</p> : null}
-            {error ? <p role="alert">{error}</p> : null}
+            {error ? (
+              <p ref={alertRef} tabIndex={-1} role="alert">
+                {error}
+              </p>
+            ) : null}
             {stale ? (
               <p role="status">Scan advanced. Search again to check for updates.</p>
             ) : null}
@@ -172,9 +183,13 @@ export function IndexedReporting({
             {last && !stale && gap !== 'unavailable' && !unreadable && !items.length ? (
               <p>No matching index observations in this scan.</p>
             ) : null}
-            <div className="collected-reporting-list">
+            <div ref={listRef} className="collected-reporting-list">
               {items.map((item) => (
-                <article key={item.observation_id} aria-label={item.title}>
+                <article
+                  tabIndex={-1}
+                  key={item.observation_id}
+                  aria-label={item.title}
+                >
                   <h4>
                     <a href={item.canonical_url} target="_blank" rel="noreferrer">
                       {item.publisher}: {item.title}
@@ -212,7 +227,11 @@ export function IndexedReporting({
               ))}
             </div>
             {last?.next_cursor ? (
-              <button type="button" disabled={loading} onClick={() => void load(false)}>
+              <button
+                type="button"
+                aria-disabled={loading}
+                onClick={(event) => loadMore(event.currentTarget, () => load(false))}
+              >
                 Load more index entries
               </button>
             ) : null}

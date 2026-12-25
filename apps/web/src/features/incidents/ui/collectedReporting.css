@@ -34,6 +34,7 @@
   margin: 0.4rem 0;
 }
 .collected-reporting-dialog {
+  overflow-wrap: anywhere;
   width: min(760px, calc(100vw - 64px));
   max-height: 82vh;
   padding: 24px;

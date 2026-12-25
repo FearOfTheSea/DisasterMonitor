@@ -1,5 +1,6 @@
 'use client';
 
+import { useReportingPageFocus } from '@/features/incidents/hooks/useReportingPageFocus';
 import { useEffect, useRef, useState } from 'react';
 import { fetchCollectedReporting } from '@/features/incidents/api/collectedReportingClient';
 import type { CollectedReportingResponse } from '@/shared/api/generated/assistant';
@@ -49,6 +50,12 @@ export function CollectedReporting({
     setLoading(false);
     setOpen(false);
   }
+
+  const {
+    list: listRef,
+    alert: alertRef,
+    loadMore,
+  } = useReportingPageFocus(items.length, loading, error);
 
   async function load(reset = false, onlyUnlinked = unlinkedOnly) {
     if (reset) setLoadedRevision(revision);
@@ -137,7 +144,11 @@ export function CollectedReporting({
               </p>
             ) : null}
             {loading ? <p role="status">Loading collected reporting…</p> : null}
-            {error ? <p role="alert">{error}</p> : null}
+            {error ? (
+              <p ref={alertRef} tabIndex={-1} role="alert">
+                {error}
+              </p>
+            ) : null}
             {stale ? (
               <p role="status">
                 Scan advanced. Reload collected reports to check for updates.
@@ -153,9 +164,13 @@ export function CollectedReporting({
             {last && !stale && gap !== 'unavailable' && !items.length ? (
               <p>No retained reports in this selection.</p>
             ) : null}
-            <div className="collected-reporting-list">
+            <div ref={listRef} className="collected-reporting-list">
               {items.map((item) => (
-                <article key={item.capture_id} aria-label={item.source.title}>
+                <article
+                  tabIndex={-1}
+                  key={item.capture_id}
+                  aria-label={item.source.title}
+                >
                   <h4>
                     {/^https?:\/\//i.test(item.source.canonical_url) ? (
                       <a
@@ -207,7 +222,11 @@ export function CollectedReporting({
               ))}
             </div>
             {last?.next_offset != null && !error ? (
-              <button type="button" disabled={loading} onClick={() => void load()}>
+              <button
+                type="button"
+                aria-disabled={loading}
+                onClick={(event) => loadMore(event.currentTarget, () => load())}
+              >
                 Show more collected reports
               </button>
             ) : null}
