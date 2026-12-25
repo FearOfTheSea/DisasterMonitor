@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -121,6 +121,62 @@ describe('IncidentWatches', () => {
       coverage_state: null,
       last_checked_at: null,
     });
+  });
+
+  it('keeps timeline results and read actions scoped to the most recent selection', async () => {
+    const user = userEvent.setup();
+    const other = {
+      ...WATCH,
+      watch_id: 'watch-2',
+      scope: { ...WATCH.scope, country_name: 'Japan', country_code: 'JPN' },
+    };
+    vi.mocked(fetchIncidentWatches).mockResolvedValue([WATCH, other]);
+    let finish!: (value: IncidentWatchChange[]) => void;
+    const slow = new Promise<IncidentWatchChange[]>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(fetchIncidentWatchTimeline)
+      .mockResolvedValueOnce([CHANGE])
+      .mockReturnValueOnce(slow)
+      .mockResolvedValueOnce([
+        {
+          ...CHANGE,
+          summary: 'New Japan report',
+          watch_id: other.watch_id,
+          change_id: 'change-2',
+        },
+      ]);
+    render(<IncidentWatches onSelectIncident={vi.fn()} />);
+    const first = await screen.findByRole('button', {
+      name: 'Show timeline for Vietnam',
+    });
+    await user.click(first);
+    expect(await screen.findByText(CHANGE.summary)).toBeVisible();
+    await user.click(first);
+    expect(screen.queryByText(CHANGE.summary)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mark timeline read' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Show timeline for Japan' }));
+    await act(async () => finish([CHANGE]));
+    expect(screen.getByText('New Japan report')).toBeVisible();
+    expect(screen.queryByText(CHANGE.summary)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Mark timeline read' }));
+    expect(markIncidentWatchTimelineRead).toHaveBeenCalledWith(other.watch_id, [
+      'change-2',
+    ]);
+  });
+
+  it('does not report an empty timeline when loading failed', async () => {
+    vi.mocked(fetchIncidentWatchTimeline).mockRejectedValueOnce(
+      new Error('Timeline offline'),
+    );
+    render(<IncidentWatches onSelectIncident={vi.fn()} />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'Show timeline for Vietnam' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Timeline offline');
+    expect(
+      screen.queryByText(/No meaningful source-backed changes/),
+    ).not.toBeInTheDocument();
   });
 
   it('shows loading and honest empty states', async () => {

@@ -45,6 +45,8 @@ export function IncidentWatches({
   const [selectedWatchId, setSelectedWatchId] = useState<string>();
   const [timeline, setTimeline] = useState<IncidentWatchChange[]>([]);
   const [loading, setLoading] = useState(true);
+  const timelineRequest = useRef<AbortController | undefined>(undefined);
+  const [timelineError, setTimelineError] = useState<string>();
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [disaster, setDisaster] = useState<DisasterType>('earthquake');
@@ -77,6 +79,7 @@ export function IncidentWatches({
     refreshController.current = controller;
     controller.start();
     return () => {
+      timelineRequest.current?.abort();
       controller.stop();
       refreshController.current = undefined;
     };
@@ -112,16 +115,27 @@ export function IncidentWatches({
   }
 
   async function showTimeline(watch: IncidentWatch) {
+    timelineRequest.current?.abort();
+    const controller = new AbortController();
+    timelineRequest.current = controller;
     setSelectedWatchId(watch.watch_id);
+    setTimeline([]);
+    setTimelineError(undefined);
     setTimelineLoading(true);
-    setError(undefined);
     try {
-      setTimeline(await fetchIncidentWatchTimeline(watch.watch_id));
+      const changes = await fetchIncidentWatchTimeline(
+        watch.watch_id,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) setTimeline(changes);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Watch timeline failed.');
-      setTimeline([]);
+      if (!controller.signal.aborted) {
+        setTimelineError(
+          caught instanceof Error ? caught.message : 'Watch timeline failed.',
+        );
+      }
     } finally {
-      setTimelineLoading(false);
+      if (!controller.signal.aborted) setTimelineLoading(false);
     }
   }
 
@@ -145,10 +159,9 @@ export function IncidentWatches({
       setWatches((current) =>
         current.filter((item) => item.watch_id !== watch.watch_id),
       );
-      if (selectedWatchId === watch.watch_id) {
-        setSelectedWatchId(undefined);
-        setTimeline([]);
-      }
+      setSelectedWatchId((current) =>
+        current === watch.watch_id ? undefined : current,
+      );
       onDataChange?.();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Watch deletion failed.');
@@ -156,7 +169,7 @@ export function IncidentWatches({
   }
 
   async function markRead() {
-    if (!selectedWatchId) return;
+    if (!selectedWatchId || timelineLoading) return;
     const unreadIds = timeline
       .filter((item) => item.read_at === null)
       .map((item) => item.change_id);
@@ -320,6 +333,7 @@ export function IncidentWatches({
                 <button
                   type="button"
                   onClick={() => void showTimeline(watch)}
+                  aria-pressed={selectedWatchId === watch.watch_id}
                   aria-label={`Show timeline for ${label}`}
                 >
                   Timeline
@@ -357,7 +371,8 @@ export function IncidentWatches({
             </button>
           </div>
           {timelineLoading ? <p role="status">Loading watch timeline…</p> : null}
-          {!timelineLoading && timeline.length === 0 ? (
+          {timelineError ? <p role="alert">{timelineError}</p> : null}
+          {!timelineLoading && !timelineError && timeline.length === 0 ? (
             <p>No meaningful source-backed changes have been recorded.</p>
           ) : null}
           <div className="incident-watch-change-list">
