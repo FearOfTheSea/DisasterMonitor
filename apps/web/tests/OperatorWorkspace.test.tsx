@@ -106,4 +106,81 @@ describe('OperatorWorkspace', () => {
       }),
     );
   });
+
+  it('posts one bookmark on double click and protects the label while saving', async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchOperatorWorkspace).mockResolvedValue({
+      ...workspace,
+      incident_id: null,
+    });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(addBookmark).mockImplementationOnce(async (body) => {
+      await pending;
+      return {
+        ...body,
+        bookmark_id: 'new',
+        created_at: '2026-10-11T00:00:00Z',
+        evidence: false,
+      };
+    });
+    render(<OperatorWorkspace section="bookmarks" />);
+    await user.click(screen.getByText('Add bookmark'));
+    await user.type(screen.getByLabelText('Bookmark target ID'), 'source:example');
+    const label = screen.getByLabelText('Bookmark label');
+    await user.type(label, 'Báo cáo');
+    await user.dblClick(screen.getByText('Save non-evidence bookmark'));
+    expect(addBookmark).toHaveBeenCalledTimes(1);
+    expect(label).toHaveAttribute('readonly');
+    await act(async () => finish());
+    expect(label).toHaveValue('');
+    expect(label).not.toHaveAttribute('readonly');
+  });
+
+  it('retries an unavailable bookmark list without repeating a mutation', async () => {
+    vi.mocked(fetchOperatorWorkspace)
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ ...workspace, incident_id: null });
+    render(<OperatorWorkspace section="bookmarks" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Offline');
+    await userEvent.click(screen.getByRole('button', { name: 'Retry bookmarks' }));
+    expect(await screen.findByText('No bookmarks yet.')).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Bookmarks' })).toHaveFocus();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(addBookmark).not.toHaveBeenCalled();
+  });
+
+  it('lets readers reopen saved checklist steps in order without running anything', async () => {
+    const user = userEvent.setup();
+    const steps = ['Đọc tin địa phương', 'Xác minh thời gian', 'Đọc tin địa phương'];
+    vi.mocked(fetchOperatorWorkspace).mockResolvedValueOnce({
+      ...workspace,
+      runbooks: [
+        {
+          template_id: 'check',
+          name: 'Kiểm tra đường',
+          steps,
+          created_at: '2026-10-11T00:00:00Z',
+          autonomous_actions: false,
+        },
+      ],
+    });
+    render(<OperatorWorkspace selectedIncidentId="event-1" />);
+    const title = await screen.findByText('Kiểm tra đường');
+    await user.click(title);
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(
+      steps,
+    );
+    expect(screen.getByText(/no autonomous actions/i)).toBeVisible();
+    expect(createRunbook).not.toHaveBeenCalled();
+  });
+
+  it('does not show another incident’s results when retry returns the wrong workspace', async () => {
+    vi.mocked(fetchOperatorWorkspace).mockResolvedValueOnce(workspace);
+    render(<OperatorWorkspace selectedIncidentId="event-2" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/selected incident/);
+    expect(screen.queryByText('Call the district desk.')).toBeNull();
+  });
 });

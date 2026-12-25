@@ -148,6 +148,21 @@
   color: var(--warning);
 }
 
+.operator-workspace {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.operator-workspace-list article p {
+  white-space: pre-wrap;
+}
+
+.operator-workspace-list ol {
+  margin: 0.75rem 0 0;
+  padding-left: 1.6rem;
+  line-height: 1.6;
+}
+
 .operator-workspace details {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
