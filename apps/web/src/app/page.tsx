@@ -266,6 +266,8 @@ export default function Home() {
               run={discovery.run}
               error={discovery.error}
               submitting={discovery.submitting}
+              restoreStatus={discovery.restoreStatus}
+              onRetryRestore={discovery.retryRestore}
               onClear={discovery.clear}
               onContinue={discovery.continueCollection}
               onReprocess={() => {

@@ -1,5 +1,8 @@
 'use client';
 
+import { useRef } from 'react';
+
+import type { RestoreStatus } from '@/features/incidents/hooks/useDiscoveryScan';
 import type { ReportingDays } from '@/features/incidents/api/discoveryClient';
 import type { DiscoveryScanResponse } from '@/shared/api/generated/assistant';
 import { CollectedReporting } from './CollectedReporting';
@@ -42,6 +45,8 @@ export function DiscoveryScanControls({
   run,
   error,
   submitting = false,
+  restoreStatus,
+  onRetryRestore,
   onClear,
   onReprocess,
   onContinue,
@@ -52,17 +57,33 @@ export function DiscoveryScanControls({
   run?: DiscoveryScanResponse;
   error?: string;
   submitting?: boolean;
+  restoreStatus?: RestoreStatus;
+  onRetryRestore?: () => void;
   onClear?: () => void;
   onReprocess?: () => void | Promise<void>;
   onContinue?: () => void | Promise<void>;
 }) {
+  const controls = useRef<HTMLElement>(null);
+  function focusControls() {
+    if (!controls.current) return;
+    controls.current.scrollTop = 0;
+    controls.current.focus();
+  }
   const running = submitting || run?.status === 'running';
   const reassessing = run?.status === 'running' && Boolean(run.reprocessed_from);
   const contextCount =
     run?.snapshot.incidents?.filter(isContextOnlyIncident).length ?? 0;
-  const title = scanTitle(run, submitting, reassessing);
+  const title =
+    restoreStatus === 'loading'
+      ? 'Restoring saved scan…'
+      : scanTitle(run, submitting, reassessing);
   return (
-    <section className="discovery-scan-controls" aria-label="Worldwide discovery">
+    <section
+      ref={controls}
+      tabIndex={-1}
+      className="discovery-scan-controls"
+      aria-label="Worldwide discovery"
+    >
       <label>
         Reporting period
         <select
@@ -213,8 +234,25 @@ export function DiscoveryScanControls({
           </p>
         </>
       ) : null}
-      {run && onClear ? (
-        <button type="button" onClick={onClear}>
+      {restoreStatus === 'failed' && onRetryRestore ? (
+        <button
+          type="button"
+          onClick={() => {
+            focusControls();
+            onRetryRestore();
+          }}
+        >
+          Retry saved scan
+        </button>
+      ) : null}
+      {(run || restoreStatus) && onClear ? (
+        <button
+          type="button"
+          onClick={() => {
+            focusControls();
+            onClear();
+          }}
+        >
           Browse provider catalogs
         </button>
       ) : null}

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchDiscoveryScan,
+  isDiscoveryScanId,
   requestDiscoveryScan,
   reprocessDiscoveryScan,
   continueDiscoveryScan,
@@ -14,7 +15,10 @@ import type {
   DisasterType,
 } from '@/features/incidents/model/activeIncidents';
 
+export type RestoreStatus = 'loading' | 'failed' | 'invalid';
+
 type ScanSelection = {
+  restoreStatus?: RestoreStatus;
   signal: AbortSignal;
   run?: DiscoveryScan;
   submitting: boolean;
@@ -61,42 +65,67 @@ export function useDiscoveryScan() {
   const [search, setSearch] = useState('');
   const [hazard, setHazard] = useState<DisasterType>();
   const controller = useRef<AbortController | undefined>(undefined);
+  const linkedScan = useRef<string | null>(null);
   const run = selection?.run;
   const id = run?.scan_id;
   const running = run?.status === 'running';
   const selectionSignal = selection?.signal;
   const submitting = selection?.submitting ?? false;
 
-  useEffect(() => () => controller.current?.abort(), []);
-
-  useEffect(() => {
-    const retainedId = new URLSearchParams(window.location.search).get('scan');
-    if (retainedId === null) return;
-    const valid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(retainedId);
+  const restore = useCallback(async (retainedId: string | null) => {
+    controller.current?.abort();
+    linkedScan.current = retainedId;
+    setSearch('');
+    setHazard(undefined);
+    if (retainedId === null) {
+      setSelection(undefined);
+      return;
+    }
     const restoring = new AbortController();
     controller.current = restoring;
     const signal = restoring.signal;
-    void (
-      valid
-        ? fetchDiscoveryScan(retainedId, withRequestTimeout(signal))
-        : Promise.reject(new Error('Invalid scan link'))
-    )
-      .then((value) => {
-        if (signal.aborted) return;
-        setSelection({ signal, run: value, submitting: false });
-        setDays(value.reporting_days);
-      })
-      .catch(() => {
-        if (!signal.aborted)
-          setSelection({
-            signal,
-            submitting: false,
-            requestError:
-              'The retained scan could not be restored. Start a new scan or browse provider catalogs.',
-          });
+    if (!isDiscoveryScanId(retainedId)) {
+      setSelection({
+        signal,
+        submitting: false,
+        restoreStatus: 'invalid',
+        requestError: 'The saved scan could not be restored. Check the scan link.',
       });
-    return () => restoring.abort();
+      return;
+    }
+    setSelection({ signal, submitting: true, restoreStatus: 'loading' });
+    try {
+      const value = await fetchDiscoveryScan(retainedId, withRequestTimeout(signal));
+      if (signal.aborted) return;
+      setSelection({ signal, run: value, submitting: false });
+      setDays(value.reporting_days);
+    } catch {
+      if (!signal.aborted)
+        setSelection({
+          signal,
+          submitting: false,
+          restoreStatus: 'failed',
+          requestError:
+            'The saved scan could not be restored. It may have expired or the service may be unavailable.',
+        });
+    }
   }, []);
+
+  useEffect(() => {
+    const followLocation = () => {
+      const id = new URLSearchParams(window.location.search).get('scan');
+      if (id !== linkedScan.current) void restore(id);
+    };
+    followLocation();
+    window.addEventListener('popstate', followLocation);
+    return () => {
+      window.removeEventListener('popstate', followLocation);
+      controller.current?.abort();
+      linkedScan.current = null;
+    };
+  }, [restore]);
+
+  const retryRestore = useCallback(() => restore(linkedScan.current), [restore]);
 
   useEffect(() => {
     if (!id || !running || submitting || !selectionSignal) return;
@@ -158,6 +187,7 @@ export function useDiscoveryScan() {
         }
         if (signal.aborted) return;
         setSelection({ signal, run: next, submitting: false });
+        linkedScan.current = next.scan_id;
         replaceScanInUrl(next.scan_id);
         if (!continuingId) {
           setSearch('');
@@ -195,6 +225,7 @@ export function useDiscoveryScan() {
     setSelection(undefined);
     setSearch('');
     setHazard(undefined);
+    linkedScan.current = null;
     replaceScanInUrl();
   }, []);
 
@@ -220,6 +251,8 @@ export function useDiscoveryScan() {
     snapshot,
     error: selection?.requestError ?? selection?.pollError,
     submitting,
+    restoreStatus: selection?.restoreStatus,
+    retryRestore,
     start,
     reprocess,
     continueCollection,

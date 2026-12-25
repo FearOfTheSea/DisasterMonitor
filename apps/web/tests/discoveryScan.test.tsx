@@ -223,3 +223,26 @@ it.each([
     'No matching events · coverage incomplete',
   );
 });
+
+it('offers read-only recovery and a catalog exit after a restore failure', () => {
+  const start = vi.fn(),
+    retry = vi.fn(),
+    clear = vi.fn();
+  render(
+    <DiscoveryScanControls
+      days={7}
+      onDaysChange={vi.fn()}
+      onScan={start}
+      error="Scan could not be restored."
+      restoreStatus="failed"
+      onRetryRestore={retry}
+      onClear={clear}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Retry saved scan' }));
+  expect(retry).toHaveBeenCalledOnce();
+  expect(screen.getByRole('region', { name: 'Worldwide discovery' })).toHaveFocus();
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Browse provider catalogs' }));
+  expect(clear).toHaveBeenCalledOnce();
+});

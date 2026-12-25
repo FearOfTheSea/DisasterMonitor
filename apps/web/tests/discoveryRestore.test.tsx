@@ -5,7 +5,10 @@ import type { DiscoveryScanResponse } from '@/shared/api/generated/assistant';
 import { HttpResponseError } from '@/shared/api/http';
 
 const clients = vi.hoisted(() => ({ fetch: vi.fn(), start: vi.fn(), resume: vi.fn() }));
-vi.mock('@/features/incidents/api/discoveryClient', () => ({
+vi.mock('@/features/incidents/api/discoveryClient', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@/features/incidents/api/discoveryClient')
+  >()),
   fetchDiscoveryScan: clients.fetch,
   requestDiscoveryScan: clients.start,
   continueDiscoveryScan: clients.resume,
@@ -252,5 +255,69 @@ it('explains a broken scan link without requesting another scan', async () => {
   const { result } = renderHook(() => useDiscoveryScan());
   await waitFor(() => expect(result.current.error).toMatch(/could not be restored/i));
   expect(clients.fetch).not.toHaveBeenCalled();
+  expect(clients.start).not.toHaveBeenCalled();
+});
+
+function traverse(url: string) {
+  act(() => {
+    window.history.replaceState(null, '', url);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+}
+
+it('follows scan history without refreshing the same scan or losing its filters', async () => {
+  clients.start.mockResolvedValue(scan);
+  const next = {
+    ...scan,
+    scan_id: '22222222-2222-4222-8222-222222222222',
+    reporting_days: 7,
+  };
+  clients.fetch.mockResolvedValueOnce(next).mockResolvedValueOnce(scan);
+  const { result } = renderHook(() => useDiscoveryScan());
+  await act(() => result.current.start());
+  act(() => result.current.setSearch('Flood'));
+  traverse('/?w=faq&scan=' + scan.scan_id);
+  expect(result.current.search).toBe('Flood');
+  expect(clients.fetch).not.toHaveBeenCalled();
+  traverse('/?scan=' + next.scan_id);
+  expect(result.current.run).toBeUndefined();
+  await waitFor(() => expect(result.current.run?.scan_id).toBe(next.scan_id));
+  expect(result.current.search).toBe('');
+  expect(result.current.days).toBe(7);
+  traverse('/?w=faq');
+  expect(result.current.run).toBeUndefined();
+  traverse('/?scan=' + scan.scan_id);
+  await waitFor(() => expect(result.current.run?.scan_id).toBe(scan.scan_id));
+  expect(clients.fetch).toHaveBeenCalledTimes(2);
+});
+
+it('aborts an outstanding restore on traversal to the catalog and ignores late data', async () => {
+  let finish!: (value: DiscoveryScanResponse) => void;
+  clients.fetch.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const { result } = renderHook(() => useDiscoveryScan());
+  traverse('/?scan=' + scan.scan_id);
+  expect(result.current.restoreStatus).toBe('loading');
+  traverse('/?w=faq');
+  expect(clients.fetch.mock.calls[0][1].aborted).toBe(true);
+  await act(async () => finish(scan));
+  expect(result.current.run).toBeUndefined();
+  expect(result.current.restoreStatus).toBeUndefined();
+});
+
+it('retries the retained scan read without starting new acquisition', async () => {
+  window.history.replaceState(null, '', '/?scan=' + scan.scan_id);
+  clients.fetch
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(scan);
+  const { result } = renderHook(() => useDiscoveryScan());
+  await waitFor(() => expect(result.current.error).toBeDefined());
+  expect(result.current.restoreStatus).toBe('failed');
+  await act(() => result.current.retryRestore());
+  expect(result.current.run?.scan_id).toBe(scan.scan_id);
+  expect(result.current.error).toBeUndefined();
   expect(clients.start).not.toHaveBeenCalled();
 });

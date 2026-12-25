@@ -19,6 +19,10 @@ export type DiscoveryScan = Omit<
   reporting_days: ReportingDays;
 };
 
+export function isDiscoveryScanId(id: string) {
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+}
+
 export async function requestDiscoveryScan(
   days: ReportingDays,
   signal?: AbortSignal,
@@ -104,7 +108,7 @@ async function readScan(
   );
   const { interval_start, interval_end, reporting_days, snapshot } = body;
   // Both the restore link and the scan routes require a UUID.
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(body.scan_id))
+  if (!isDiscoveryScanId(body.scan_id))
     throw new Error('Discovery returned an invalid scan identifier.');
   if (
     (expected.id !== undefined &&
