@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { HttpResponseError } from '@/shared/api/http';
 import { fetchActiveIncident } from '@/features/incidents/api/incidentsClient';
 import {
   incidentEvidenceRevision,
@@ -41,20 +42,26 @@ export function useIncidentSelection(
   const [resolvedLocations, setResolvedLocations] = useState(
     () => new Map<string, ResolvedLocation>(),
   );
-  const local = useMemo(
-    () =>
-      identifier
-        ? records.find((item) => matchesIncidentIdentifier(item, identifier))
-        : undefined,
-    [identifier, records],
-  );
+  const local = useMemo(() => {
+    if (!identifier) return undefined;
+    const matches = records.filter((item) =>
+      matchesIncidentIdentifier(item, identifier),
+    );
+    return matches.length === 1 ? matches[0] : undefined;
+  }, [identifier, records]);
   const [lookup, setLookup] = useState<{
     identifier: string;
     revision?: string;
     incident?: IncidentMapRecord;
     error?: string;
+    ambiguous?: boolean;
   }>();
-  const lookupIdentifier = local?.event_id ?? identifier;
+  // Resolving a provider alias to a visible row can bypass a retained identity split.
+  // Only legacy scan bookmarks require a scoped identifier from the loaded scan.
+  const lookupIdentifier =
+    identifier?.startsWith('discovery:') && local?.event_id.startsWith('discovery:')
+      ? local.event_id
+      : identifier;
   // A refreshed summary must not reuse details from an older source capture.
   const detailRevision = useMemo(
     () =>
@@ -88,20 +95,27 @@ export function useIncidentSelection(
         }
       })
       .catch((error: unknown) => {
-        if (!controller.signal.aborted)
-          setLookup((current) => ({
+        if (controller.signal.aborted) return;
+        if (error instanceof HttpResponseError && error.status === 409) {
+          setLookup({
             identifier: lookupIdentifier,
             revision: detailRevision,
-            incident:
-              current?.identifier === lookupIdentifier &&
-              current.revision === detailRevision
-                ? current.incident
-                : undefined,
-            error:
-              error instanceof Error
-                ? error.message
-                : 'Incident lookup is unavailable.',
-          }));
+            error: error.message,
+            ambiguous: true,
+          });
+          return;
+        }
+        setLookup((current) => ({
+          identifier: lookupIdentifier,
+          revision: detailRevision,
+          incident:
+            current?.identifier === lookupIdentifier &&
+            current.revision === detailRevision
+              ? current.incident
+              : undefined,
+          error:
+            error instanceof Error ? error.message : 'Incident lookup is unavailable.',
+        }));
       });
     return () => controller.abort();
   }, [lookupIdentifier, detailRevision]);
@@ -139,7 +153,7 @@ export function useIncidentSelection(
     [local, retained?.incident, withResolvedLocation],
   );
   return {
-    incident,
+    incident: retained?.ambiguous ? undefined : incident,
     withResolvedLocation,
     error: retained?.error,
     loading: Boolean(

@@ -1,3 +1,4 @@
+import { HttpResponseError } from '@/shared/api/http';
 import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fetchActiveIncident } from '@/features/incidents/api/incidentsClient';
@@ -49,5 +50,42 @@ it('explains an ambiguous link without selecting a candidate', async () => {
   );
   const { result } = renderHook(() => useIncidentSelection('old-physical:1', []));
   await waitFor(() => expect(result.current.error).toContain('ambiguous'));
+  expect(result.current.incident).toBeUndefined();
+});
+
+it('resolves a shared alias directly instead of inspecting the first matching record', async () => {
+  const candidates = ['one', 'two'].map(
+    (event_id) =>
+      ({
+        ...SPARSE_INCIDENT_RESPONSE,
+        event_id,
+        provider_ids: ['shared:1'],
+      }) as ActiveIncident,
+  );
+  vi.mocked(fetchActiveIncident).mockRejectedValue(
+    new HttpResponseError('Ambiguous incident', 409),
+  );
+  const { result } = renderHook(() => useIncidentSelection('shared:1', candidates));
+  expect(result.current.incident).toBeUndefined();
+  await waitFor(() => expect(result.current.error).toContain('Ambiguous'));
+  expect(fetchActiveIncident).toHaveBeenCalledWith('shared:1', expect.any(AbortSignal));
+  expect(result.current.incident).toBeUndefined();
+});
+
+it('withdraws the local match when the server reports a split identity', async () => {
+  const local = {
+    ...SPARSE_INCIDENT_RESPONSE,
+    provider_ids: [SPARSE_INCIDENT_RESPONSE.event_id],
+    physical_event_id: 'physical:1',
+  } as ActiveIncident;
+  vi.mocked(fetchActiveIncident).mockRejectedValue(
+    new HttpResponseError('Ambiguous incident', 409),
+  );
+  const { result } = renderHook(() => useIncidentSelection('physical:1', [local]));
+  await waitFor(() => expect(result.current.error).toContain('Ambiguous'));
+  expect(fetchActiveIncident).toHaveBeenCalledWith(
+    'physical:1',
+    expect.any(AbortSignal),
+  );
   expect(result.current.incident).toBeUndefined();
 });
