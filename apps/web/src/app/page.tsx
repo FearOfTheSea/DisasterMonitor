@@ -394,6 +394,8 @@ export default function Home() {
             conversationLoading={conversation.conversationLoading}
             error={conversation.error}
             onSubmit={submitQuestion}
+            onStop={conversation.stopWaiting}
+            stopped={conversation.stopped}
             draft={assistantDraft}
             onDraftChange={setAssistantDraft}
             selectedEventContext={

@@ -390,6 +390,28 @@ try {
   const resumedQuestion = page.getByRole('textbox', { name: 'Question' });
   await expect(resumedQuestion).toBeFocused();
   await expect(resumedQuestion).toHaveValue('Zoom into Japan.');
+  // Keep this request local and pending until the keyboard cancellation takes effect.
+  const assistantEndpoint = '**/api/v1/assistant';
+  const pending = [];
+  const holdTurn = (route) => {
+    pending.push(route);
+  };
+  await page.route(assistantEndpoint, holdTurn);
+  try {
+    await page.getByRole('button', { name: 'Ask assistant' }).click();
+    await expect(page.getByRole('button', { name: 'Stop waiting' })).toBeVisible();
+    await expect.poll(() => pending.length).toBe(1);
+    await resumedQuestion.press('Tab');
+    await expect(page.getByRole('button', { name: 'Stop waiting' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(resumedQuestion).toBeEditable();
+    await expect(resumedQuestion).toBeFocused();
+    await expect(resumedQuestion).toHaveValue('Zoom into Japan.');
+    expect(pending).toHaveLength(1);
+    await pending[0].abort();
+  } finally {
+    await page.unroute(assistantEndpoint, holdTurn);
+  }
   const mapActionResponse = page.waitForResponse((response) =>
     response.url().endsWith('/api/v1/assistant'),
   );

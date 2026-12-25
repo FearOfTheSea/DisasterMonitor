@@ -19,6 +19,7 @@ type Transcript = {
   id: string | null;
   messages: ConversationMessage[];
   status: ConversationStatus;
+  stopped?: boolean;
 };
 
 const EMPTY_TRANSCRIPT: Transcript = { id: null, messages: [], status: 'idle' };
@@ -36,7 +37,9 @@ export function useAssistantConversation() {
   } | null>(null);
   const pendingList = useRef<AbortController | null>(null);
   const pendingDeletions = useRef(new Set<string>());
-  const submitting = useRef(false);
+  const submitting = useRef<{ controller: AbortController; messageId: string } | null>(
+    null,
+  );
 
   const refreshConversations = useCallback(
     async (reportFailure = false) => {
@@ -68,6 +71,8 @@ export function useAssistantConversation() {
     });
     return () => {
       active = false;
+      submitting.current?.controller.abort();
+      submitting.current = null;
       pendingList.current?.abort();
       pendingSelection.current?.controller.abort();
       pendingSelection.current = null;
@@ -162,6 +167,19 @@ export function useAssistantConversation() {
     [client, refreshConversations],
   );
 
+  const stopWaiting = useCallback(() => {
+    const turn = submitting.current;
+    if (!turn) return;
+    submitting.current = null;
+    turn.controller.abort();
+    setTranscript((current) => ({
+      ...current,
+      messages: current.messages.filter((message) => message.id !== turn.messageId),
+      status: 'idle',
+      stopped: true,
+    }));
+  }, []);
+
   const submit = useCallback(
     async (
       question: string,
@@ -182,16 +200,24 @@ export function useAssistantConversation() {
         role: 'user',
         content: normalizedQuestion,
       };
-      submitting.current = true;
+      const turn = { controller: new AbortController(), messageId: userMessage.id };
+      submitting.current = turn;
       setTranscript((current) => ({
         ...current,
         messages: [...current.messages, userMessage],
         status: 'loading',
+        stopped: false,
       }));
       setError(null);
 
       try {
-        const response = await client.ask(normalizedQuestion, conversationId, mapView);
+        const response = await client.ask(
+          normalizedQuestion,
+          conversationId,
+          mapView,
+          turn.controller.signal,
+        );
+        if (submitting.current !== turn) return undefined;
         const message = assistantMessage(crypto.randomUUID(), response);
         setTranscript((current) => ({
           ...current,
@@ -202,6 +228,7 @@ export function useAssistantConversation() {
         void refreshConversations();
         return response;
       } catch (caught) {
+        if (submitting.current !== turn) return undefined;
         setTranscript((current) => ({
           ...current,
           messages: current.messages.filter((message) => message.id !== userMessage.id),
@@ -210,7 +237,7 @@ export function useAssistantConversation() {
         setError(caught instanceof Error ? caught.message : 'The assistant failed.');
         return undefined;
       } finally {
-        submitting.current = false;
+        if (submitting.current === turn) submitting.current = null;
       }
     },
     [client, conversationId, refreshConversations],
@@ -226,6 +253,8 @@ export function useAssistantConversation() {
     error,
     conversationLoading,
     submit,
+    stopWaiting,
+    stopped: transcript.stopped,
     clear,
     startNewConversation,
     selectConversation,

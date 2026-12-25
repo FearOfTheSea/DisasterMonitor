@@ -717,3 +717,23 @@ it('offers an editable starter question without submitting automatically', async
   expect(screen.getByRole('textbox', { name: 'Question' })).toHaveFocus();
   expect(onSubmit).not.toHaveBeenCalled();
 });
+
+it('lets keyboard users stop waiting and returns focus to the question', async () => {
+  const user = userEvent.setup();
+  const onStop = vi.fn();
+  render(
+    <AssistantPanel
+      messages={[]}
+      status="loading"
+      error={null}
+      onStop={onStop}
+      onSubmit={vi.fn()}
+      onClear={vi.fn()}
+    />,
+  );
+  const stop = screen.getByRole('button', { name: 'Stop waiting' });
+  stop.focus();
+  await user.keyboard('{Enter}');
+  expect(onStop).toHaveBeenCalledOnce();
+  expect(screen.getByRole('textbox', { name: 'Question' })).toHaveFocus();
+});

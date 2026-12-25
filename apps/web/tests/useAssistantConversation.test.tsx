@@ -243,6 +243,58 @@ describe('useAssistantConversation', () => {
     expect(result.current.error).toBeNull();
   });
 
+  it('releases a stalled turn and ignores its answer after a new submission', async () => {
+    const old = Promise.withResolvers<Response>();
+    const next = Promise.withResolvers<Response>();
+    const fetcher = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(next.promise)
+      .mockResolvedValueOnce(jsonResponse([]));
+    const { result } = renderHook(() => useAssistantConversation());
+    await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    let first: ReturnType<typeof result.current.submit> | undefined;
+    act(() => {
+      first = result.current.submit('Old question');
+    });
+    const signal = fetcher.mock.calls[1][1]?.signal;
+    act(() => result.current.stopWaiting());
+    expect(signal?.aborted).toBe(true);
+    expect(result.current.status).toBe('idle');
+    expect(result.current.messages).toEqual([]);
+    let second: ReturnType<typeof result.current.submit> | undefined;
+    act(() => {
+      second = result.current.submit('New question');
+    });
+    await act(async () => {
+      old.resolve(
+        jsonResponse({
+          message: 'Late answer',
+          conversation_id: 'old',
+          model: 'fixture',
+        }),
+      );
+      expect(await first).toBeUndefined();
+    });
+    expect(result.current.status).toBe('loading');
+    await act(async () => {
+      next.resolve(
+        jsonResponse({
+          message: 'New answer',
+          conversation_id: 'next',
+          model: 'fixture',
+        }),
+      );
+      await second;
+    });
+    expect(result.current.messages.map((m) => m.content)).toEqual([
+      'New question',
+      'New answer',
+    ]);
+    expect(result.current.conversationId).toBe('next');
+  });
+
   it('finishes a turn while its conversation list refresh is still pending', async () => {
     const refresh = Promise.withResolvers<Response>();
     const fetchMock = vi

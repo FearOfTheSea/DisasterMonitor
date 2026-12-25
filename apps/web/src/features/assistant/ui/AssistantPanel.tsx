@@ -27,6 +27,8 @@ type AssistantPanelProps = {
   error: string | null;
   onSubmit: (question: string) => Promise<void | boolean>;
   onClear: () => void;
+  onStop?: () => void;
+  stopped?: boolean;
   onNewConversation?: () => void;
   onSelectConversation?: (conversationId: string | null) => void | Promise<void>;
   onDeleteConversation?: (conversationId: string) => void | Promise<void>;
@@ -66,6 +68,8 @@ export function AssistantPanel({
   error,
   onSubmit,
   onClear,
+  onStop,
+  stopped,
   onNewConversation,
   onSelectConversation,
   onDeleteConversation,
@@ -265,6 +269,11 @@ export function AssistantPanel({
         <label htmlFor="assistant-question" className="message-label">
           Question
         </label>
+        {stopped && (
+          <small role="status">
+            Stopped waiting. The answer may still appear in conversation history.
+          </small>
+        )}
         <textarea
           id="assistant-question"
           ref={composerRef}
@@ -286,9 +295,23 @@ export function AssistantPanel({
             {isLoading && (
               <span className="loading-label">Local model is responding… </span>
             )}
-            <button className="assistant-submit" type="submit" disabled={!canSubmit}>
-              Ask assistant
-            </button>
+            {isLoading && onStop ? (
+              <button
+                key="stop"
+                className="assistant-submit"
+                type="button"
+                onClick={() => {
+                  onStop();
+                  composerRef.current?.focus();
+                }}
+              >
+                Stop waiting
+              </button>
+            ) : (
+              <button className="assistant-submit" type="submit" disabled={!canSubmit}>
+                Ask assistant
+              </button>
+            )}
           </div>
         </div>
       </form>

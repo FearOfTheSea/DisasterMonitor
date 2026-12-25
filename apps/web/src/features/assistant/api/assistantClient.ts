@@ -30,6 +30,7 @@ export class AssistantClient {
     question: string,
     conversationId: string | null,
     mapView: MapView,
+    signal?: AbortSignal,
   ): Promise<AssistantResponse> {
     const payload: AssistantRequest = {
       question,
@@ -43,7 +44,10 @@ export class AssistantClient {
 
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}/assistant`, jsonRequest(payload));
+      response = await fetch(
+        `${this.baseUrl}/assistant`,
+        jsonRequest(payload, signal ? { signal } : undefined),
+      );
     } catch {
       throw unreachableApiError();
     }
