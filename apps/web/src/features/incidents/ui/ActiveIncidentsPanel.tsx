@@ -1,5 +1,7 @@
 'use client';
 
+import { IncidentTime } from './IncidentTime';
+
 import { timeWithFallback } from '@/shared/model/localTime';
 import { useState, type ReactNode } from 'react';
 
@@ -82,7 +84,7 @@ function formatRelativeTime(value: string | null, reference?: string): string {
   const referenceTime = reference ? new Date(reference).getTime() : Date.now();
   if (Number.isNaN(eventTime) || Number.isNaN(referenceTime)) return formatTime(value);
   const minutes = Math.max(0, Math.round((referenceTime - eventTime) / 60_000));
-  if (minutes < 60) return minutes < 5 ? 'Reported recently' : `${minutes} min ago`;
+  if (minutes < 60) return minutes < 5 ? 'Recently' : `${minutes} min ago`;
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`;
   const days = Math.round(hours / 24);
@@ -495,14 +497,16 @@ export function ActiveIncidentsPanel({
                           >
                             {activityStatusLabel(incident.activity_status)}
                           </small>
-                          <time
-                            dateTime={
-                              incident.event_time ??
-                              incident.source.published_at ??
-                              undefined
+                          <IncidentTime
+                            value={incident.event_time ?? incident.source.published_at}
+                            precision={
+                              incident.event_time
+                                ? incident.event_time_precision
+                                : incident.source.publication_precision
                             }
                           >
-                            {incident.event_time_basis === 'unknown'
+                            {incident.event_time_basis === 'unknown' ||
+                            (!incident.event_time && incident.source.published_at)
                               ? 'Reported: '
                               : ''}
                             {incidentDateOnly(incident) ??
@@ -514,7 +518,7 @@ export function ActiveIncidentsPanel({
                                     incident.event_time ?? incident.source.published_at,
                                     snapshot.retrieved_at,
                                   ))}
-                          </time>
+                          </IncidentTime>
                         </span>
                       </button>
                       {!compact && (

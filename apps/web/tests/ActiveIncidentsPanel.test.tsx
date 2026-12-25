@@ -740,3 +740,45 @@ it.each([
     else expect(empty).not.toHaveTextContent(/coverage|incomplete/i);
   },
 );
+
+it('preserves event periods and publication-only dates in cards and print', async () => {
+  const user = userEvent.setup();
+  const events: ActiveIncident[] = [
+    {
+      ...INCIDENT,
+      event_time: '2021-12-01T00:00:00Z',
+      event_time_end: '2022-01-01T00:00:00Z',
+      event_time_precision: 'range',
+    },
+    {
+      ...INCIDENT,
+      event_id: 'two',
+      event_time: null,
+      source: {
+        ...INCIDENT.source,
+        published_at: '2026-08-20T00:00:00Z',
+        publication_precision: 'day',
+      },
+    },
+  ];
+  const { container } = render(
+    <ActiveIncidentsPanel
+      snapshot={snapshot(events)}
+      status="success"
+      onSelectIncident={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByText('Text and print view'));
+  const table = screen.getByRole('table', { name: 'Text incident representation' });
+  expect(table).toHaveTextContent('December 2021 (exact date unresolved)');
+  expect(table).toHaveTextContent(
+    'Event time unknown; published 2026-08-20 (date only)',
+  );
+  expect(
+    container.querySelector('.incident-card time[datetime="2021-12-01T00:00:00Z"]'),
+  ).toBeNull();
+  expect(
+    container.querySelector('.incident-card time[datetime="2026-08-20"]'),
+  ).toHaveTextContent('Reported: 2026-08-20 (date only)');
+});

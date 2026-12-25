@@ -1,5 +1,7 @@
 'use client';
 
+import { IncidentTime } from './IncidentTime';
+
 import { useEffect, useRef, useState } from 'react';
 
 import { formatTime } from '@/shared/model/localTime';
@@ -131,13 +133,19 @@ export function SelectedEventPane({
         </h2>
         {context ? <p className="event-source-location">{context}</p> : null}
         <p className="event-time-line">
-          {incident.event_time_basis === 'unknown'
+          {incident.event_time_basis === 'unknown' ||
+          (!incident.event_time && incident.source.published_at)
             ? 'Event time unresolved. Article published: '
             : incident.event_time_precision === 'range'
               ? 'Reported event period: '
               : 'Event: '}
-          <time
-            dateTime={incident.event_time ?? incident.source.published_at ?? undefined}
+          <IncidentTime
+            value={incident.event_time ?? incident.source.published_at}
+            precision={
+              incident.event_time
+                ? incident.event_time_precision
+                : incident.source.publication_precision
+            }
           >
             {dateTime(
               incident.event_time ?? incident.source.published_at,
@@ -146,7 +154,7 @@ export function SelectedEventPane({
                 : incident.source.publication_precision,
               incident.event_time_end,
             )}
-          </time>
+          </IncidentTime>
         </p>
         <p className="event-time-line">
           Snapshot retrieved:{' '}
@@ -371,9 +379,9 @@ export function SelectedEventPane({
             <ol className="event-timeline">
               {timeline.map((entry) => (
                 <li key={entry.label}>
-                  <time dateTime={entry.time ?? undefined}>
+                  <IncidentTime value={entry.time} precision={entry.precision}>
                     {dateTime(entry.time ?? null, entry.precision, entry.end)}
-                  </time>
+                  </IncidentTime>
                   <span>{entry.label}</span>
                 </li>
               ))}

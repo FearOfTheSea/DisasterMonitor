@@ -542,7 +542,7 @@
   overflow-wrap: anywhere;
 }
 
-.incident-card time,
+.incident-card :is(time, .incident-period),
 .incident-card-source-location,
 .incident-source span,
 .incident-source small,

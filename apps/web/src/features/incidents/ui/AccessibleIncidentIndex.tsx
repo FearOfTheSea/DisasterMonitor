@@ -7,6 +7,7 @@ import {
   activityStatusLabel,
   AUTHORITY_LABELS,
   disasterLabel,
+  incidentDateOnly,
   severityLabel,
 } from '@/features/incidents/ui/incidentPresentation';
 
@@ -54,10 +55,12 @@ export function AccessibleIncidentIndex({
                   {incident.provider_tier === 'primary' ? 'Primary' : 'Secondary'}
                 </td>
                 <td>
-                  {incident.event_time_basis === 'unknown'
+                  {incident.event_time_basis === 'unknown' ||
+                  (!incident.event_time && incident.source.published_at)
                     ? 'Event time unknown; published '
                     : ''}
-                  {formatTime(incident.event_time ?? incident.source.published_at)}
+                  {incidentDateOnly(incident) ??
+                    formatTime(incident.event_time ?? incident.source.published_at)}
                 </td>
               </tr>
             ))}

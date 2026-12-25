@@ -102,6 +102,7 @@ describe('selected event reading pane', () => {
       />,
     );
     expect(screen.getByText('December 2021 (exact date unresolved)')).toBeVisible();
+    expect(document.querySelector('time[datetime="2021-12-01T00:00:00Z"]')).toBeNull();
     expect(screen.queryByText(/2021-12-01.*date only/)).not.toBeInTheDocument();
   });
 

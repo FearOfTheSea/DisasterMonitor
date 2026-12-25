@@ -208,7 +208,7 @@
   top: 3px;
   width: 10px;
 }
-.event-timeline time {
+.event-timeline :is(time, .incident-period) {
   color: var(--ink);
   font-size: 13px;
 }

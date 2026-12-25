@@ -50,13 +50,13 @@
   font-size: 15px;
   line-height: 20px;
 }
-.observatory-explore .incident-card time,
+.observatory-explore .incident-card :is(time, .incident-period),
 .observatory-explore .incident-card-source-location,
 .observatory-explore .incident-activity-status {
   font-size: 11px;
   line-height: 15px;
 }
-.observatory-explore .incident-card time {
+.observatory-explore .incident-card :is(time, .incident-period) {
   display: inline;
 }
 .observatory-explore .incident-details {
