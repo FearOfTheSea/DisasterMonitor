@@ -75,6 +75,14 @@ function coverageFor(
   );
 }
 
+export function coverageGap(snapshot: ActiveIncidentsSnapshot, hazard?: DisasterType) {
+  const hazards = hazard ? [hazard] : HAZARD_OPTIONS.map(({ value }) => value);
+  const states = hazards.map((value) => coverageFor(snapshot, value).state);
+  if (states.every((state) => state === 'unavailable')) return 'unavailable';
+  if (states.some((state) => state === 'degraded' || state === 'unavailable'))
+    return 'partial';
+}
+
 function CoverageStatusIcon({ state }: { state: IncidentCoverageState }) {
   if (state === 'events_found') {
     return (

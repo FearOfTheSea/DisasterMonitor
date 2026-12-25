@@ -714,3 +714,29 @@ it('emits explicit server-side view and hazard filters', async () => {
   expect(onViewChange).toHaveBeenCalledWith('ongoing');
   expect(onHazardChange).toHaveBeenCalledWith('wildfire');
 });
+
+it.each([
+  ['flood', undefined, ''],
+  ['landslide', undefined, 'Coverage unavailable.'],
+  ['wildfire', undefined, 'Coverage incomplete.'],
+  [undefined, undefined, 'Coverage incomplete.'],
+  ['flood', 'incomplete', 'Scan incomplete.'],
+] as const)(
+  'qualifies empty results for %s with scan state %s',
+  (hazard, scan_status, message) => {
+    const { container } = render(
+      <ActiveIncidentsPanel
+        status="success"
+        snapshot={{ ...snapshot([]), scan_status }}
+        hazard={hazard}
+        onSelectIncident={vi.fn()}
+        onRefresh={vi.fn()}
+        compact
+      />,
+    );
+    const empty = container.querySelector('.incident-empty');
+    expect(empty).toBeVisible();
+    if (message) expect(empty).toHaveTextContent(message);
+    else expect(empty).not.toHaveTextContent(/coverage|incomplete/i);
+  },
+);

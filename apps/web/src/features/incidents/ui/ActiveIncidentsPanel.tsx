@@ -15,7 +15,10 @@ import {
   isContextOnlyIncident,
 } from '@/features/incidents/model/activeIncidents';
 import { AccessibleIncidentIndex } from '@/features/incidents/ui/AccessibleIncidentIndex';
-import { IncidentCoverageStatus } from '@/features/incidents/ui/IncidentCoverageStatus';
+import {
+  coverageGap,
+  IncidentCoverageStatus,
+} from '@/features/incidents/ui/IncidentCoverageStatus';
 import { DisasterIcon } from '@/features/incidents/ui/DisasterIcon';
 import { IncidentPanelControls } from '@/features/incidents/ui/IncidentPanelControls';
 import {
@@ -122,6 +125,28 @@ function observationKindLabel(observation: ActiveIncident): string {
   return observation.observation_kind === 'preliminary_event'
     ? 'Preliminary event report'
     : 'Acquisition record';
+}
+
+function emptyResults(
+  status: ActiveIncidentsSnapshot['scan_status'],
+  coverage: ActiveIncidentsSnapshot,
+  hazard: DisasterType | undefined,
+  noMatches: string,
+) {
+  if (status === 'running')
+    return <strong>Collected events will appear here as the scan runs.</strong>;
+  if (status === 'failed')
+    return <strong>Discovery failed. No successful empty result is available.</strong>;
+  if (status === 'incomplete') return <strong>Scan incomplete.</strong>;
+  const gap = coverageGap(coverage, hazard);
+  if (gap === 'unavailable') return <strong>Coverage unavailable.</strong>;
+  return (
+    <>
+      <strong>{noMatches}</strong>
+      <p>A successful empty result does not prove that no disaster occurred.</p>
+      {gap === 'partial' ? <p>Coverage incomplete.</p> : null}
+    </>
+  );
 }
 
 export function ActiveIncidentsPanel({
@@ -392,23 +417,17 @@ export function ActiveIncidentsPanel({
               />
             ) : null}
             {incidents.length === 0 ? (
-              <div className="incident-empty">
-                <strong>
-                  {snapshot.scan_status === 'running'
-                    ? 'Collected events will appear here as the scan runs.'
-                    : snapshot.scan_status === 'failed'
-                      ? 'Discovery failed. No successful empty result is available.'
-                      : query
-                        ? isServerSearch
-                          ? 'No records match your search.'
-                          : 'No loaded records match your search.'
-                        : 'No incident records matched this bounded retrieval.'}
-                </strong>
-                {!snapshot.scan_status || snapshot.scan_status === 'completed' ? (
-                  <p>
-                    A successful empty result does not prove that no disaster occurred.
-                  </p>
-                ) : null}
+              <div className="incident-empty" role="status">
+                {emptyResults(
+                  snapshot.scan_status,
+                  coverageSnapshot ?? snapshot,
+                  hazard,
+                  query
+                    ? isServerSearch
+                      ? 'No records match your search.'
+                      : 'No loaded records match your search.'
+                    : 'No incident records matched this bounded retrieval.',
+                )}
               </div>
             ) : (
               <div className="incident-list">
