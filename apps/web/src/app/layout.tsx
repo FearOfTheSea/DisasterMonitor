@@ -23,6 +23,7 @@ import '../features/imagery/ui/groundRegionPicker.css';
 import '../shared/ui/dataAge.css';
 import './responsive.css';
 import './observatory.css';
+import './desktopWorkspaces.css';
 import '../features/incidents/ui/desktopReading.css';
 
 export const metadata: Metadata = {

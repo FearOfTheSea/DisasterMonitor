@@ -1,0 +1,146 @@
+@media (min-width: 851px) {
+  .app-shell :is(input, textarea)::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+
+  .app-shell :is(button, summary, input, textarea, select, a):focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
+  .secondary-workspace .faq-content {
+    max-width: 1000px;
+  }
+
+  .faq-content .workspace-help {
+    border: 0;
+  }
+
+  .faq-content .workspace-help-trigger {
+    background: var(--surface);
+    border-color: var(--line);
+  }
+
+  .faq-content > section {
+    margin-top: 24px;
+    border-top: 1px solid var(--line);
+    display: grid;
+    grid-template-columns: minmax(175px, 24%) minmax(0, 1fr);
+    column-gap: 28px;
+  }
+
+  .faq-content > section h3 {
+    font-size: 18px;
+    margin: 14px 0 0;
+  }
+
+  .faq-content > section details {
+    grid-column: 2;
+  }
+
+  .faq-content details:last-child {
+    border-bottom: 0;
+  }
+
+  .faq-content details > summary {
+    align-items: center;
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    list-style: none;
+    padding: 14px 12px;
+    border-radius: var(--radius-sm);
+  }
+
+  .faq-content details > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .faq-content details > summary::after {
+    content: '';
+    width: 8px;
+    height: 8px;
+    flex-shrink: 0;
+    margin-inline: 6px;
+    border-right: 2px solid var(--muted);
+    border-bottom: 2px solid var(--muted);
+    transform: rotate(45deg);
+  }
+
+  .faq-content details[open] > summary::after {
+    transform: rotate(225deg);
+    border-color: currentColor;
+  }
+
+  .faq-content details[open] > summary,
+  .faq-content details > summary:hover {
+    background: var(--surface);
+    color: var(--accent);
+  }
+
+  .faq-content details p {
+    margin: 10px 32px 18px 12px;
+    line-height: 1.65;
+  }
+
+  .secondary-workspace .operations-panel .incident-watch-create {
+    grid-template-columns: repeat(auto-fit, minmax(164px, 1fr));
+    gap: 14px;
+    padding: 16px;
+    background: var(--surface);
+  }
+
+  .incident-watch-create > p,
+  .incident-watch-create > [role='status'] {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+
+  .incident-watch-create label :is(select, input) {
+    background: var(--surface-soft);
+    height: 38px;
+    font-weight: 400;
+  }
+
+  .secondary-workspace .incident-watch-create button[type='submit'] {
+    background: var(--accent);
+    color: var(--ocean);
+    min-height: 38px;
+    font-weight: 600;
+  }
+
+  .secondary-workspace .incident-watch-create button:disabled {
+    background: var(--surface-raised);
+    color: var(--muted);
+    opacity: 1;
+  }
+
+  .secondary-workspace .incident-watch-empty {
+    background: transparent;
+    color: var(--muted);
+    padding: 20px;
+    text-align: center;
+  }
+
+  .incident-watch-actions button[aria-pressed='true'] {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .watch-availability summary {
+    width: fit-content;
+    padding-block: 6px;
+  }
+}
+
+@media (min-width: 851px) and (max-height: 820px) {
+  .app-shell .secondary-workspace {
+    padding-block: 20px;
+  }
+
+  .secondary-workspace :is(.operations-panel-header, .source-catalog-header) {
+    padding-block: 16px;
+  }
+}
