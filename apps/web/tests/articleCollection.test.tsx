@@ -293,3 +293,41 @@ it('keeps different retained text captures separate when publisher clocks and at
     within(articles).getAllByRole('button', { name: 'Read retained source text' }),
   ).toHaveLength(2);
 });
+
+it('keeps each passage with its own place, time and role in a shared capture', () => {
+  render(
+    <ArticleCollection
+      reports={[
+        {
+          ...reports[0],
+          mention_id: 'first',
+          location: 'North bank',
+          mention_role: 'historical',
+          event_date_precision: 'day',
+          event_time: '2026-10-02T00:00:00Z',
+          mention_excerpt: 'Earlier flooding.',
+        },
+        {
+          ...reports[0],
+          mention_id: 'second',
+          location: 'South bank',
+          mention_role: 'forecast',
+          event_date_precision: 'range',
+          event_time: '2026-10-18T00:00:00Z',
+          event_date_end: '2026-10-21T00:00:00Z',
+          mention_excerpt: 'Further flooding forecast.',
+        },
+      ]}
+    />,
+  );
+  const articles = screen.getByRole('region', { name: 'Dated articles' });
+  expect(within(articles).getAllByRole('link')).toHaveLength(1);
+  const earlier = within(articles).getByText('Earlier flooding.').parentElement;
+  const later = within(articles).getByText('Further flooding forecast.').parentElement;
+  expect(earlier).toHaveTextContent(/2026-10-02 .*North bank.*historical mention/);
+  expect(later).toHaveTextContent(
+    /2026-10-18 to 2026-10-20 .*South bank.*forecast mention/,
+  );
+  expect(later).not.toHaveTextContent('North bank');
+  expect(articles).not.toHaveTextContent('undefined');
+});

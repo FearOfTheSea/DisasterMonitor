@@ -1,5 +1,6 @@
 'use client';
 
+import { formatCalendarPeriod } from '@/shared/model/calendarPeriod';
 import { useState } from 'react';
 import type { IncidentGeometry } from '@/features/incidents/model/activeIncidents';
 import { RetainedSourceText } from './RetainedSourceText';
@@ -64,23 +65,50 @@ function Pages<T>({
   );
 }
 
-function ReportTimes({ report }: { report: DiscoveryReportResponse }) {
+function eventDate(report: DiscoveryReportResponse) {
+  const { event_time, event_date_wording, event_date_precision } = report;
+  if (event_date_wording) {
+    return `${event_date_wording} (${event_date_precision ?? 'unknown'}${report.event_year_inferred ? '; year inferred from publication context' : ''})`;
+  }
+  if (!event_time) return 'Unknown';
+  if (event_date_precision === 'day') return `${event_time.slice(0, 10)} (date only)`;
+  if (event_date_precision === 'range')
+    return formatCalendarPeriod(event_time, report.event_date_end);
+  return time(event_time);
+}
+
+function mentionContext(report: DiscoveryReportResponse) {
+  return [
+    `Reported event time: ${eventDate(report)}`,
+    `Reported place: ${report.location ?? 'Unknown'}`,
+    report.location_precision?.replaceAll('_', ' '),
+    report.mention_role && `${report.mention_role} mention`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function ReportTimes({
+  report,
+  includeMention = true,
+}: {
+  report: DiscoveryReportResponse;
+  includeMention?: boolean;
+}) {
   const published =
     report.source.publication_precision === 'day' && report.source.published_at
       ? `${report.source.published_at.slice(0, 10)} (date only; exact time unknown)`
       : time(report.source.published_at);
-  const eventDate = report.event_date_wording
-    ? `${report.event_date_wording} (${report.event_date_precision}${report.event_year_inferred ? '; year inferred from publication context' : ''})`
-    : time(report.event_time);
   return (
     <p className="event-report-times">
       Published: {published} · Updated: {time(report.source.updated_at)} · Indexed:{' '}
       {time(report.indexed_at)} · Retrieved: {time(report.source.retrieved_at)}
-      <br />
-      Reported event time: {eventDate} · Reported place: {report.location ?? 'Unknown'}
-      {report.mention_id
-        ? ` · ${report.location_precision} · ${report.mention_role} mention`
-        : ''}
+      {includeMention && (
+        <>
+          <br />
+          {mentionContext(report)}
+        </>
+      )}
     </p>
   );
 }
@@ -112,14 +140,16 @@ function Article({
   incidentId?: string;
 }) {
   const { report, reports } = article;
-  const passages = [
-    ...new Set(
-      reports.flatMap((item) => [
-        ...(item.mention_excerpt ? [item.mention_excerpt] : []),
-        ...(!item.claims?.length ? (item.fatality_evidence ?? []) : []),
-      ]),
-    ),
-  ];
+  const mentions = new Map<string, Set<string>>();
+  for (const item of reports) {
+    const context = mentionContext(item);
+    const passages = mentions.get(context) ?? new Set<string>();
+    if (item.mention_excerpt) passages.add(item.mention_excerpt);
+    if (!item.claims?.length) {
+      for (const excerpt of item.fatality_evidence ?? []) passages.add(excerpt);
+    }
+    mentions.set(context, passages);
+  }
   return (
     <article className="event-collected-article">
       <h4>
@@ -127,7 +157,7 @@ function Article({
           {report.source.publisher}: {report.source.title}
         </a>
       </h4>
-      <ReportTimes report={report} />
+      <ReportTimes report={report} includeMention={false} />
       {report.original_url ? (
         <p>
           <a href={report.original_url} target="_blank" rel="noreferrer">
@@ -145,8 +175,13 @@ function Article({
       ) : (
         <p>Retained text inspection is unavailable for this saved article record.</p>
       )}
-      {passages.map((passage) => (
-        <blockquote key={passage}>{passage}</blockquote>
+      {[...mentions].map(([context, passages]) => (
+        <div key={context}>
+          <p className="event-report-times">{context}</p>
+          {[...passages].map((passage) => (
+            <blockquote key={passage}>{passage}</blockquote>
+          ))}
+        </div>
       ))}
       {[...new Set(reports.flatMap((item) => item.mention_notices ?? []))].map(
         (notice) => (
@@ -385,8 +420,10 @@ export function ArticleCollection({
         <Pages
           items={reports.filter((r) => r.location || r.geometry)}
           label="locations"
-          render={(report) => (
-            <article key={report.mention_id ?? report.source.canonical_url}>
+          render={(report, index) => (
+            <article
+              key={`${report.mention_id ?? report.source.canonical_url}:${index}`}
+            >
               <p>
                 {report.location ?? report.geometry?.description ?? 'Source geometry'} ·{' '}
                 {report.geometry?.kind ?? 'Descriptive place; coordinates unavailable'}
