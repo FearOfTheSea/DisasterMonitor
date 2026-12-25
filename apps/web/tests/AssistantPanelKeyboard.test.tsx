@@ -89,3 +89,25 @@ it('starts each response timer at zero and avoids announcing every tick', () => 
     vi.useRealTimers();
   }
 });
+
+it('keeps the keyboard in the composer when a rejected question can be retried', async () => {
+  const user = userEvent.setup();
+  const submit = vi.fn().mockResolvedValue(false);
+  render(
+    <AssistantPanel
+      status="idle"
+      messages={[]}
+      error={null}
+      onSubmit={submit}
+      onClear={vi.fn()}
+    />,
+  );
+  const field = screen.getByRole('textbox', { name: 'Question' });
+  await user.type(field, 'What happened?');
+  await user.tab();
+  await user.tab();
+  await user.keyboard('{Enter}');
+  expect(submit).toHaveBeenCalledOnce();
+  expect(field).toHaveValue('What happened?');
+  expect(field).toHaveFocus();
+});

@@ -103,6 +103,7 @@ export function AssistantPanel({
       return;
     }
     const submittedQuestion = question;
+    composerRef.current?.focus();
     const completed = await onSubmit(submittedQuestion);
     if (completed !== false) {
       setQuestion((current) => (current === submittedQuestion ? '' : current));
