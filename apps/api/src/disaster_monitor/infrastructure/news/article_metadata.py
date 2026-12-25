@@ -8,6 +8,10 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from disaster_monitor.application.ports.temporal_normalization import (
+    parse_iso_timestamp,
+)
+
 
 def _date(value: Any) -> datetime | None:
     if not isinstance(value, str):
@@ -25,11 +29,8 @@ def _date(value: Any) -> datetime | None:
         if offset.replace(":", "") != expected:
             return None
         value = f"{day}T{clock}{offset}"
-    # fromisoformat normalizes some invalid offsets (e.g. +01:75).
-    if re.search(r"[+-]\d{2}:?[6-9]\d$", value):
-        return None
     try:
-        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        result = parse_iso_timestamp(value)
         if result.tzinfo is None:
             return None
         # Check representability without losing the source offset.

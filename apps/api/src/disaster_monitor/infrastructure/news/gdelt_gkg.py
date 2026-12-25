@@ -7,6 +7,7 @@ import zipfile
 import zlib
 from datetime import UTC, datetime, timedelta
 
+from disaster_monitor.application.ports.provider_text import has_unstorable_text
 from disaster_monitor.domain.collection import (
     CollectionProviderError,
 )
@@ -162,6 +163,7 @@ def _lead(
     name = stamp.strftime("%Y%m%d%H%M%S")
     if (
         not 0 < len(title) <= 2000
+        or has_unstorable_text(title)
         or not host
         or len(url) > 4096
         or fields[1] != name

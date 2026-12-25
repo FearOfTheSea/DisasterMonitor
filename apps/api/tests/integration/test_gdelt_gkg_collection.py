@@ -240,3 +240,11 @@ async def test_index_url_size_exceeds_transport_limit_explicitly():
         provider = GdeltGkgCollectionProvider(client=client, clock=lambda: NOW)
         with pytest.raises(CollectionProviderError, match="byte limit"):
             await provider.fetch_page(partition(provider))
+
+
+async def test_unstorable_page_title_cannot_mask_a_valid_gkg_report():
+    broken = row(c26="<PAGE_TITLE>Flood\x00 update</PAGE_TITLE>")
+    page = await fetch(zipped(broken, row(c0="20261022123000-2")))
+    (lead,) = page.leads
+    assert lead.title == "Últimas noticias & rescate"
+    assert any("1 unusable" in notice for notice in page.notices)

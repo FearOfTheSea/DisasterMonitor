@@ -1,6 +1,5 @@
 """Common acquisition bounds and record admission for NASA event catalogs."""
 
-import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -12,6 +11,9 @@ from disaster_monitor.application.disaster import (
     WorldwideDisasterEvent,
     WorldwideDisasterQuery,
     worldwide_retrieval_time_bounds,
+)
+from disaster_monitor.application.ports.temporal_normalization import (
+    parse_iso_timestamp,
 )
 from disaster_monitor.domain.disaster import Country, Disaster, DisasterEvent
 from disaster_monitor.infrastructure.disaster.errors import empty_result
@@ -35,13 +37,8 @@ def require_mapping(value: object, label: str) -> Mapping[str, object]:
 def strict_iso_timestamp(value: object, label: str) -> datetime:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} is missing")
-    text = value.strip()
-    # fromisoformat silently carries overflowing offset minutes into hours.
-    offset = re.search(r"[+-]\d{2}:?(\d{2})(?::?(\d{2}))?(?:[.,]\d+)?$", text)
-    if offset and any(int(part) >= 60 for part in offset.groups("0")):
-        raise ValueError(f"{label} has an invalid UTC offset")
     try:
-        parsed = datetime.fromisoformat(text)
+        parsed = parse_iso_timestamp(value.strip())
         if parsed.tzinfo is not None:
             return parsed.astimezone(UTC)
     except (ValueError, OverflowError) as error:

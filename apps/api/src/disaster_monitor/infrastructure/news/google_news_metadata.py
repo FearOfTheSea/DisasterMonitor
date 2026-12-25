@@ -5,7 +5,6 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urlencode, urlsplit
 from xml.etree.ElementTree import ParseError
@@ -13,6 +12,9 @@ from xml.etree.ElementTree import ParseError
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
+from disaster_monitor.application.ports.temporal_normalization import (
+    parse_rss_timestamp,
+)
 from disaster_monitor.domain.collection import CollectionProviderError
 from disaster_monitor.infrastructure.news.public_documents import public_document_host
 
@@ -73,7 +75,7 @@ def _index_time(value: str | None, observed_at: datetime) -> datetime | None:
     if not value:
         return None
     try:
-        stamp = parsedate_to_datetime(value)
+        stamp = parse_rss_timestamp(value)
         if stamp.tzinfo and stamp <= observed_at:
             return stamp.astimezone(UTC)
     except (ValueError, TypeError, OverflowError):

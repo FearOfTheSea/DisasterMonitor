@@ -1,13 +1,15 @@
 """Public news RSS leads; publisher retrieval alone can establish report evidence."""
 
 from datetime import UTC
-from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from defusedxml import ElementTree
 
+from disaster_monitor.application.ports.temporal_normalization import (
+    parse_rss_timestamp,
+)
 from disaster_monitor.domain.collection import (
     CollectionPage,
     CollectionPartition,
@@ -303,7 +305,7 @@ def _lead(fields: dict[str, str]) -> NewsFeedItem | None:
             or not fields.get("title")
         ):
             return None
-        indexed = parsedate_to_datetime(fields.get("pubdate", ""))
+        indexed = parse_rss_timestamp(fields.get("pubdate", ""))
         if indexed.tzinfo is None:
             return None
         return NewsFeedItem(

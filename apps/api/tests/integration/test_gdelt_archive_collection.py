@@ -319,3 +319,20 @@ async def test_normal_scan_uses_publisher_publication_instead_of_archive_clock(
             )
         finally:
             await service.aclose()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"title": "Flood\x00 update"},
+        {"title": "Flood\ud800 update"},
+        {"url": "https://regional.example/\udfff"},
+        {"date": "2026-10-22T13:31:00+00:60"},
+    ],
+)
+async def test_invalid_archive_row_cannot_supersede_valid_evidence(bad):
+    page = await fetch(payload([record(ID=2, **bad), record()]))
+    (lead,) = page.leads
+    assert lead.title == record()["title"]
+    assert lead.external_id.endswith("#1")
+    assert any("1 invalid" in notice for notice in page.notices)

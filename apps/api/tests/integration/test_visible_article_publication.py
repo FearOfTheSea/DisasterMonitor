@@ -198,3 +198,11 @@ def test_a_shared_prefix_without_the_site_brand_does_not_establish_headline_owne
         indexed_at=None,
     )
     assert article.source.published_at is None
+
+
+def test_invalid_visible_offset_does_not_become_a_different_publication_time():
+    article = parse("""<article><h1>Local report</h1>
+      <time class="published" datetime="2026-10-14T09:41:00-04:60">Published</time>
+      <p>A flood killed two.</p></article>""")
+    assert article.source.published_at is None
+    assert article.source.publication_precision == "unknown"

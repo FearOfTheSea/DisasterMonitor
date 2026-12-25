@@ -213,3 +213,15 @@ async def test_emsc_worldwide_ignores_coordinates_outside_wgs84():
         ).find_worldwide_events(WorldwideDisasterQuery(Disaster.EARTHQUAKE), now=NOW)
     assert [event.event_id for event in result.records] == ["emsc:20260818_0000100"]
     assert result.issues[0].reason_code == "invalid_record"
+
+
+@pytest.mark.parametrize("field", ["time", "lastupdate"])
+async def test_emsc_rejects_invalid_timezone_minutes_in_source_timestamps(field):
+    payload = load_fixture("emsc_earthquakes.json")
+    payload["features"][0]["properties"][field] = "2026-08-18T11:30:00+00:60"
+    async with client_for(payload, []) as client:
+        batch = await EmscEarthquakeAdapter(
+            geography=CATALOG, client=client
+        ).find_recent_events(country_query(), now=NOW)
+    assert not batch.records
+    assert [issue.reason_code for issue in batch.issues] == ["invalid_record"]

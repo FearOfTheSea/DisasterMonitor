@@ -81,3 +81,24 @@ async def test_unsupported_rss_encoding_uses_provider_failure_contract():
             "google", "", declaration='<?xml version="1.0" encoding="not-a-codec"?>'
         )
     assert error.value.outcome == "invalid_response"
+
+
+@pytest.mark.parametrize("zone", ["+0175", "-0060"])
+async def test_bing_rejects_impossible_index_offsets_without_losing_valid_leads(zone):
+    valid = citation("bing")
+    bad = valid.replace(" GMT", " " + zone).replace("/flood", "/bad")
+    page = await fetch("bing", bad + valid)
+    assert [lead.canonical_url for lead in page.leads] == [
+        "https://paper.example/flood"
+    ]
+    assert any("1 malformed" in notice for notice in page.notices)
+
+
+def test_google_keeps_a_citation_without_assigning_a_normalized_invalid_clock():
+    from disaster_monitor.infrastructure.news.google_news_metadata import feed_articles
+
+    item = citation("google").replace(" GMT", " +0175")
+    body = f"<rss><channel>{item}</channel></rss>".encode()
+    records, invalid = feed_articles(body, ("en-US", "US", "US:en"), observed_at=NOW)
+    assert len(records) == 1 and invalid == 0
+    assert records[0].indexed_at is None

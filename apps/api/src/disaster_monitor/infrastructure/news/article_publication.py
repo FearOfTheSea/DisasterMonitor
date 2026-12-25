@@ -3,11 +3,14 @@
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 from html.parser import HTMLParser
 from typing import Literal
 from urllib.parse import urlsplit
 
+from disaster_monitor.application.ports.temporal_normalization import (
+    parse_iso_timestamp,
+)
 from disaster_monitor.infrastructure.news.headline_narrative import (
     is_article_decoration,
 )
@@ -102,7 +105,7 @@ def _publication_value(attribute: str | None, text: str) -> str | None:
         try:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
                 return date.fromisoformat(value).isoformat()
-            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            stamp = parse_iso_timestamp(value)
             return stamp.isoformat() if stamp.tzinfo is not None else None
         except ValueError:
             return None

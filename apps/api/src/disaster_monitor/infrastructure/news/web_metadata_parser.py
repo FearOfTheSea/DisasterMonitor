@@ -2,11 +2,14 @@
 
 import re
 from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from xml.etree.ElementTree import Element
 
 from defusedxml import ElementTree
 
+from disaster_monitor.application.ports.temporal_normalization import (
+    parse_iso_timestamp,
+    parse_rss_timestamp,
+)
 from disaster_monitor.domain.news import NewsFeedItem
 from disaster_monitor.domain.web_collection import (
     ApprovedWebSource,
@@ -137,10 +140,10 @@ def _publication_time(value: str | None) -> datetime | None:
     if value is None:
         return None
     try:
-        parsed = parsedate_to_datetime(value)
+        parsed = parse_rss_timestamp(value)
     except (TypeError, ValueError, OverflowError):
         try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            parsed = parse_iso_timestamp(value)
         except ValueError:
             return None
     try:

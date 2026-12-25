@@ -108,3 +108,14 @@ def test_repeated_update_is_not_a_publication_clock():
     )
     assert article.source.updated_at == datetime(2026, 10, 30, 0, 15, tzinfo=UTC)
     assert article.source.published_at is None
+
+
+@pytest.mark.parametrize(
+    "invalid", ["2026-10-30T10:00:00+00:60:00", "2026-10-30T10:00:00+02:00:75"]
+)
+def test_invalid_offset_cannot_override_an_explicit_publication_clock(invalid):
+    article = parse(
+        f'<meta property="article:published_time" content="{invalid}">'
+        '<meta name="datePublished" content="2026-10-30T09:39:27+05:45">'
+    )
+    assert article.source.published_at.isoformat() == "2026-10-30T09:39:27+05:45"

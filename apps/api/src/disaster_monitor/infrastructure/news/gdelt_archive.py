@@ -7,6 +7,10 @@ import zlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from disaster_monitor.application.ports.provider_text import has_unstorable_text
+from disaster_monitor.application.ports.temporal_normalization import (
+    parse_iso_timestamp,
+)
 from disaster_monitor.domain.collection import (
     CollectionProviderError,
 )
@@ -113,6 +117,7 @@ def _lead(
         not isinstance(title, str)
         or not title.strip()
         or len(title) > 2000
+        or has_unstorable_text(title, url)
         or not isinstance(url, str)
         or len(url) > 4096
         or type(identifier) is not int
@@ -124,7 +129,7 @@ def _lead(
     if host is None:
         return None
     try:
-        stamp = datetime.fromisoformat(row["date"].replace("Z", "+00:00"))
+        stamp = parse_iso_timestamp(row["date"])
         if stamp.tzinfo is None or stamp.astimezone(UTC) != minute:
             return None
         return NewsFeedItem(
