@@ -47,3 +47,34 @@
 .ground-region-picker button {
   justify-self: start;
 }
+
+.ground-region-picker :is(p, label) {
+  font-size: 14px;
+}
+
+.ground-region-picker-fields {
+  gap: 12px;
+}
+
+.ground-region-prompt p {
+  max-width: 52ch;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.ground-region-picker button,
+.ground-region-prompt button {
+  background: var(--accent);
+  color: var(--ocean);
+  font-size: 14px;
+  font-weight: 600;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 9px 14px;
+  min-height: 36px;
+}
+
+.ground-region-picker button:hover:enabled,
+.ground-region-prompt button:hover {
+  background: var(--accent-hover);
+}

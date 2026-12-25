@@ -1,7 +1,7 @@
 'use client';
 
 import { groundArtifactUrl } from '@/features/imagery/api/groundImageryClient';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { formatCalendarPeriod } from '@/shared/model/calendarPeriod';
 
@@ -64,6 +64,11 @@ function GroundImageryView({
   retention,
   children,
 }: GroundImageryPanelProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const latitudeInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+  }, []);
   const monitoring = useMonitoringReadiness();
   const {
     request,
@@ -98,7 +103,9 @@ function GroundImageryView({
       <header className="ground-imagery-panel-header">
         <div>
           <span className="ground-imagery-kicker">Event-focused inspection</span>
-          <h2 id="ground-imagery-heading">Ground view</h2>
+          <h2 ref={heading} tabIndex={-1} id="ground-imagery-heading">
+            Ground view
+          </h2>
           <p>{incidentLabel}</p>
           <p>
             {incidentTimePrecision === 'range'
@@ -282,6 +289,7 @@ function GroundImageryView({
                   </details>
                 ) : (
                   <GroundRegionPicker
+                    latitudeInput={latitudeInput}
                     busy={action === 'region'}
                     onChoose={handleRegion}
                   />
@@ -404,7 +412,23 @@ function GroundImageryView({
               {children}
             </details>
           ) : null}
-          {request ? (
+          {request?.region.state === 'needs_region' &&
+          !request.region.region &&
+          !request.artifacts?.length ? (
+            <section
+              className="ground-imagery-section ground-region-prompt"
+              aria-label="Ground comparisons"
+            >
+              <h3>Choose an area to compare imagery</h3>
+              <p>
+                Enter a center point and radius to search for Sentinel radar and optical
+                captures near this event.
+              </p>
+              <button type="button" onClick={() => latitudeInput.current?.focus()}>
+                Enter coordinates
+              </button>
+            </section>
+          ) : request ? (
             <GroundComparisons
               request={request}
               preferredArtifactId={preferredArtifactId}

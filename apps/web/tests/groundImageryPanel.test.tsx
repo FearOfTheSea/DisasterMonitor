@@ -255,6 +255,7 @@ describe('GroundImageryPanel', () => {
       />,
     );
 
+    expect(screen.getByRole('heading', { name: 'Ground view' })).toHaveFocus();
     fireEvent.click(
       screen.getByRole('button', { name: 'Search satellite acquisitions' }),
     );
@@ -346,6 +347,10 @@ describe('GroundImageryPanel', () => {
     );
 
     expect(await screen.findByText('The event point is only a locator.')).toBeVisible();
+    const stage = screen.getByRole('region', { name: 'Ground comparisons' });
+    expect(stage).not.toHaveTextContent('acquisitions scanned');
+    await user.click(within(stage).getByRole('button', { name: 'Enter coordinates' }));
+    expect(screen.getByLabelText('Center latitude')).toHaveFocus();
     await user.type(screen.getByLabelText('Center latitude'), '35.1');
     await user.type(screen.getByLabelText('Center longitude'), '136.9');
     await user.click(screen.getByRole('button', { name: 'Search this area' }));
@@ -389,6 +394,8 @@ describe('GroundImageryPanel', () => {
     await user.click(screen.getByRole('button', { name: 'Search this area' }));
 
     expect(screen.getByRole('alert')).toHaveTextContent('date line');
+    await user.clear(screen.getByLabelText('Center longitude'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(api.replaceGroundImageryRegion).not.toHaveBeenCalled();
   });
 

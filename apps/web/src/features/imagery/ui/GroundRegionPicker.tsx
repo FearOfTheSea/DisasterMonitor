@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type Ref } from 'react';
 
 import { circular } from 'ol/geom/Polygon';
 
@@ -9,9 +9,11 @@ import type { GroundImageryRegionRequest } from '@/shared/api/generated/assistan
 type GroundRegion = GroundImageryRegionRequest['region'];
 
 export function GroundRegionPicker({
+  latitudeInput,
   busy,
   onChoose,
 }: {
+  latitudeInput?: Ref<HTMLInputElement>;
   busy: boolean;
   onChoose: (region: GroundRegion) => void;
 }) {
@@ -52,7 +54,11 @@ export function GroundRegionPicker({
   };
 
   return (
-    <form className="ground-region-picker" onSubmit={submit}>
+    <form
+      className="ground-region-picker"
+      onSubmit={submit}
+      onChange={() => setError(undefined)}
+    >
       <p>
         Enter a known location near the affected area. The circle is an inspection area
         you selected, not a measured impact boundary.
@@ -62,6 +68,7 @@ export function GroundRegionPicker({
           Center latitude
           <input
             type="number"
+            ref={latitudeInput}
             min="-80"
             max="80"
             step="any"
