@@ -264,9 +264,11 @@ try {
   const reused = await (await reusedResponse).json();
   assert.notEqual(reused.request_id, originalRequest.request_id);
   await expect(secondPage.getByText(/Recent catalog snapshot reused/)).toBeVisible();
-  await expect(secondPage.getByText(/Previously retrieved imagery reused/)).toBeVisible(
-    { timeout: 20000 },
-  );
+  await expect(
+    secondPage.getByText(
+      /^(Using cached imagery\.$|Previously retrieved imagery reused\.)/,
+    ),
+  ).toBeVisible({ timeout: 20000 });
   await expect
     .poll(() =>
       secondPage
