@@ -440,3 +440,48 @@ async def test_nasa_catalog_skips_empty_requests():
             WorldwideDisasterQuery(Disaster.WILDFIRE, limit=0), now=NOW
         )
     assert not requests and not result.records
+
+
+@pytest.mark.parametrize("categories", [[], [{}], [{"id": "  "}], [{"id": 17}]])
+async def test_unreadable_eonet_categories_are_not_a_successful_empty_scan(
+    categories: list[object],
+) -> None:
+    event = copy.deepcopy(load_fixture("nasa_eonet_wildfires.json")["events"][0])
+    event["categories"] = categories
+    async with client_for({"events": [event]}, []) as client:
+        batch = await NasaEonetWildfireAdapter(client=client).find_worldwide_events(
+            WorldwideDisasterQuery(Disaster.WILDFIRE), now=NOW
+        )
+    assert not batch.records
+    assert [issue.reason_code for issue in batch.issues] == ["invalid_record"]
+
+
+async def test_eonet_valid_non_fire_categories_are_filtered_normally() -> None:
+    async with client_for(
+        {"events": [{"categories": [{"id": "volcanoes"}]}]}, []
+    ) as client:
+        batch = await NasaEonetWildfireAdapter(client=client).find_worldwide_events(
+            WorldwideDisasterQuery(Disaster.WILDFIRE), now=NOW
+        )
+    assert not batch.records
+    assert [issue.reason_code for issue in batch.issues] == ["empty_result"]
+
+
+async def test_future_observation_cannot_set_a_valid_wildfire_update_time() -> None:
+    payload = _eonet_payload_with_geometry(
+        [
+            _eonet_point("2026-08-15T10:00:00Z"),
+            _eonet_point("2026-08-19T10:00:00Z", 142, 38),
+            _eonet_point("2026-08-17T10:00:00Z", 141, 37),
+        ]
+    )
+    async with client_for(payload, []) as client:
+        batch = await NasaEonetWildfireAdapter(client=client).find_worldwide_events(
+            WorldwideDisasterQuery(Disaster.WILDFIRE), now=NOW
+        )
+    (event,) = batch.records
+    assert event.event_time == datetime(2026, 8, 15, 10, tzinfo=UTC)
+    assert event.source.updated_at == datetime(2026, 8, 17, 10, tzinfo=UTC)
+    assert event.geometry is not None
+    assert event.geometry.coordinates[0].longitude == 141
+    assert [issue.reason_code for issue in batch.issues] == ["invalid_geometry"]

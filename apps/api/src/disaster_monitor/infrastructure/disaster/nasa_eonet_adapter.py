@@ -63,6 +63,8 @@ def _category_ids(value: object) -> tuple[str, ...]:
         identifier = trimmed_text(category.get("id"))
         if identifier:
             identifiers.append(identifier.casefold())
+    if not identifiers:
+        raise ValueError("no usable category identifiers")
     return tuple(identifiers)
 
 
@@ -128,6 +130,8 @@ class NasaEonetWildfireAdapter(NasaEventCatalog):
         for geometry_index, raw_observation in enumerate(raw_geometry):
             try:
                 observation = _parse_observation(raw_observation)
+                if observation.observed_at > now:
+                    raise ValueError("geometry observation is later than retrieval")
                 observations.append(observation)
             except (TypeError, ValueError) as error:
                 issues.append(
