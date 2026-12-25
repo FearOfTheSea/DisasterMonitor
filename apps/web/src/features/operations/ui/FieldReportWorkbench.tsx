@@ -13,6 +13,7 @@ import type {
   FieldReport,
   FieldReportDuplicateCandidate,
   FieldReportReviewDecision,
+  FieldReviewCapability,
   NewFieldReportRequest,
 } from '@/shared/types/fieldReports';
 
@@ -126,10 +127,10 @@ export function FieldReportWorkbench({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [reviewCapability, setReviewCapability] = useState<{
-    available: boolean;
-    reason: string | null;
-  }>({ available: false, reason: 'checking' });
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const [reviewCapability, setReviewCapability] =
+    useState<FieldReviewCapability | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
 
   const queueRequest = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
@@ -138,23 +139,34 @@ export function FieldReportWorkbench({
     queueRequest.current = controller;
     const { signal } = controller;
     setLoading(true);
+    setQueueError(null);
+    setReviewCapability(null);
+    setCheckError(null);
+    setDuplicates([]);
+
+    // Reading the queue does not depend on review services. Keep decisions
+    // disabled until both checks for this refresh have succeeded.
+    void Promise.allSettled([
+      fetchDuplicateCandidates(signal),
+      fetchFieldReviewCapability(signal),
+    ]).then(([matches, access]) => {
+      if (signal.aborted) return;
+      const failures: string[] = [];
+      if (matches.status === 'fulfilled') setDuplicates(matches.value);
+      else failures.push('Duplicate check unavailable.');
+      if (access.status === 'rejected')
+        failures.push('Could not verify review access.');
+      if (failures.length) setCheckError(failures.join(' ') + ' Refresh to retry.');
+      else if (access.status === 'fulfilled') setReviewCapability(access.value);
+    });
     try {
-      const [nextReports, nextDuplicates, capability] = await Promise.all([
-        fetchFieldReports(signal),
-        fetchDuplicateCandidates(signal),
-        fetchFieldReviewCapability(signal),
-      ]);
-      if (signal.aborted) return;
-      setReports(nextReports);
-      setDuplicates(nextDuplicates);
-      setReviewCapability(capability);
-      setError(null);
+      const nextReports = await fetchFieldReports(signal);
+      if (!signal.aborted) setReports(nextReports);
     } catch (caught) {
-      if (signal.aborted) return;
-      setReviewCapability({ available: false, reason: 'unavailable' });
-      setError(
-        caught instanceof Error ? caught.message : 'Field reports failed to load.',
-      );
+      if (!signal.aborted)
+        setQueueError(
+          caught instanceof Error ? caught.message : 'Field reports failed to load.',
+        );
     } finally {
       if (!signal.aborted) setLoading(false);
     }
@@ -210,8 +222,11 @@ export function FieldReportWorkbench({
     }));
   }
 
+  const reviewDisabled =
+    loading || !!queueError || !reviewCapability?.available || reviewing;
+
   async function submitFieldReview(reportId: string) {
-    if (reviewing || !reviewCapability.available) return;
+    if (reviewDisabled) return;
     const draft = reviewDrafts[reportId] ?? EMPTY_REVIEW;
     const needsEvent = ['associate_to_event', 'admit_operator_observation'].includes(
       draft.decision,
@@ -253,7 +268,6 @@ export function FieldReportWorkbench({
     }
   }
 
-  const reviewDisabled = !reviewCapability.available || reviewing;
   const duplicateReportIds = new Set(duplicates.flatMap((item) => item.report_ids));
 
   return (
@@ -265,7 +279,13 @@ export function FieldReportWorkbench({
             Operator submissions remain unverified until an explicit review decision.
           </p>
         </div>
-        <button type="button" onClick={() => void refresh()} disabled={loading}>
+        <button
+          type="button"
+          onClick={() => {
+            if (!loading) void refresh();
+          }}
+          aria-disabled={loading}
+        >
           Refresh
         </button>
       </div>
@@ -409,7 +429,20 @@ export function FieldReportWorkbench({
       </details>
 
       <div className="field-report-queue">
-        {!reviewCapability.available && (
+        {loading && <p role="status">Loading field reports…</p>}
+        {queueError && (
+          <div role="alert">
+            <p>{queueError}</p>
+            {reports.length > 0 && (
+              <p>Showing previously loaded reports. Refresh before reviewing.</p>
+            )}
+          </div>
+        )}
+        {!loading && !queueError && checkError && <p role="alert">{checkError}</p>}
+        {!loading && !queueError && !checkError && !reviewCapability && (
+          <p role="status">Checking review access and duplicates…</p>
+        )}
+        {!loading && !queueError && reviewCapability && !reviewCapability.available && (
           <p role="status">
             {reviewCapability.reason === 'identity_missing'
               ? 'Review requires a trusted operator identity from the configured proxy.'
@@ -492,7 +525,7 @@ export function FieldReportWorkbench({
             </article>
           );
         })}
-        {!loading && !error && reports.length === 0 && (
+        {!loading && !queueError && reports.length === 0 && (
           <p>No field reports await review.</p>
         )}
       </div>

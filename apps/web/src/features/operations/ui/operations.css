@@ -110,11 +110,16 @@
 }
 
 .field-report-card {
+  overflow-wrap: anywhere;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   display: grid;
   gap: 6px;
   padding: 10px;
+}
+
+.field-report-card > p {
+  white-space: pre-wrap;
 }
 
 .field-report-card-heading {

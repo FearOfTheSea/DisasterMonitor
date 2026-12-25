@@ -257,4 +257,72 @@ describe('FieldReportWorkbench', () => {
       screen.getByRole('button', { name: 'Record field report review' }),
     ).toBeDisabled();
   });
+
+  it.each(['identity', 'duplicates'])(
+    'shows pending reports when the %s check fails and restores review on refresh',
+    async (check) => {
+      const user = userEvent.setup();
+      if (check === 'identity')
+        vi.mocked(fetchFieldReviewCapability).mockRejectedValueOnce(
+          new Error('Identity service offline.'),
+        );
+      else
+        vi.mocked(fetchDuplicateCandidates).mockRejectedValueOnce(
+          new Error('Duplicates offline.'),
+        );
+      render(<FieldReportWorkbench />);
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(
+        check === 'identity' ? /review access/i : /duplicate check/i,
+      );
+      expect(screen.getByText(report.text)).toBeVisible();
+      expect(screen.queryByText(/proxy is configured/i)).toBeNull();
+      const review = screen.getByLabelText(/Review rationale/);
+      expect(review).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(review).toBeEnabled());
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByText(/possible duplicate/i)).toBeVisible();
+      expect(reviewFieldReport).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the queue visible and review disabled while access is still being checked', async () => {
+    const check = Promise.withResolvers<{ available: boolean; reason: null }>();
+    vi.mocked(fetchFieldReviewCapability).mockReturnValueOnce(check.promise);
+    render(<FieldReportWorkbench />);
+    expect(await screen.findByText(report.text)).toBeVisible();
+    expect(screen.queryByText(/proxy is configured/i)).toBeNull();
+    expect(screen.getByLabelText(/Review rationale/)).toBeDisabled();
+    await act(async () => check.resolve({ available: true, reason: null }));
+    expect(screen.getByLabelText(/Review rationale/)).toBeEnabled();
+  });
+
+  it('keeps the queue outage visible after a separate submission fails validation', async () => {
+    vi.mocked(fetchFieldReports).mockRejectedValueOnce(new Error('Queue offline.'));
+    const user = await openReport();
+    await screen.findByText('Queue offline.');
+    await user.click(screen.getByRole('button', { name: 'Submit unverified report' }));
+    expect(screen.getByText(/Enter a longitude/)).toBeVisible();
+    expect(screen.getByText('Queue offline.')).toBeVisible();
+    expect(screen.queryByText(/No field reports await/)).toBeNull();
+    expect(screen.queryByText(/proxy is configured/)).toBeNull();
+  });
+  it('keeps focus on keyboard refresh and blocks duplicate reads while the queue is pending', async () => {
+    const user = userEvent.setup();
+    render(<FieldReportWorkbench />);
+    await screen.findByText(report.text);
+    const pending = Promise.withResolvers<(typeof report)[]>();
+    vi.mocked(fetchFieldReports).mockReturnValueOnce(pending.promise);
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    refresh.focus();
+    await user.keyboard('{Enter}{Enter}');
+    expect(refresh).toHaveAttribute('aria-disabled', 'true');
+    expect(refresh).toHaveFocus();
+    expect(fetchFieldReports).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText(/Review rationale/)).toBeDisabled();
+    await act(async () => pending.resolve([report]));
+    expect(refresh).toHaveFocus();
+    expect(screen.getByLabelText(/Review rationale/)).toBeEnabled();
+  });
 });
