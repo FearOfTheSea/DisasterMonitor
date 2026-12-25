@@ -226,3 +226,23 @@ it.each(['Second Daily', 'river closures', 'Quảng Ngãi', 'vietnam', 'VNM'])(
     ]);
   },
 );
+
+it('retains the active search and hazard when continuing the same collection', async () => {
+  const retained = { ...scan, status: 'incomplete' };
+  clients.start
+    .mockResolvedValueOnce(retained)
+    .mockResolvedValueOnce({ ...scan, scan_id: 'new' });
+  clients.resume.mockResolvedValueOnce({ ...retained, status: 'running' });
+  const { result } = renderHook(() => useDiscoveryScan());
+  await act(() => result.current.start());
+  act(() => {
+    result.current.setSearch('Central coast');
+    result.current.setHazard('wildfire');
+  });
+  await act(() => result.current.continueCollection());
+  expect(result.current.search).toBe('Central coast');
+  expect(result.current.hazard).toBe('wildfire');
+  await act(() => result.current.start());
+  expect(result.current.search).toBe('');
+  expect(result.current.hazard).toBeUndefined();
+});

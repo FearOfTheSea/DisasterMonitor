@@ -158,8 +158,10 @@ export function useDiscoveryScan() {
         if (signal.aborted) return;
         setSelection({ signal, run: next, submitting: false });
         replaceScanInUrl(next.scan_id);
-        setSearch('');
-        setHazard(undefined);
+        if (!continuingId) {
+          setSearch('');
+          setHazard(undefined);
+        }
       } catch (caught) {
         if (signal.aborted) return;
         setSelection((current) =>
