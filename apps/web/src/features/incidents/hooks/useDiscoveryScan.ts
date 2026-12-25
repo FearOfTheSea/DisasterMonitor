@@ -71,15 +71,16 @@ export function useDiscoveryScan() {
 
   useEffect(() => {
     const retainedId = new URLSearchParams(window.location.search).get('scan');
-    if (
-      !retainedId ||
-      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(retainedId)
-    )
-      return;
+    if (retainedId === null) return;
+    const valid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(retainedId);
     const restoring = new AbortController();
     controller.current = restoring;
     const signal = restoring.signal;
-    void fetchDiscoveryScan(retainedId, withRequestTimeout(signal))
+    void (
+      valid
+        ? fetchDiscoveryScan(retainedId, withRequestTimeout(signal))
+        : Promise.reject(new Error('Invalid scan link'))
+    )
       .then((value) => {
         if (signal.aborted) return;
         setSelection({ signal, run: value, submitting: false });

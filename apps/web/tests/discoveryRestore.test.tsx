@@ -246,3 +246,11 @@ it('retains the active search and hazard when continuing the same collection', a
   expect(result.current.search).toBe('');
   expect(result.current.hazard).toBeUndefined();
 });
+
+it('explains a broken scan link without requesting another scan', async () => {
+  window.history.replaceState(null, '', '/?scan=broken');
+  const { result } = renderHook(() => useDiscoveryScan());
+  await waitFor(() => expect(result.current.error).toMatch(/could not be restored/i));
+  expect(clients.fetch).not.toHaveBeenCalled();
+  expect(clients.start).not.toHaveBeenCalled();
+});
