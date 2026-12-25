@@ -105,3 +105,41 @@ it('aborts an outstanding capture read when the article is removed', async () =>
   view.unmount();
   expect(signal?.aborted).toBe(true);
 });
+
+it.each([
+  { total_characters: 200 },
+  { source: { ...page.source, canonical_url: 'https://daily.example/different' } },
+  { source: { ...page.source, updated_at: '2026-10-27T00:00:00Z' } },
+  { bylines: ['Another reporter'] },
+])(
+  'keeps a changed continuation separate from previously read evidence (%o)',
+  async (changed) => {
+    vi.mocked(fetchRetainedReporting)
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({
+        ...page,
+        ...changed,
+        offset: 18,
+        next_offset: 32,
+        text: 'Unrelated text',
+      });
+    render(<RetainedSourceText incidentId="event" captureId="one" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Read retained source text' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Read more source text' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(/source changed/i);
+    expect(screen.getByText('Regional account.')).toBeVisible();
+    expect(screen.queryByText(/Unrelated text/)).toBeNull();
+    expect(screen.getByText(/18 of 72 characters/)).toBeVisible();
+    vi.mocked(fetchRetainedReporting).mockResolvedValueOnce({
+      ...page,
+      ...changed,
+      text: 'New version.',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Reload from start' }));
+    expect(await screen.findByText('New version.')).toBeVisible();
+    expect(screen.queryByText('Regional account.')).toBeNull();
+    expect(vi.mocked(fetchRetainedReporting).mock.calls[2][2]).toBe(0);
+  },
+);
