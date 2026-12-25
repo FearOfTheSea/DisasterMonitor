@@ -13,6 +13,7 @@ export async function fetchCollectedReporting(
   version: string | null,
   unlinkedOnly: boolean,
   signal?: AbortSignal,
+  previous: readonly CollectedReportingResponse[] = [],
 ): Promise<CollectedReportingResponse> {
   const query = new URLSearchParams({
     offset: String(offset),
@@ -29,6 +30,7 @@ export async function fetchCollectedReporting(
     'Received invalid collected reporting.',
   );
   const end = offset + page.items.length;
+  const incoming = new Set(page.items.map((item) => item.capture_id));
   if (
     page.offset !== offset ||
     page.unlinked_only !== unlinkedOnly ||
@@ -39,12 +41,20 @@ export async function fetchCollectedReporting(
     page.items.some(
       (item) => !item.capture_id.trim() || (unlinkedOnly && item.event_linked),
     ) ||
-    new Set(page.items.map((item) => item.capture_id)).size !== page.items.length ||
+    incoming.size !== page.items.length ||
     (page.next_offset === null
       ? end !== page.total
       : page.next_offset !== end || end <= offset || end >= page.total)
   )
     throw new Error('Received invalid collected reporting continuation.');
+  if (
+    previous.some(
+      (prior) =>
+        prior.total !== page.total ||
+        prior.items.some((item) => incoming.has(item.capture_id)),
+    )
+  )
+    throw new Error('Collected reporting changed. Reload the reports.');
   return page;
 }
 

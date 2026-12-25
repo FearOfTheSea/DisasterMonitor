@@ -324,3 +324,47 @@ it('shows day-precision collected publications without a local clock time', asyn
     'Published: 2026-10-20 (date only)',
   );
 });
+
+it.each(['duplicate', 'total'])(
+  'keeps the first page when a continuation has a conflicting %s',
+  async (fault) => {
+    const first = {
+      items: [item],
+      version: 'a'.repeat(64),
+      offset: 0,
+      total: 2,
+      next_offset: 1,
+      unlinked_only: true,
+    };
+    const second = { ...first, offset: 1, next_offset: null };
+    if (fault === 'total') {
+      second.items = [{ ...item, capture_id: 'd'.repeat(64) }];
+      second.total = 3;
+      second.next_offset = 2;
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify(first)))
+        .mockResolvedValueOnce(new Response(JSON.stringify(second))),
+    );
+    render(
+      <DiscoveryScanControls
+        days={7}
+        onDaysChange={vi.fn()}
+        onScan={vi.fn()}
+        run={run}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Inspect collected reporting' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Show more collected reports' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(/reload/i);
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+    expect(screen.getByText('1 of 2 reports loaded.')).toBeVisible();
+  },
+);

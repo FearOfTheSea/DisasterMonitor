@@ -140,3 +140,37 @@ it('aborts a closed search and can reopen without waiting for its old response',
   fireEvent.click(screen.getByRole('button', { name: 'Inspect indexed reporting' }));
   await screen.findByText('Index excerpt: Literal <script>index wording</script>');
 });
+
+it.each(['duplicate', 'cursor'])(
+  'rejects a repeated %s across indexed pages',
+  async (fault) => {
+    const page = (id: string, next: string | null) =>
+      new Response(
+        JSON.stringify({
+          items: [{ ...item, observation_id: id }],
+          query: '',
+          snapshot: 'same',
+          next_cursor: next,
+        }),
+      );
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(page('a', 'first'))
+        .mockResolvedValueOnce(page('b', 'second'))
+        .mockResolvedValueOnce(
+          fault === 'cursor' ? page('c', 'first') : page('a', null),
+        ),
+    );
+    render(<IndexedReporting {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect indexed reporting' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Load more index entries' }),
+    );
+    await screen.findByText('2 index observations loaded.');
+    fireEvent.click(screen.getByRole('button', { name: 'Load more index entries' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/search again/i);
+    expect(screen.getAllByRole('link', { name: /Local Daily:/ })).toHaveLength(2);
+  },
+);

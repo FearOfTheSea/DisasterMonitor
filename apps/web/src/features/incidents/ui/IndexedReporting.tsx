@@ -66,6 +66,7 @@ export function IndexedReporting({
         reset ? null : (last?.next_cursor ?? null),
         reset ? null : (last?.snapshot ?? null),
         controller.signal,
+        reset ? [] : pages,
       );
       if (!controller.signal.aborted)
         setPages((previous) => (reset ? [page] : [...previous, page]));

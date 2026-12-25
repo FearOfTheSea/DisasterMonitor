@@ -55,6 +55,7 @@ export function CollectedReporting({ scanId }: { scanId: string }) {
         reset ? null : (last?.version ?? null),
         onlyUnlinked,
         controller.signal,
+        reset ? [] : pages,
       );
       if (!controller.signal.aborted)
         setPages((previous) => (reset ? [page] : [...previous, page]));

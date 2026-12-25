@@ -8,6 +8,7 @@ export async function fetchIndexedReporting(
   cursor: string | null,
   snapshot: string | null,
   signal?: AbortSignal,
+  previous: readonly IndexedReportingResponse[] = [],
 ): Promise<IndexedReportingResponse> {
   const selection = query.trim();
   const params = new URLSearchParams({ query: selection });
@@ -21,12 +22,13 @@ export async function fetchIndexedReporting(
     'IndexedReportingResponse',
     'Received invalid indexed reporting.',
   );
+  const incoming = new Set(page.items.map((item) => item.observation_id));
   if (
     page.query !== selection ||
     !page.snapshot ||
     (snapshot !== null && page.snapshot !== snapshot) ||
     page.items.length > 25 ||
-    new Set(page.items.map((item) => item.observation_id)).size !== page.items.length ||
+    incoming.size !== page.items.length ||
     (page.next_cursor !== null &&
       (!page.items.length || !page.next_cursor || page.next_cursor === cursor)) ||
     page.items.some((item) => {
@@ -51,5 +53,13 @@ export async function fetchIndexedReporting(
     })
   )
     throw new Error('Received invalid indexed reporting continuation.');
+  if (
+    previous.some(
+      (prior) =>
+        (page.next_cursor !== null && prior.next_cursor === page.next_cursor) ||
+        prior.items.some((item) => incoming.has(item.observation_id)),
+    )
+  )
+    throw new Error('Index results changed. Search again.');
   return page;
 }
