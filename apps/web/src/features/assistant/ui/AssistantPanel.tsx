@@ -1,6 +1,13 @@
 'use client';
 
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import {
+  type Dispatch,
+  type SetStateAction,
+  FormEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import { OperatorActionCard } from '@/features/assistant/ui/OperatorActionCard';
 import { DisasterReportView } from '@/features/assistant/ui/AssistantEvidenceViews';
@@ -26,7 +33,7 @@ type AssistantPanelProps = {
   onWatchReady?: () => void;
   onClose?: () => void;
   draft?: string;
-  onDraftChange?: (value: string) => void;
+  onDraftChange?: Dispatch<SetStateAction<string>>;
   selectedEventContext?: string;
   onReturnToEvent?: () => void;
   focusToken?: number;
@@ -90,7 +97,9 @@ export function AssistantPanel({
     }
     const submittedQuestion = question;
     const completed = await onSubmit(submittedQuestion);
-    if (completed !== false) setQuestion('');
+    if (completed !== false) {
+      setQuestion((current) => (current === submittedQuestion ? '' : current));
+    }
   }
 
   return (
@@ -254,7 +263,7 @@ export function AssistantPanel({
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
           placeholder="Ask about the map or disaster monitoring…"
-          disabled={isLoading}
+          readOnly={isLoading}
           rows={2}
         />
         <div className="assistant-form-footer">
