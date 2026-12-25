@@ -48,18 +48,33 @@ export async function fetchDiscoveryScan(
 }
 
 export async function reprocessDiscoveryScan(
-  id: string,
+  selected: Pick<
+    DiscoveryScan,
+    'scan_id' | 'reprocessed_from' | 'interval_start' | 'interval_end'
+  >,
   signal?: AbortSignal,
 ): Promise<DiscoveryScan> {
-  return readScan(
+  const next = await readScan(
     await fetch(
-      `${API_BASE_URL}/discovery-scans/${encodeURIComponent(id)}/reprocess?reporting_detail=on_selection`,
+      `${API_BASE_URL}/discovery-scans/${encodeURIComponent(selected.scan_id)}/reprocess?reporting_detail=on_selection`,
       {
         method: 'POST',
         signal,
       },
     ),
   );
+  // Reassessing a previous assessment still points back to the first collection.
+  const original = selected.reprocessed_from ?? selected.scan_id;
+  if (
+    next.reprocessed_from?.toLowerCase() !== original.toLowerCase() ||
+    next.scan_id.toLowerCase() === original.toLowerCase() ||
+    Date.parse(next.interval_start) !== Date.parse(selected.interval_start) ||
+    Date.parse(next.interval_end) !== Date.parse(selected.interval_end)
+  )
+    throw new Error(
+      'Reassessment did not match the original scan and reporting interval.',
+    );
+  return next;
 }
 
 export async function continueDiscoveryScan(

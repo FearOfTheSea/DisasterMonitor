@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import {
   fetchDiscoveryScan,
   continueDiscoveryScan,
+  reprocessDiscoveryScan,
   requestDiscoveryScan,
 } from '@/features/incidents/api/discoveryClient';
 import { SPARSE_INCIDENT_RESPONSE } from './fixtures/incidents';
@@ -142,4 +143,36 @@ it('rejects a snapshot from another scan', async () => {
 it('requires the selected reporting duration even for internally consistent results', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(run)));
   await expect(requestDiscoveryScan(30)).rejects.toThrow(/reporting interval/);
+});
+
+const reassessed = {
+  ...run,
+  scan_id: '00000000-0000-4000-8000-000000000002',
+  reprocessed_from: run.scan_id,
+};
+it.each([
+  { ...reassessed, reprocessed_from: null },
+  { ...reassessed, reprocessed_from: '00000000-0000-4000-8000-000000000003' },
+  { ...reassessed, scan_id: run.scan_id },
+  {
+    ...reassessed,
+    interval_start: '2026-10-11T12:00:00Z',
+    interval_end: '2026-10-18T12:00:00Z',
+  },
+])('rejects a reassessment for unrelated retained evidence %#', async (response) => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(new Response(JSON.stringify(response))),
+  );
+  await expect(reprocessDiscoveryScan(run)).rejects.toThrow(/original scan/);
+});
+
+it('accepts a second reassessment linked to the original collection', async () => {
+  const next = { ...reassessed, scan_id: '00000000-0000-4000-8000-000000000003' };
+  const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify(next)));
+  vi.stubGlobal('fetch', fetcher);
+  expect((await reprocessDiscoveryScan(reassessed)).scan_id).toBe(next.scan_id);
+  expect(new URL(fetcher.mock.calls[0][0]).pathname).toBe(
+    '/api/v1/discovery-scans/' + reassessed.scan_id + '/reprocess',
+  );
 });

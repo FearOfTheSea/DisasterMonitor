@@ -184,8 +184,8 @@ export function useDiscoveryScan() {
     [days, update],
   );
   const reprocess = useCallback(async () => {
-    if (id) await update((signal) => reprocessDiscoveryScan(id, signal));
-  }, [id, update]);
+    if (run) await update((signal) => reprocessDiscoveryScan(run, signal));
+  }, [run, update]);
   const continueCollection = useCallback(async () => {
     if (id) await update((signal) => continueDiscoveryScan(id, signal), id);
   }, [id, update]);
