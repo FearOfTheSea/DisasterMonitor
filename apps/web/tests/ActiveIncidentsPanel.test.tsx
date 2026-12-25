@@ -625,7 +625,7 @@ describe('ActiveIncidentsPanel', () => {
     };
     const view = render(
       <ActiveIncidentsPanel
-        snapshot={snapshot([])}
+        snapshot={snapshot([dated])}
         coverageSnapshot={snapshot([dated])}
         status="success"
         onSelectIncident={vi.fn()}
@@ -634,6 +634,9 @@ describe('ActiveIncidentsPanel', () => {
     );
     const age = view.container.querySelector('.coverage-source-age');
     expect(age).toHaveTextContent('2026-08-20 (date only)');
+    const details = view.container.querySelector('.incident-source');
+    expect(details).toHaveTextContent('Source published: 2026-08-20 (date only)');
+    expect(details?.querySelector('time')).toBeNull();
     expect(age).not.toHaveTextContent('2h 0m old');
   });
 

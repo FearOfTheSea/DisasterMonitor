@@ -285,3 +285,42 @@ it.each(['button', 'escape'])(
     expect(await screen.findByRole('article', { name: source.title })).toBeVisible();
   },
 );
+
+it('shows day-precision collected publications without a local clock time', async () => {
+  const dated = {
+    ...item,
+    eligibility: 'uncertain_publication',
+    source: {
+      ...source,
+      published_at: '2026-10-20T00:00:00Z',
+      publication_precision: 'day',
+    },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          items: [dated],
+          version: 'a'.repeat(64),
+          offset: 0,
+          total: 1,
+          next_offset: null,
+          unlinked_only: true,
+        }),
+      ),
+    ),
+  );
+  render(
+    <DiscoveryScanControls
+      days={7}
+      onDaysChange={vi.fn()}
+      onScan={vi.fn()}
+      run={run}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Inspect collected reporting' }));
+  expect(await screen.findByRole('article')).toHaveTextContent(
+    'Published: 2026-10-20 (date only)',
+  );
+});

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchCollectedReporting } from '@/features/incidents/api/collectedReportingClient';
 import type { CollectedReportingResponse } from '@/shared/api/generated/assistant';
+import { publicationDay } from './incidentPresentation';
 import { RetainedSourceText } from './RetainedSourceText';
 import './collectedReporting.css';
 
@@ -159,10 +160,10 @@ export function CollectedReporting({ scanId }: { scanId: string }) {
                   </p>
                   <p>
                     Published:{' '}
-                    {item.source.published_at
-                      ? new Date(item.source.published_at).toLocaleString()
-                      : 'Unknown'}
-                    {item.source.publication_precision === 'day' ? ' (date only)' : ''}
+                    {publicationDay(item.source) ??
+                      (item.source.published_at
+                        ? new Date(item.source.published_at).toLocaleString()
+                        : 'Unknown')}
                     <br />
                     Updated:{' '}
                     {item.source.updated_at

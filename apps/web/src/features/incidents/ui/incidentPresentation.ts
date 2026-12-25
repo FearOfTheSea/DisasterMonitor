@@ -17,15 +17,26 @@ export const VIEW_LABELS: Record<IncidentView, string> = {
   historical: 'Historical window',
 };
 
+export function publicationDay(source: ActiveIncident['source']): string | undefined {
+  return source.publication_precision === 'day' && source.published_at
+    ? source.published_at.slice(0, 10) + ' (date only)'
+    : undefined;
+}
+
 export function sourceTimestamp(incident: ActiveIncident): {
   label: string;
   value: string;
+  dateOnly?: string;
 } {
   if (incident.source.updated_at) {
     return { label: 'Source updated', value: incident.source.updated_at };
   }
   if (incident.source.published_at) {
-    return { label: 'Source published', value: incident.source.published_at };
+    return {
+      label: 'Source published',
+      value: incident.source.published_at,
+      dateOnly: publicationDay(incident.source),
+    };
   }
   return { label: 'Source retrieved', value: incident.source.retrieved_at };
 }

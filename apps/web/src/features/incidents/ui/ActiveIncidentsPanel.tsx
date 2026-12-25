@@ -556,17 +556,16 @@ export function ActiveIncidentsPanel({
                               {incident.source.title}
                             </a>
                             <small>
-                              {timestamp.label}: {formatTime(timestamp.value)}
+                              {timestamp.label}:{' '}
+                              {timestamp.dateOnly ?? formatTime(timestamp.value)}
                             </small>
-                            <DataAgeBadge
-                              kind="source"
-                              timestamp={
-                                incident.source.updated_at ??
-                                incident.source.published_at ??
-                                incident.source.retrieved_at
-                              }
-                              ageSeconds={incident.source.source_age_seconds}
-                            />
+                            {!timestamp.dateOnly && (
+                              <DataAgeBadge
+                                kind="source"
+                                timestamp={timestamp.value}
+                                ageSeconds={incident.source.source_age_seconds}
+                              />
+                            )}
                             <details className="incident-provenance-graph">
                               <summary>Provenance graph</summary>
                               <ol aria-label={`Provenance for ${incident.event_id}`}>

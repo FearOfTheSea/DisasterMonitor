@@ -36,17 +36,13 @@ function latestEvidence(records: ActiveIncident[]) {
 function SourceAge({ record }: { record: ActiveIncident }) {
   const { source } = record;
   const timestamp = sourceTimestamp(record);
-  const dateOnly =
-    !source.updated_at && source.published_at && source.publication_precision === 'day';
   return (
     <div className="coverage-source-age">
       <small>
         {source.source_id} · {timestamp.label}:{' '}
-        {dateOnly
-          ? `${timestamp.value.slice(0, 10)} (date only)`
-          : formatTime(timestamp.value)}
+        {timestamp.dateOnly ?? formatTime(timestamp.value)}
       </small>
-      {!dateOnly &&
+      {!timestamp.dateOnly &&
       source.source_age_seconds != null &&
       (source.updated_at || source.published_at) ? (
         <DataAgeBadge
