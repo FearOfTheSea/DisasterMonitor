@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import logging
 import os
+import signal
 import socket
 from datetime import UTC, datetime
 from typing import Protocol
@@ -89,7 +90,29 @@ async def _migrate(settings: Settings) -> None:
     await _postgres(settings).migrate()
 
 
-async def _scheduler(settings: Settings, *, once: bool) -> None:
+async def _run_service(settings: Settings, command: str, *, once: bool) -> None:
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    # Python runs as PID 1 in the Linux images. Wake idle loops immediately,
+    # but let in-flight writes finish before closing the clients.
+    if os.name == "posix":
+        loop.add_signal_handler(signal.SIGTERM, stop.set)
+    try:
+        service = _scheduler if command == "scheduler" else _worker
+        await service(settings, once=once, stop=stop)
+    finally:
+        if os.name == "posix":
+            loop.remove_signal_handler(signal.SIGTERM)
+
+
+async def _wait_or_stop(stop: asyncio.Event, seconds: float) -> None:
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+    except TimeoutError:
+        pass
+
+
+async def _scheduler(settings: Settings, *, once: bool, stop: asyncio.Event) -> None:
     repository = _postgres(settings)
     scheduler = IncidentWatchScheduler(repository)
     projection_scheduler = WorldwideIncidentProjectionScheduler(repository)
@@ -97,16 +120,20 @@ async def _scheduler(settings: Settings, *, once: bool) -> None:
     news_scheduler = NewsFeedScheduler(
         repository, tuple(feed.source_id for feed in news_feeds)
     )
-    while True:
+    while not stop.is_set():
         await scheduler.enqueue_due(now=datetime.now(UTC))
+        if stop.is_set():
+            return
         await news_scheduler.enqueue_due(now=datetime.now(UTC))
+        if stop.is_set():
+            return
         await projection_scheduler.enqueue_due(now=datetime.now(UTC))
         if once:
             return
-        await asyncio.sleep(30)
+        await _wait_or_stop(stop, 30)
 
 
-async def _worker(settings: Settings, *, once: bool) -> None:
+async def _worker(settings: Settings, *, once: bool, stop: asyncio.Event) -> None:
     repository = _postgres(settings)
     operational = build_operational_services(settings, repository)
     countries = build_country_catalog(settings)
@@ -155,22 +182,26 @@ async def _worker(settings: Settings, *, once: bool) -> None:
             ground_imagery,
             retention_days=settings.ground_imagery_retention_days,
         )
-        while True:
+        while not stop.is_set():
             ground_job = (
                 await ground_worker.run_once(worker_id)
                 if ground_worker is not None
                 else None
             )
+            if stop.is_set():
+                return
             try:
                 ground_watch = await ground_imagery.refresh_next_due_watch()
             except Exception:
                 _LOGGER.exception("Ground imagery watch refresh failed.")
                 ground_watch = None
+            if stop.is_set():
+                return
             job = await worker.run_once(worker_id)
             if once:
                 return
             if job is None and ground_job is None and ground_watch is None:
-                await asyncio.sleep(2)
+                await _wait_or_stop(stop, 2)
     finally:
         await ground_imagery.aclose()
         await investigation.lifecycle.shutdown()
@@ -184,13 +215,10 @@ def run() -> None:
     settings = Settings()
     if arguments.command == "migrate":
         asyncio.run(_migrate(settings), loop_factory=create_event_loop)
-    elif arguments.command == "scheduler":
-        asyncio.run(
-            _scheduler(settings, once=arguments.once), loop_factory=create_event_loop
-        )
     else:
         asyncio.run(
-            _worker(settings, once=arguments.once), loop_factory=create_event_loop
+            _run_service(settings, arguments.command, once=arguments.once),
+            loop_factory=create_event_loop,
         )
 
 

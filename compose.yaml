@@ -79,6 +79,7 @@ services:
       - "127.0.0.1:8001:8001"
 
   scheduler:
+    stop_grace_period: 30s
     build:
       context: ./apps/api
     command:
@@ -97,6 +98,7 @@ services:
       - country-catalog-data:/var/lib/disaster-monitor/geography
 
   worker:
+    stop_grace_period: 60s
     build:
       context: ./apps/api
     env_file:
