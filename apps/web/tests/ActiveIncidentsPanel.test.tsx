@@ -495,6 +495,26 @@ describe('ActiveIncidentsPanel', () => {
     if (clear) expect(clear).toBeDisabled();
   });
 
+  it('explains an unfinished interval without reporting a provider outage', () => {
+    render(
+      <ActiveIncidentsPanel
+        status="invalid"
+        error="Enter an end time."
+        view="historical"
+        occurrenceStart="2026-08-01T00:00"
+        onSelectIncident={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByLabelText('Historical occurrence end UTC'),
+    ).toHaveAccessibleDescription('Enter an end time.');
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    expect(
+      screen.queryByText(/unavailable|snapshot received/i),
+    ).not.toBeInTheDocument();
+  });
+
   it('resets all incident filters from one clear action', async () => {
     const user = userEvent.setup();
     const onSearchChange = vi.fn();

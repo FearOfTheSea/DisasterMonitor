@@ -78,11 +78,13 @@ export function IncidentPanelControls({
   onOccurrenceEndChange,
   onRefresh,
 }: IncidentPanelControlsProps) {
+  const invalid = status === 'invalid';
   const offline = status === 'offline';
   const unavailable = status === 'error';
   const loading = status === 'loading';
   const hasFilters = Boolean(search.trim() || view !== 'recent' || hazard);
   function statusTitle() {
+    if (invalid) return 'Check historical dates';
     if (offline) return 'Offline snapshot';
     if (unavailable)
       return snapshot
@@ -121,16 +123,22 @@ export function IncidentPanelControls({
         <StatusIcon status={status} />
         <span>
           <strong>{statusTitle()}</strong>
-          <small>{statusDetail}</small>
+          <small id={invalid ? 'incident-range-hint' : undefined}>
+            {invalid ? error : statusDetail}
+          </small>
           {loading && !snapshot ? (
             <small>Some providers can take a moment to respond.</small>
           ) : null}
         </span>
-        <button type="button" onClick={() => void onRefresh()} disabled={loading}>
+        <button
+          type="button"
+          onClick={() => void onRefresh()}
+          disabled={loading || invalid}
+        >
           {loading ? 'Updating…' : offline || unavailable ? 'Try again' : 'Refresh'}
         </button>
       </div>
-      {error && !unavailable && !offline && <p role="alert">{error}</p>}
+      {error && !invalid && !unavailable && !offline && <p role="alert">{error}</p>}
       {snapshot && onHazardChange && (
         <div className="incident-hazard-counts" aria-label="Counts by hazard">
           <span className="incident-hazard-counts-label">Acquired by hazard</span>
@@ -220,6 +228,7 @@ export function IncidentPanelControls({
               <span>Occurrence start (UTC)</span>
               <input
                 type="datetime-local"
+                aria-describedby={invalid ? 'incident-range-hint' : undefined}
                 aria-label="Historical occurrence start UTC"
                 value={occurrenceStart}
                 max={occurrenceEnd || undefined}
@@ -230,13 +239,13 @@ export function IncidentPanelControls({
               <span>Occurrence end (UTC)</span>
               <input
                 type="datetime-local"
+                aria-describedby={invalid ? 'incident-range-hint' : undefined}
                 aria-label="Historical occurrence end UTC"
                 value={occurrenceEnd}
                 min={occurrenceStart || undefined}
                 onChange={(event) => onOccurrenceEndChange?.(event.target.value)}
               />
             </label>
-            <small>End time must follow the start time.</small>
           </div>
         ) : null}
       </div>

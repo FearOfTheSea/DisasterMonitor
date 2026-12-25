@@ -19,7 +19,8 @@ import {
   type RefreshController,
 } from '@/shared/model/refreshPolicy';
 
-export type ActiveIncidentsStatus = 'loading' | 'success' | 'offline' | 'error';
+export type ActiveIncidentsStatus =
+  'loading' | 'success' | 'offline' | 'error' | 'invalid';
 
 const SNAPSHOT_CACHE_PREFIX = 'disaster-monitor:last-snapshot:v1:';
 
@@ -37,7 +38,18 @@ function cacheKey(
 }
 
 function utcInput(value: string): string | undefined {
-  return value ? new Date(`${value}:00Z`).toISOString() : undefined;
+  return value ? new Date(`${value}Z`).toISOString() : undefined;
+}
+
+function intervalError(start: string, end: string): string | undefined {
+  if (!start && !end) return undefined;
+  if (!start) return 'Enter a start time or clear the end time.';
+  if (!end) return 'Enter an end time or clear the start time.';
+  const duration = Date.parse(end + 'Z') - Date.parse(start + 'Z');
+  if (!Number.isFinite(duration)) return 'Enter valid UTC dates and times.';
+  if (duration < 0) return 'End time cannot be before start time.';
+  if (duration > 366 * 86_400_000) return 'Choose a range of at most 366 days.';
+  return undefined;
 }
 
 function readCachedSnapshot(key: string): ActiveIncidentsSnapshot | undefined {
@@ -122,6 +134,8 @@ export function useActiveIncidents(enabled = true) {
   const pageLoading = useRef(false);
   const version = useRef(0);
   const forceRefresh = useRef(false);
+  const rangeError =
+    view === 'historical' ? intervalError(occurrenceStart, occurrenceEnd) : undefined;
   const queryKey = cacheKey(
     view,
     hazard,
@@ -205,7 +219,7 @@ export function useActiveIncidents(enabled = true) {
     queryKeyRef.current = queryKey;
     pageController.current?.abort();
     pageLoading.current = false;
-    if (!enabled) return;
+    if (!enabled || rangeError) return;
     const controller = createRefreshController(
       REFRESH_POLICIES['active-incidents'],
       load,
@@ -218,13 +232,13 @@ export function useActiveIncidents(enabled = true) {
       pageController.current?.abort();
       refreshController.current = undefined;
     };
-  }, [enabled, load, queryKey]);
+  }, [enabled, load, queryKey, rangeError]);
 
   const refresh = useCallback(() => {
-    if (!enabled) return Promise.resolve();
+    if (!enabled || rangeError) return Promise.resolve();
     forceRefresh.current = true;
     return refreshController.current?.refreshNow() ?? Promise.resolve();
-  }, [enabled]);
+  }, [enabled, rangeError]);
 
   const loadMore = useCallback(async () => {
     const cursor = snapshot?.next_cursor;
@@ -336,8 +350,8 @@ export function useActiveIncidents(enabled = true) {
 
   return {
     snapshot,
-    status,
-    error: error ?? pageError,
+    status: rangeError ? ('invalid' as const) : status,
+    error: rangeError ?? error ?? pageError,
     refresh,
     search,
     setSearch,

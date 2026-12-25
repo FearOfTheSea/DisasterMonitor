@@ -191,6 +191,39 @@ describe('useActiveIncidents', () => {
     expect(result.current.occurrenceStart).toBe('2026-08-01T00:00');
   });
 
+  it.each([
+    ['2026-08-01T00:00', '', 'end time'],
+    ['', '2026-08-02T00:00', 'start time'],
+    ['2026-08-03T00:00', '2026-08-02T00:00', 'before'],
+    ['2025-08-01T00:00', '2026-08-02T00:01', '366 days'],
+  ])('pauses invalid historical requests for %s to %s', async (start, end, hint) => {
+    vi.mocked(fetchActiveIncidents).mockResolvedValue(snapshot('recent'));
+    const { result } = renderHook(() => useActiveIncidents());
+    await waitFor(() => expect(result.current.status).toBe('success'));
+    act(() => {
+      result.current.setView('historical');
+      result.current.setOccurrenceStart(start);
+      result.current.setOccurrenceEnd(end);
+    });
+    await act(() => result.current.refresh());
+    expect(fetchActiveIncidents).toHaveBeenCalledOnce();
+    expect(result.current.snapshot).toBeUndefined();
+    expect(result.current.status).toBe('invalid');
+    expect(result.current.error).toContain(hint);
+    act(() => {
+      result.current.setOccurrenceStart('2025-08-01T00:00');
+      result.current.setOccurrenceEnd('2026-08-02T00:00');
+    });
+    await waitFor(() => expect(result.current.status).toBe('success'));
+    expect(fetchActiveIncidents).toHaveBeenCalledTimes(2);
+    expect(fetchActiveIncidents).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        occurrenceStart: '2025-08-01T00:00:00.000Z',
+        occurrenceEnd: '2026-08-02T00:00:00.000Z',
+      }),
+    );
+  });
+
   it('falls back to an explicitly stale read-only snapshot', async () => {
     window.localStorage.setItem(
       'disaster-monitor:last-snapshot:v1:recent:all:',
