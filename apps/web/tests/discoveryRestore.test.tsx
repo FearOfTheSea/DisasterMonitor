@@ -195,8 +195,8 @@ it('cancels a superseded poll and resumes the retained scan after a failed reque
   expect(result.current.error).toBe('New scan was rejected.');
 });
 
-it.each(['Second Daily', 'river closures', 'Quảng Ngãi'])(
-  'finds an event by its additional reporting source or location (%s)',
+it.each(['Second Daily', 'river closures', 'Quảng Ngãi', 'vietnam', 'VNM'])(
+  'finds an event by its country, reporting source or location (%s)',
   async (term) => {
     clients.start.mockResolvedValue({
       ...scan,
@@ -205,6 +205,7 @@ it.each(['Second Daily', 'river closures', 'Quảng Ngãi'])(
           {
             event_id: 'flood',
             location: 'Central coast',
+            country: { name: 'Vietnam', code: 'VNM' },
             disaster: 'flood',
             source: { title: 'Regional update', publisher: 'First Daily' },
             discovery_reports: [

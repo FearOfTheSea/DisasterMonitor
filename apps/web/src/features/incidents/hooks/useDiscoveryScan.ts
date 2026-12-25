@@ -37,6 +37,8 @@ function matchesReport(item: ActiveIncident, query: string) {
   const matches = (text?: string | null) =>
     text?.normalize().toLowerCase().includes(query);
   return (
+    matches(item.country?.name) ||
+    matches(item.country?.code) ||
     matches(item.location) ||
     matches(item.source.title) ||
     matches(item.source.publisher) ||
