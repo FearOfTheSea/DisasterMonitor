@@ -23,6 +23,7 @@ describe('desktop Tools menu', () => {
     await user.keyboard('{Escape}');
     expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).not.toHaveAttribute('aria-controls');
   });
 
   it('opens at either end and tabs out in document order', async () => {

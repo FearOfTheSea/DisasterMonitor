@@ -47,7 +47,7 @@ export function ToolsMenu({
         ref={triggerRef}
         type="button"
         aria-haspopup="menu"
-        aria-controls="tools-menu"
+        aria-controls={open ? 'tools-menu' : undefined}
         aria-expanded={open}
         onKeyDown={(event) => {
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
