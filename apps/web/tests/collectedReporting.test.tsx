@@ -438,3 +438,45 @@ it.each(['duplicate', 'total'])(
     expect(screen.getByText('1 of 2 reports loaded.')).toBeVisible();
   },
 );
+
+it('keeps text attributed to another publisher out of a collected report', async () => {
+  const text = 'An unrelated article';
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        items: [item],
+        version: 'a'.repeat(64),
+        offset: 0,
+        total: 1,
+        next_offset: null,
+        unlinked_only: true,
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        capture_id: capture,
+        source: { ...source, publisher: 'Other paper' },
+        bylines: item.bylines,
+        origin: item.origin,
+        original_url: null,
+        text,
+        offset: 0,
+        total_characters: text.length,
+        next_offset: null,
+      }),
+    );
+  vi.stubGlobal('fetch', fetcher);
+  render(
+    <DiscoveryScanControls
+      days={7}
+      onDaysChange={vi.fn()}
+      onScan={vi.fn()}
+      run={run}
+    />,
+  );
+  fireEvent.click(screen.getByText('Inspect collected reporting'));
+  fireEvent.click(await screen.findByText('Read retained source text'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/does not match/i);
+  expect(screen.queryByText(text)).toBeNull();
+});

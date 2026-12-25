@@ -179,3 +179,67 @@ it.each([0, 18])(
     expect(await screen.findByText(/Recovered text/)).toBeVisible();
   },
 );
+
+it.each([
+  { source: { ...page.source, publisher: 'Different paper' } },
+  { source: { ...page.source, authority: 'national_authority' as const } },
+  { bylines: ['Different author'] },
+  { origin: 'wire:different' },
+  { original_url: 'https://other.example/story' },
+])(
+  'checks the first passage against the displayed article before showing it (%o)',
+  async (changed) => {
+    vi.mocked(fetchRetainedReporting)
+      .mockResolvedValueOnce({ ...page, ...changed })
+      .mockResolvedValueOnce(page);
+    render(
+      <RetainedSourceText incidentId="event" captureId="one" attribution={page} />,
+    );
+    fireEvent.click(screen.getByText('Read retained source text'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/does not match/i);
+    expect(screen.queryByText('Regional account.')).toBeNull();
+    fireEvent.click(screen.getByText('Retry source text'));
+    expect(await screen.findByText('Regional account.')).toBeVisible();
+  },
+);
+
+it('keeps keyboard focus through a failed continuation and a successful retry', async () => {
+  vi.mocked(fetchRetainedReporting)
+    .mockResolvedValueOnce(page)
+    .mockRejectedValueOnce(new Error('Interrupted'))
+    .mockResolvedValueOnce({
+      ...page,
+      text: 'Final passage.',
+      offset: 18,
+      next_offset: null,
+    });
+  render(<RetainedSourceText incidentId="event" captureId="one" />);
+  fireEvent.click(screen.getByText('Read retained source text'));
+  const more = await screen.findByText('Read more source text');
+  more.focus();
+  fireEvent.click(more);
+  const retry = await screen.findByText('Retry source text');
+  expect(retry).toHaveFocus();
+  fireEvent.click(retry);
+  expect(await screen.findByText(/Final passage/)).toHaveFocus();
+});
+
+it('does not pull focus back after the reader moves away during a request', async () => {
+  vi.mocked(fetchRetainedReporting)
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce({
+      ...page,
+      text: 'Final passage.',
+      offset: 18,
+      next_offset: null,
+    });
+  render(<RetainedSourceText incidentId="event" captureId="one" />);
+  fireEvent.click(screen.getByText('Read retained source text'));
+  const more = await screen.findByText('Read more source text');
+  more.focus();
+  fireEvent.click(more);
+  const hide = screen.getByText('Hide retained source text');
+  hide.focus();
+  await screen.findByText(/Final passage/);
+  expect(hide).toHaveFocus();
+});

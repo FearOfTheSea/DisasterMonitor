@@ -171,6 +171,7 @@ function Article({
           key={`${incidentId}:${report.capture_id}`}
           incidentId={incidentId}
           captureId={report.capture_id}
+          attribution={report}
         />
       ) : (
         <p>Retained text inspection is unavailable for this saved article record.</p>

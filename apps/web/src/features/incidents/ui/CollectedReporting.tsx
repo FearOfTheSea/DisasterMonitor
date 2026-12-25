@@ -189,7 +189,11 @@ export function CollectedReporting({
                   </p>
                   <p>{item.text_preview}</p>
                   {item.access_issue ? <p>{item.access_issue}</p> : null}
-                  <RetainedSourceText scanId={scanId} captureId={item.capture_id} />
+                  <RetainedSourceText
+                    scanId={scanId}
+                    captureId={item.capture_id}
+                    attribution={item}
+                  />
                 </article>
               ))}
             </div>
