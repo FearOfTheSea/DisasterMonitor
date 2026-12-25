@@ -13,8 +13,13 @@ export const WATCH_COVERAGE_LABELS: Record<IncidentWatchCoverageState, string> =
   stale: 'Stale evidence',
 };
 
-export function watchScopeLabel(watch: IncidentWatch): string {
-  return watch.scope.country_name ?? 'Worldwide';
+export function watchScopeLabel(watch: Pick<IncidentWatch, 'scope'>): string {
+  if (watch.scope.kind === 'worldwide') return 'Worldwide';
+  return (
+    watch.scope.country_name?.trim() ||
+    watch.scope.country_code?.trim() ||
+    'Country unavailable'
+  );
 }
 
 type IncidentWatchScope = {

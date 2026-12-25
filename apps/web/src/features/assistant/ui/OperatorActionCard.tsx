@@ -16,13 +16,14 @@ type OperatorActionCardProps = {
 
 export function OperatorActionCard({ action, onWatchReady }: OperatorActionCardProps) {
   const [saving, setSaving] = useState(false);
-  const [created, setCreated] = useState(false);
+  const [outcome, setOutcome] = useState<string>();
   const [error, setError] = useState<string>();
-  const country = action.scope.country_name ?? action.scope.country_code;
+  const country =
+    action.scope.country_name?.trim() || action.scope.country_code?.trim();
   const scopeLabel = action.scope.kind === 'worldwide' ? 'Worldwide' : country;
 
   async function confirm() {
-    if (saving || created) return;
+    if (saving || outcome) return;
     if (action.scope.kind === 'country' && !country) {
       setError('The confirmed country scope is incomplete.');
       return;
@@ -31,8 +32,13 @@ export function OperatorActionCard({ action, onWatchReady }: OperatorActionCardP
     setError(undefined);
     try {
       const existingWatches = await fetchIncidentWatches();
-      if (existingWatches.some((watch) => isExactWatch(watch, action))) {
-        setCreated(true);
+      const matches = existingWatches.filter((watch) => isExactWatch(watch, action));
+      if (matches.length) {
+        setOutcome(
+          matches.some((watch) => watch.enabled)
+            ? 'Incident Watch already active'
+            : 'Incident Watch paused',
+        );
         onWatchReady?.();
         return;
       }
@@ -44,7 +50,7 @@ export function OperatorActionCard({ action, onWatchReady }: OperatorActionCardP
             : { kind: 'country', country: country as string },
         refresh_interval_seconds: action.refresh_interval_seconds,
       });
-      setCreated(true);
+      setOutcome('Incident Watch created');
       onWatchReady?.();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Watch creation failed.');
@@ -61,7 +67,9 @@ export function OperatorActionCard({ action, onWatchReady }: OperatorActionCardP
       </p>
       <p>
         Scope: <strong>{scopeLabel ?? 'Unavailable'}</strong>
-        {action.scope.kind === 'country' && action.scope.country_code
+        {action.scope.kind === 'country' &&
+        action.scope.country_name?.trim() &&
+        action.scope.country_code
           ? ` (${action.scope.country_code})`
           : ''}
       </p>
@@ -70,12 +78,14 @@ export function OperatorActionCard({ action, onWatchReady }: OperatorActionCardP
         <strong>{formatRefreshInterval(action.refresh_interval_seconds)}</strong>
       </p>
       <p>This creates persistent bounded monitoring.</p>
-      <button type="button" onClick={() => void confirm()} disabled={saving || created}>
+      <button
+        type="button"
+        onClick={() => void confirm()}
+        disabled={saving || Boolean(outcome)}
+      >
         {saving
           ? 'Creating Incident Watch…'
-          : created
-            ? 'Incident Watch created'
-            : 'Confirm and create Incident Watch'}
+          : (outcome ?? 'Confirm and create Incident Watch')}
       </button>
       {error && <p role="alert">{error}</p>}
     </article>
@@ -94,12 +104,11 @@ function isExactWatch(
     return false;
   }
   if (action.scope.kind === 'worldwide') return true;
-  return (
-    (watch.scope.country_code?.toUpperCase() ?? null) ===
-      (action.scope.country_code?.toUpperCase() ?? null) ||
-    (watch.scope.country_name?.toLowerCase() ?? null) ===
-      (action.scope.country_name?.toLowerCase() ?? null)
-  );
+  const code = action.scope.country_code?.trim().toUpperCase();
+  const existingCode = watch.scope.country_code?.trim().toUpperCase();
+  if (code && existingCode) return code === existingCode;
+  const name = action.scope.country_name?.trim().toLowerCase();
+  return Boolean(name && name === watch.scope.country_name?.trim().toLowerCase());
 }
 
 function formatRefreshInterval(seconds: number): string {

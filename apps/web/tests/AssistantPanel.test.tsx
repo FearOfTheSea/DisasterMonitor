@@ -191,6 +191,7 @@ describe('AssistantPanel', () => {
       new Response(
         JSON.stringify([
           {
+            enabled: true,
             disaster: 'earthquake',
             scope: {
               kind: 'country',
@@ -241,7 +242,7 @@ describe('AssistantPanel', () => {
     );
     await waitFor(() =>
       expect(
-        screen.getByRole('button', { name: 'Incident Watch created' }),
+        screen.getByRole('button', { name: 'Incident Watch already active' }),
       ).toBeDisabled(),
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
