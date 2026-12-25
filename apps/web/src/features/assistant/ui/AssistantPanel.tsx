@@ -72,7 +72,7 @@ export function AssistantPanel({
   }, [isLoading]);
 
   useEffect(() => {
-    if (focusToken) composerRef.current?.focus();
+    if (focusToken !== undefined) composerRef.current?.focus();
   }, [focusToken]);
 
   useEffect(() => {
@@ -98,6 +98,14 @@ export function AssistantPanel({
       id="assistant-panel"
       className="assistant-panel"
       aria-label="Disaster Monitor assistant"
+      onKeyDown={(event) => {
+        if (
+          event.key === 'Escape' &&
+          !event.defaultPrevented &&
+          !event.nativeEvent.isComposing
+        )
+          onClose?.();
+      }}
     >
       <header className="assistant-panel-header">
         <div className="panel-heading">

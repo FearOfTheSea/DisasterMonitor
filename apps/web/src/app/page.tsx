@@ -93,6 +93,7 @@ export default function Home() {
   const groundInspection = useGroundInspectionLocation();
   const { navigate, openPane } = navigation;
   useWorkspaceScrollRestoration(navigation.destination, navigation.section);
+  const assistantTrigger = useRef<HTMLButtonElement>(null);
   const commandPaletteRef = useRef<CommandPaletteHandle>(null);
   const {
     mapView,
@@ -234,11 +235,15 @@ export default function Home() {
           <WorkspaceHelp onSearchCommands={() => commandPaletteRef.current?.open()} />
           <button
             className="assistant-toggle"
+            ref={assistantTrigger}
             type="button"
             aria-label="Ask a question"
             aria-expanded={assistantOpen}
             aria-controls="assistant-panel"
-            onClick={() => openPane('assistant')}
+            onClick={() => {
+              if (assistantOpen) document.getElementById('assistant-question')?.focus();
+              else openPane('assistant');
+            }}
           >
             <AssistantIcon className="button-icon" />
             Ask a question
@@ -397,7 +402,10 @@ export default function Home() {
             onSelectConversation={conversation.selectConversation}
             onDeleteConversation={conversation.deleteConversation}
             onWatchReady={() => openOperationsAt('incident-watches-heading')}
-            onClose={closeAssistant}
+            onClose={() => {
+              closeAssistant();
+              assistantTrigger.current?.focus();
+            }}
           />
         )}
       </section>
