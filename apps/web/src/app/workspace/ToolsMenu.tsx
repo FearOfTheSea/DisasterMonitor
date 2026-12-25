@@ -11,14 +11,15 @@ export function ToolsMenu({
   onSelect: (section: WorkspaceSection) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const openAtEnd = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    containerRef.current
-      ?.querySelector<HTMLButtonElement>('[role="menuitem"]')
-      ?.focus();
+    const items =
+      containerRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    if (items) items[openAtEnd.current ? items.length - 1 : 0]?.focus();
     const dismiss = (event: MouseEvent | KeyboardEvent) => {
       if (event instanceof KeyboardEvent) {
         if (event.key === 'Escape') {
@@ -48,7 +49,16 @@ export function ToolsMenu({
         aria-haspopup="menu"
         aria-controls="tools-menu"
         aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          event.preventDefault();
+          openAtEnd.current = event.key === 'ArrowUp';
+          setOpen(true);
+        }}
+        onClick={() => {
+          openAtEnd.current = false;
+          setOpen((current) => !current);
+        }}
       >
         Tools
       </button>
@@ -57,8 +67,10 @@ export function ToolsMenu({
           id="tools-menu"
           className="tools-menu"
           role="menu"
+          aria-label="Tools"
           onKeyDown={(event) => {
             if (event.key === 'Tab') {
+              triggerRef.current?.focus();
               setOpen(false);
               return;
             }
@@ -88,7 +100,9 @@ export function ToolsMenu({
               key={section}
               type="button"
               role="menuitem"
+              tabIndex={-1}
               onClick={() => {
+                triggerRef.current?.focus();
                 onSelect(section);
                 setOpen(false);
               }}
