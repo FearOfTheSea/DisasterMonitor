@@ -81,9 +81,7 @@ export function IncidentPanelControls({
   const offline = status === 'offline';
   const unavailable = status === 'error';
   const loading = status === 'loading';
-  const hasFilters = Boolean(
-    search.trim() || view !== 'recent' || hazard || occurrenceStart || occurrenceEnd,
-  );
+  const hasFilters = Boolean(search.trim() || view !== 'recent' || hazard);
   function statusTitle() {
     if (offline) return 'Offline snapshot';
     if (unavailable)

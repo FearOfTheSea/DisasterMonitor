@@ -169,6 +169,28 @@ describe('useActiveIncidents', () => {
     },
   );
 
+  it('restores recent results offline even after setting historical dates', async () => {
+    const recent = snapshot('2026-08-20T06:00:00Z');
+    vi.mocked(fetchActiveIncidents)
+      .mockResolvedValueOnce(recent)
+      .mockResolvedValueOnce(snapshot('2026-08-19T06:00:00Z'))
+      .mockRejectedValue(new TypeError('offline'));
+    const { result } = renderHook(() => useActiveIncidents());
+    await waitFor(() => expect(result.current.status).toBe('success'));
+    act(() => {
+      result.current.setView('historical');
+      result.current.setOccurrenceStart('2026-08-01T00:00');
+      result.current.setOccurrenceEnd('2026-08-02T00:00');
+    });
+    await waitFor(() =>
+      expect(result.current.snapshot?.retrieved_at).toBe('2026-08-19T06:00:00Z'),
+    );
+    act(() => result.current.setView('recent'));
+    await waitFor(() => expect(result.current.status).toBe('offline'));
+    expect(result.current.snapshot?.retrieved_at).toBe(recent.retrieved_at);
+    expect(result.current.occurrenceStart).toBe('2026-08-01T00:00');
+  });
+
   it('falls back to an explicitly stale read-only snapshot', async () => {
     window.localStorage.setItem(
       'disaster-monitor:last-snapshot:v1:recent:all:',

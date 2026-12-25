@@ -480,6 +480,21 @@ describe('ActiveIncidentsPanel', () => {
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 
+  it('does not count hidden historical dates as active recent filters', () => {
+    render(
+      <ActiveIncidentsPanel
+        snapshot={snapshot()}
+        status="success"
+        view="recent"
+        occurrenceStart="2026-08-01T00:00"
+        onSelectIncident={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    const clear = screen.queryByRole('button', { name: 'Clear filters' });
+    if (clear) expect(clear).toBeDisabled();
+  });
+
   it('resets all incident filters from one clear action', async () => {
     const user = userEvent.setup();
     const onSearchChange = vi.fn();

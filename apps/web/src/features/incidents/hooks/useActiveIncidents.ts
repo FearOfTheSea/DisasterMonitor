@@ -31,7 +31,7 @@ function cacheKey(
   occurrenceEnd = '',
 ): string {
   const base = `${SNAPSHOT_CACHE_PREFIX}${view}:${hazard ?? 'all'}:${search}`;
-  return occurrenceStart || occurrenceEnd
+  return view === 'historical' && (occurrenceStart || occurrenceEnd)
     ? `${base}:${occurrenceStart}:${occurrenceEnd}`
     : base;
 }
