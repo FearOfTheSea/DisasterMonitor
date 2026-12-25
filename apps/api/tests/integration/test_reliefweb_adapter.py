@@ -175,3 +175,61 @@ def test_reliefweb_uses_the_official_volcano_taxonomy_for_eruptions() -> None:
     )
 
     assert params["filter[conditions][1][value]"] == "Volcano"
+
+
+def _report_row(created: str):
+    return {
+        "fields": {
+            "title": "Japan earthquake update",
+            "url": "https://reliefweb.int/report/japan/fixture",
+            "date": {"created": created},
+            "body": "Four buildings were damaged.",
+        }
+    }
+
+
+async def _report_batch(query: DisasterQuery, *rows: object):
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"data": rows}))
+    async with httpx.AsyncClient(transport=transport) as client:
+        return await ReliefWebSituationAdapter(
+            client=client, app_name="approved-test"
+        ).get_situation_reports(_event(), query, now=NOW)
+
+
+@pytest.mark.asyncio
+async def test_local_admission_matches_requested_historical_report_dates() -> None:
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    end = datetime(2025, 1, 2, tzinfo=UTC)
+    query = replace(QUERY, date_from=start, date_to=end)
+    batch = await _report_batch(
+        query,
+        _report_row("2024-12-31T23:59:59Z"),
+        _report_row("2025-01-01T09:00:00+09:00"),
+        _report_row("2025-01-02T00:00:00Z"),
+        _report_row("2026-08-05T11:30:00Z"),
+    )
+    assert [row.source.published_at for row in batch.records] == [start, end]
+
+
+@pytest.mark.asyncio
+async def test_bounded_reports_exclude_invalid_dates_and_signal_partial_evidence() -> (
+    None
+):
+    batch = await _report_batch(
+        QUERY,
+        _report_row("2026-08-05T12:05:01Z"),
+        _report_row("not-a-date"),
+        _report_row("2026-08-05T12:05:00Z"),
+        None,
+    )
+    assert [row.source.published_at for row in batch.records] == [
+        datetime(2026, 8, 5, 12, 5, tzinfo=UTC)
+    ]
+    assert [issue.reason_code for issue in batch.issues] == ["invalid_record"]
+
+
+@pytest.mark.asyncio
+async def test_unusable_creation_date_is_not_a_successful_empty_lookup() -> None:
+    batch = await _report_batch(QUERY, _report_row("invalid"))
+    assert not batch.records
+    assert [issue.reason_code for issue in batch.issues] == ["invalid_payload"]

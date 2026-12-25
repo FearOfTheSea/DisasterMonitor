@@ -66,11 +66,18 @@ _RELIEFWEB_DISASTERS = {
 }
 
 
-def _reliefweb_datetime(value: datetime) -> str:
-    """Return a URL-safe ISO-8601 timestamp for ReliefWeb date filters."""
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).isoformat(timespec="seconds")
+def _report_bounds(query: DisasterQuery, now: datetime) -> tuple[datetime, datetime]:
+    """Use the same inclusive UTC seconds for the request and local admission."""
+
+    def utc_second(value: datetime) -> datetime:
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.astimezone(UTC).replace(microsecond=0)
+
+    return (
+        utc_second(query.date_from or now - timedelta(days=query.time_window_days)),
+        utc_second(query.date_to or now + timedelta(minutes=5)),
+    )
 
 
 def build_reliefweb_params(
@@ -102,8 +109,7 @@ def build_reliefweb_params(
         "source",
         "theme",
     )
-    start = query.date_from or now - timedelta(days=query.time_window_days)
-    end = query.date_to or now + timedelta(minutes=5)
+    start, end = _report_bounds(query, now)
     params: dict[str, HttpParam] = {
         "appname": app_name,
         "filter[operator]": "AND",
@@ -112,8 +118,8 @@ def build_reliefweb_params(
         "filter[conditions][1][field]": "disaster_type.name",
         "filter[conditions][1][value]": _RELIEFWEB_DISASTERS[query.disaster],
         "filter[conditions][2][field]": "date.created",
-        "filter[conditions][2][value][from]": _reliefweb_datetime(start),
-        "filter[conditions][2][value][to]": _reliefweb_datetime(end),
+        "filter[conditions][2][value][from]": start.isoformat(),
+        "filter[conditions][2][value][to]": end.isoformat(),
         "limit": 20,
         "sort[]": "date.created:desc",
     }
@@ -328,7 +334,7 @@ class ReliefWebSituationAdapter(FeedAdapter):
             )
         reports: list[SituationReport] = []
         malformed = False
-        minimum_date = now - timedelta(days=query.time_window_days)
+        minimum_date, maximum_date = _report_bounds(query, now)
         for item in payload["data"]:
             if not isinstance(item, dict) or not isinstance(item.get("fields"), dict):
                 malformed = True
@@ -349,7 +355,10 @@ class ReliefWebSituationAdapter(FeedAdapter):
                 if isinstance(fields.get("date"), dict)
                 else None
             )
-            if published_at is not None and published_at < minimum_date:
+            if published_at is None:
+                malformed = True
+                continue
+            if not minimum_date <= published_at <= maximum_date:
                 continue
             updated_at = normalize_timestamp(
                 fields.get("date", {}).get("changed")
@@ -420,7 +429,15 @@ class ReliefWebSituationAdapter(FeedAdapter):
             )
             reports.append(report)
         issues: tuple[ProviderIssue, ...] = ()
-        if malformed and not reports:
+        if malformed and reports:
+            issues = (
+                ProviderIssue(
+                    self.provider_name,
+                    f"{self.provider_name}: Some reports had unusable fields.",
+                    reason_code="invalid_record",
+                ),
+            )
+        elif malformed:
             issues = (
                 ProviderIssue(
                     self.provider_name,
