@@ -24,6 +24,8 @@ def test_long_running_compose_services_have_restart_policy() -> None:
 
     for name in ("postgres", "api", "scheduler", "worker", "web"):
         assert services[name]["restart"] == "unless-stopped", name
+    for name in ("api", "scheduler", "worker"):
+        assert services[name].get("init") is True, name
 
 
 def test_hosted_stack_requires_no_gpu_or_local_model() -> None:

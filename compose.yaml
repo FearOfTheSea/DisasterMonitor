@@ -34,6 +34,7 @@ services:
         condition: service_healthy
 
   api:
+    init: true
     build:
       context: ./apps/api
     env_file:
@@ -79,6 +80,7 @@ services:
       - "127.0.0.1:8001:8001"
 
   scheduler:
+    init: true
     stop_grace_period: 30s
     build:
       context: ./apps/api
@@ -98,6 +100,7 @@ services:
       - country-catalog-data:/var/lib/disaster-monitor/geography
 
   worker:
+    init: true
     stop_grace_period: 60s
     build:
       context: ./apps/api

@@ -93,7 +93,7 @@ async def _migrate(settings: Settings) -> None:
 async def _run_service(settings: Settings, command: str, *, once: bool) -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    # Python runs as PID 1 in the Linux images. Wake idle loops immediately,
+    # The Compose init process forwards SIGTERM. Wake idle loops immediately,
     # but let in-flight writes finish before closing the clients.
     if os.name == "posix":
         loop.add_signal_handler(signal.SIGTERM, stop.set)
