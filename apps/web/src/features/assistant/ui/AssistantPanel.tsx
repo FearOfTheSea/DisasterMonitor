@@ -39,6 +39,24 @@ type AssistantPanelProps = {
   focusToken?: number;
 };
 
+function ResponseProgress() {
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  useEffect(() => {
+    const startedAt = Date.now();
+    const timer = window.setInterval(
+      () => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000)),
+      1000,
+    );
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <>
+      Preparing answer… <span aria-hidden="true">{elapsedSeconds}s elapsed</span>
+    </>
+  );
+}
+
 export function AssistantPanel({
   conversationId = null,
   conversations = [],
@@ -62,21 +80,10 @@ export function AssistantPanel({
   const [localQuestion, setLocalQuestion] = useState('');
   const question = draft ?? localQuestion;
   const setQuestion = onDraftChange ?? setLocalQuestion;
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const previousConversationId = useRef(conversationId);
   const isLoading = status === 'loading';
   const canSubmit = !isLoading && !conversationLoading && Boolean(question.trim());
-
-  useEffect(() => {
-    if (!isLoading) return;
-    const startedAt = Date.now();
-    const timer = window.setInterval(
-      () => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000)),
-      1000,
-    );
-    return () => window.clearInterval(timer);
-  }, [isLoading]);
 
   useEffect(() => {
     if (focusToken !== undefined) composerRef.current?.focus();
@@ -175,7 +182,7 @@ export function AssistantPanel({
       </details>
       <div className="message-list" aria-live="polite">
         {conversationLoading ? <p role="status">Loading conversation…</p> : null}
-        {messages.length === 0 ? (
+        {messages.length === 0 && !isLoading && !conversationLoading ? (
           <div className="empty-state">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M19 14.5a4 4 0 0 1-4 4H9l-5 3v-7a4 4 0 0 1-1-2.7V7a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4z" />
@@ -244,7 +251,7 @@ export function AssistantPanel({
           <div className="message message-assistant message-loading" role="status">
             <span className="loading-indicator" aria-hidden="true" />
             <span className="message-label">Assistant</span>
-            Thinking locally… {elapsedSeconds}s elapsed
+            <ResponseProgress />
           </div>
         )}
       </div>

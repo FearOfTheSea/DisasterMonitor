@@ -72,3 +72,20 @@ it('keeps a newer event question if a previous submission completes after naviga
   expect(question).toHaveFocus();
   expect(question).toHaveAttribute('readonly');
 });
+
+it('starts each response timer at zero and avoids announcing every tick', () => {
+  vi.useFakeTimers();
+  try {
+    const props = { messages: [], error: null, onSubmit: vi.fn(), onClear: vi.fn() };
+    const { rerender } = render(<AssistantPanel {...props} status="loading" />);
+    expect(screen.getByRole('status')).toHaveTextContent('Preparing answer…');
+    expect(screen.queryByText('Suggested questions')).toBeNull();
+    act(() => vi.advanceTimersByTime(7000));
+    expect(screen.getByText('7s elapsed')).toHaveAttribute('aria-hidden', 'true');
+    rerender(<AssistantPanel {...props} status="idle" />);
+    rerender(<AssistantPanel {...props} status="loading" />);
+    expect(screen.getByRole('status')).toHaveTextContent('0s elapsed');
+  } finally {
+    vi.useRealTimers();
+  }
+});

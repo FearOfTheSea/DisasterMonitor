@@ -260,7 +260,7 @@ describe('AssistantPanel', () => {
         onClear={vi.fn()}
       />,
     );
-    expect(screen.getByRole('status')).toHaveTextContent('Thinking locally…');
+    expect(screen.getByRole('status')).toHaveTextContent('Preparing answer…');
 
     rerender(
       <AssistantPanel
