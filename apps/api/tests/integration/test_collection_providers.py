@@ -414,3 +414,26 @@ async def test_reliefweb_oversized_page_resumes_at_first_unprocessed_slot():
     )
     assert len(page.articles) == 2 and page.next_cursor == "2"
     assert any("limit" in note for note in page.notices)
+
+
+@pytest.mark.parametrize("count", [1, True, "0", -1])
+async def test_reliefweb_contradictory_page_count_cannot_confirm_an_empty_search(count):
+    page = await reliefweb_page(
+        lambda _: httpx.Response(
+            200, json={"data": [], "count": count, "totalCount": 0}
+        )
+    )
+    assert not page.articles and page.next_cursor is None
+    assert page.saturated and any("count" in notice for notice in page.notices)
+
+
+@pytest.mark.parametrize("count, gap", [(1, False), (True, True), (2, True)])
+async def test_reliefweb_counts_raw_rows_and_continues_after_a_metadata_gap(count, gap):
+    row = {"fields": {"title": "Flood", "url": "https://reliefweb.int/node/1"}}
+    page = await reliefweb_page(
+        lambda _: httpx.Response(
+            200, json={"data": [row], "count": count, "totalCount": 3}
+        )
+    )
+    assert len(page.articles) == 1 and page.next_cursor == "1"
+    assert page.saturated is gap

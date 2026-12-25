@@ -150,6 +150,9 @@ def report_page(
         has_more = len(rows) >= limit
         if not has_more and "totalCount" in payload:
             issue = "ReliefWeb returned an invalid total on a short page."
+    count = payload.get("count", received)
+    if not issue and (type(count) is not int or count != received):
+        issue = "ReliefWeb page count did not match the returned reports."
     return ReportPage(
         articles,
         received,
