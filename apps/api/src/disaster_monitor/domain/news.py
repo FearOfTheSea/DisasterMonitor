@@ -10,7 +10,9 @@ from typing import Literal
 from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.evidence_types import SourceReference
 
-CandidateClock = Literal["news_break_at", "first_observed_at", "event_time"]
+CandidateClock = Literal[
+    "news_break_at", "first_observed_at", "event_time", "candidate_created_at"
+]
 
 
 def _require_aware(name: str, value: datetime | None) -> None:

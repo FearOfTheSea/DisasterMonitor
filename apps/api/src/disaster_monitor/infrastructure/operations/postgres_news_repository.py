@@ -143,6 +143,7 @@ class PostgresNewsRepository(PostgresRepositoryBase):
             WHERE (CASE %s
                 WHEN 'first_observed_at' THEN first_observed_at
                 WHEN 'event_time' THEN event_time
+                WHEN 'candidate_created_at' THEN candidate_created_at
                 ELSE news_break_at END) >= %s
             """,
             (clock, since),

@@ -412,3 +412,75 @@ async def test_news_schedule_lookup_is_scoped_to_earlier_feed_buckets(store):
         )
         await store.enqueue(replace(job, status=IngestJobStatus.DEAD_LETTER))
     assert await store.previous_schedule(current) == now - timedelta(hours=1)
+
+
+@pytest.mark.parametrize("forward", [True, False])
+async def test_matching_follows_corrected_utc_day_without_reusing_the_old_episode(
+    store, forward
+):
+    place = uuid4().hex
+    midnight = datetime(2026, 9, 9, tzinfo=UTC)
+    old, new = midnight - timedelta(minutes=2), midnight + timedelta(minutes=1)
+    if not forward:
+        old, new = new, old
+    now = old + timedelta(seconds=30)
+    first = NewsFeedItem(
+        place,
+        "Daily",
+        f"Flood destroys 20 homes in {place}",
+        f"https://daily.example/{place}",
+        old,
+        None,
+    )
+    feed = ReplayFeed(first)
+    service = NewsCandidateIngestion(feed, store, clock=lambda: now)
+    since = midnight - timedelta(days=2)
+
+    async def episodes():
+        return [
+            item
+            for item in await store.latest_incident_candidates(since=since)
+            if item.location == place
+        ]
+
+    await service.refresh()
+    (original,) = await episodes()
+    now = midnight + timedelta(minutes=5)
+    revised = replace(first, published_at=new, updated_at=now)
+    feed.items = (revised,)
+    await service.refresh()
+    (corrected,) = await episodes()
+    assert corrected.event_time == new
+    assert corrected.candidate_id == original.candidate_id
+    assert corrected.first_observed_at == original.first_observed_at
+
+    now += timedelta(minutes=5)
+    other = replace(
+        first,
+        external_id=place + "-other",
+        canonical_url=first.canonical_url + "-other",
+    )
+    corroboration = replace(
+        first,
+        external_id=place + "-also",
+        canonical_url=first.canonical_url + "-also",
+        published_at=new,
+    )
+    for report in (corroboration, other):
+        feed.items = (report,)
+        assert (await service.refresh()).candidates_inserted == 1
+        now += timedelta(minutes=5)
+
+    current = await episodes()
+    assert len(current) == 2
+    by_id = {
+        item.candidate_id: {s.canonical_url for s in item.sources} for item in current
+    }
+    assert by_id.pop(original.candidate_id) == {
+        first.canonical_url,
+        corroboration.canonical_url,
+    }
+    assert list(by_id.values()) == [{other.canonical_url}]
+    for report in (first, revised, other, corroboration):
+        feed.items = (report,)
+        assert (await service.refresh()).candidates_inserted == 0

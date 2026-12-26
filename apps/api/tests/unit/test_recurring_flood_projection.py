@@ -353,3 +353,39 @@ async def test_provider_event_search_includes_attached_news_and_unicode_location
         ActiveIncidentsQuery(time_window_days=30, search=term)
     )
     assert [row.event_id for row in snapshot.incidents] == ["flood-9"]
+
+
+async def test_midnight_correction_keeps_followup_reports_with_their_flood_period():
+    feed = FloodReplay()
+    boundary = nov(13)
+    original = report(
+        "changed", boundary - timedelta(minutes=1), "Floods damage 20 homes"
+    )
+    await feed.poll(original)
+    feed.now += NewsFeedScheduler.interval
+    corrected = replace(original, published_at=boundary, updated_at=feed.now)
+    await feed.poll(corrected)
+    feed.now += NewsFeedScheduler.interval
+    early = report("roads", nov(12, 8), "Floods displace 100 families")
+    later = report("farms", nov(13, 8), "Floods damage 30 homes")
+    await feed.poll(early, later)
+
+    first, second = episode(9, 12, 11), episode(13, 16, 15)
+    snapshot = await feed.projection(first, second).refresh(
+        ActiveIncidentsQuery(time_window_days=30)
+    )
+    assert len(snapshot.incidents) == 2
+    by_event = {
+        incident.event_id: {
+            source.canonical_url for source in incident.evidence_sources
+        }
+        for incident in snapshot.incidents
+    }
+    assert by_event == {
+        first.event_id: {first.source.canonical_url, early.canonical_url},
+        second.event_id: {
+            second.source.canonical_url,
+            corrected.canonical_url,
+            later.canonical_url,
+        },
+    }

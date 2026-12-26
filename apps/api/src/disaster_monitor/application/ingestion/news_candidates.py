@@ -189,22 +189,21 @@ class NewsCandidateIngestion:
             if signal := _promotion(observation):
                 disaster, clock = signal
                 earliest = min(earliest, clock, origin.observed_at)
-                pending.append((observation, disaster, clock, origin))
+                pending.append((observation, disaster, clock, origin, inserted))
 
         if not pending:
             return NewsIngestionResult(len(items), observations_inserted, 0)
 
-        # Earlier publication evidence can move a candidate's news break before
-        # its identity day. Replays must still find that revision.
+        # A correction can move publication to either side of the first
+        # sighting. Its revision was created no earlier than either clock.
         since = earliest.astimezone(UTC).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
-        latest = {
-            c.candidate_id: c
-            for c in await self._store.latest_incident_candidates(
-                since=since, clock="first_observed_at"
-            )
-        }
+        latest = _CandidateIndex()
+        for retained in await self._store.latest_incident_candidates(
+            since=since, clock="candidate_created_at"
+        ):
+            latest.record(retained)
         # A retry can contain just the stale edition. Include publisher
         # corrections retained in previous polls, even if they were warnings.
         updates = await self._store.latest_news_updates(
@@ -212,7 +211,7 @@ class NewsCandidateIngestion:
             {(obs.item.external_id, obs.item.canonical_url) for obs, *_ in pending},
         )
         candidates_inserted = 0
-        for observation, disaster, clock, origin in pending:
+        for observation, disaster, clock, origin, inserted in pending:
             item = observation.item
             updated = updates.get((item.external_id, item.canonical_url))
             if updated and (
@@ -220,17 +219,27 @@ class NewsCandidateIngestion:
             ):
                 continue
             prior_id = None
-            if observation != origin:
-                prior_id = _prior_candidate_id(origin, disaster, latest)
-                if prior_id is None:
+            if observation != origin or not inserted:
+                prior_id = latest.cited_by(origin, disaster)
+                if prior_id is None and observation != origin:
                     # A warning or undated edition can precede the first impact.
                     # Revisions may change both the headline and evidence day.
                     for edition in await self._store.timed_news_observations(origin):
-                        if prior_id := _prior_candidate_id(edition, disaster, latest):
+                        if prior_id := latest.cited_by(edition, disaster):
                             break
-            candidate = _candidate(observation, disaster, clock, now, latest, prior_id)
+            candidate_id = prior_id or latest.match(
+                disaster, headline_location(item.title), clock, origin
+            )
+            candidate = _candidate(
+                observation,
+                disaster,
+                clock,
+                now,
+                candidate_id,
+                latest.by_id.get(candidate_id),
+            )
             if candidate and await self._store.append_incident_candidate(candidate):
-                latest[candidate.candidate_id] = candidate
+                latest.record(candidate)
                 candidates_inserted += 1
         return NewsIngestionResult(
             len(items), observations_inserted, candidates_inserted
@@ -291,25 +300,57 @@ def _superseded(observation: NewsObservation, update: datetime | None) -> bool:
     return clock is None or clock < update
 
 
-def _prior_candidate_id(
-    edition: NewsObservation,
-    disaster: Disaster,
-    latest: dict[str, IncidentCandidate],
-) -> str | None:
-    # The store scopes editions to the same source, external ID and URL.
-    # Only carry forward a candidate that actually cited this story.
-    signal = _promotion(edition)
-    if not signal or signal[0] != disaster:
+class _CandidateIndex:
+    """Keep revision IDs stable while matching new reports by current evidence."""
+
+    def __init__(self) -> None:
+        self.by_id: dict[str, IncidentCandidate] = {}
+        self._matches: dict[str, set[str]] = {}
+
+    @staticmethod
+    def _key(candidate: IncidentCandidate) -> str:
+        return _candidate_id(
+            candidate.disaster, candidate.location, candidate.event_time
+        )
+
+    def record(self, candidate: IncidentCandidate) -> None:
+        identity = candidate.candidate_id
+        if previous := self.by_id.get(identity):
+            self._matches[self._key(previous)].discard(identity)
+        self.by_id[identity] = candidate
+        self._matches.setdefault(self._key(candidate), set()).add(identity)
+
+    def match(
+        self,
+        disaster: Disaster,
+        location: str,
+        clock: datetime,
+        origin: NewsObservation,
+    ) -> str:
+        key = _candidate_id(disaster, location, clock)
+        if matches := self._matches.get(key):
+            return key if key in matches else min(matches)
+        if key not in self.by_id:
+            return key
+        # A corrected candidate still owns the original ID. A new story
+        # on its former day must never inherit its evidence or verification.
+        return f"{key}:{origin.observation_id.removeprefix('news:')}"
+
+    def cited_by(self, edition: NewsObservation, disaster: Disaster) -> str | None:
+        signal = _promotion(edition)
+        if not signal or signal[0] != disaster:
+            return None
+        key = _candidate_id(disaster, headline_location(edition.item.title), signal[1])
+        # A correction may cite either the original day or the revised day.
+        for identity in (key, *sorted(self._matches.get(key, ()))):
+            prior = self.by_id.get(identity)
+            if prior and any(
+                source.source_id == edition.source_id
+                and source.canonical_url == edition.item.canonical_url
+                for source in prior.sources
+            ):
+                return identity
         return None
-    identity = _candidate_id(disaster, headline_location(edition.item.title), signal[1])
-    prior = latest.get(identity)
-    if prior and any(
-        source.source_id == edition.source_id
-        and source.canonical_url == edition.item.canonical_url
-        for source in prior.sources
-    ):
-        return identity
-    return None
 
 
 def _candidate(
@@ -317,13 +358,11 @@ def _candidate(
     disaster: Disaster,
     clock: datetime,
     now: datetime,
-    latest: dict[str, IncidentCandidate],
-    prior_id: str | None,
+    candidate_id: str,
+    existing: IncidentCandidate | None,
 ) -> IncidentCandidate | None:
     item = observation.item
     location = headline_location(item.title)
-    candidate_id = prior_id or _candidate_id(disaster, location, clock)
-    existing = latest.get(candidate_id)
     source = SourceReference(
         source_id=observation.source_id,
         publisher=item.publisher,
