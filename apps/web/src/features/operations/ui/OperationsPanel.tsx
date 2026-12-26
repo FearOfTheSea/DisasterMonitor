@@ -58,6 +58,13 @@ type OperationsPanelProps = {
 
 const formatTime = timeWithFallback('Never');
 
+function freshSourceIssue(provider: ProviderFreshness) {
+  if (provider.state !== 'fresh') return null;
+  const health =
+    provider.health_state ?? (provider.consecutive_failures ? 'degraded' : 'healthy');
+  return health === 'healthy' ? null : health;
+}
+
 function formatDuration(seconds: number | null) {
   if (seconds === null) return 'Not available';
   if (seconds < 60) return `${seconds}s`;
@@ -100,11 +107,18 @@ export function OperationsPanel({
     () => setWatchRefreshToken((current) => current + 1),
     [],
   );
-  const orderedProviders = [...providers].sort((left, right) => {
-    const healthOrder =
-      Number(left.state === 'fresh') - Number(right.state === 'fresh');
-    return healthOrder || left.source_id.localeCompare(right.source_id);
-  });
+  const orderedProviders = providers
+    .map((provider) => {
+      const issue = freshSourceIssue(provider);
+      const priority = provider.state !== 'fresh' ? 0 : issue ? 1 : 2;
+      return { provider, issue, priority };
+    })
+    .sort(
+      (left, right) =>
+        left.priority - right.priority ||
+        left.provider.source_id.localeCompare(right.provider.source_id),
+    );
+  const freshWithIssues = orderedProviders.filter(({ issue }) => issue).length;
   const providerCounts = providers.reduce<Record<ProviderFreshness['state'], number>>(
     (counts, provider) => ({ ...counts, [provider.state]: counts[provider.state] + 1 }),
     { fresh: 0, stale: 0, unavailable: 0, never_ingested: 0 },
@@ -242,7 +256,12 @@ export function OperationsPanel({
             {providers.length > 0 && (
               <div className="provider-summary" aria-label="Source health summary">
                 <span>Sources {providers.length}</span>
-                <span className="summary-fresh">Fresh {providerCounts.fresh}</span>
+                <span
+                  className={freshWithIssues ? 'summary-unavailable' : 'summary-fresh'}
+                >
+                  Fresh {providerCounts.fresh}
+                  {freshWithIssues ? ` (${freshWithIssues} with issues)` : ''}
+                </span>
                 <span className="summary-stale">Stale {providerCounts.stale}</span>
                 <span className="summary-unavailable">
                   Unavailable {providerCounts.unavailable}
@@ -253,20 +272,26 @@ export function OperationsPanel({
               </div>
             )}
             <div className="provider-grid">
-              {orderedProviders.map((provider) => (
+              {orderedProviders.map(({ provider, issue }) => (
                 <article key={provider.source_id} className="provider-status">
                   <div>
                     <strong data-testid="provider-source">{provider.source_id}</strong>
-                    <span className={`freshness freshness-${provider.state}`}>
-                      Status: {provider.state.replaceAll('_', ' ')}
+                    <span
+                      className={`freshness freshness-${issue ? 'failed' : provider.state}`}
+                    >
+                      Status: {(issue ?? provider.state).replaceAll('_', ' ')}
                     </span>
                   </div>
                   <small>Evidence time: {formatTime(provider.effective_at)}</small>
                   <small>Evidence age: {formatDuration(provider.age_seconds)}</small>
-                  <small>
-                    Operational health:{' '}
-                    {(provider.health_state ?? provider.state).replaceAll('_', ' ')}
-                  </small>
+                  {issue ? (
+                    <small>Evidence freshness: fresh</small>
+                  ) : (
+                    <small>
+                      Operational health:{' '}
+                      {(provider.health_state ?? provider.state).replaceAll('_', ' ')}
+                    </small>
+                  )}
                   <small>
                     Source publication age:{' '}
                     {formatDuration(provider.source_publication_age_seconds ?? null)}

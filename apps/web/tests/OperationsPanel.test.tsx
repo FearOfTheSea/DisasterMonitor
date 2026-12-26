@@ -230,6 +230,55 @@ describe('OperationsPanel', () => {
     expect(screen.getByText('Status: never ingested')).toBeInTheDocument();
   });
 
+  it('flags a failed refresh with fresh evidence until the source recovers', async () => {
+    const user = userEvent.setup();
+    const healthy = {
+      source_id: 'Alpha',
+      state: 'fresh',
+      health_state: 'healthy',
+      last_attempt_at: '2026-08-13T08:00:00Z',
+      last_success_at: '2026-08-13T08:00:00Z',
+      effective_at: '2026-08-13T08:00:00Z',
+      age_seconds: 300,
+      expected_freshness_seconds: 3600,
+      consecutive_failures: 0,
+      latest_error_code: null,
+    } as const;
+    vi.mocked(fetchProviderFreshness)
+      .mockResolvedValueOnce([
+        healthy,
+        {
+          ...healthy,
+          source_id: 'Zulu',
+          health_state: 'degraded',
+          last_attempt_at: '2026-08-13T08:05:00Z',
+          consecutive_failures: 1,
+          latest_error_code: 'timeout',
+        },
+      ])
+      .mockResolvedValue([healthy, { ...healthy, source_id: 'Zulu' }]);
+
+    render(
+      <OperationsPanel
+        section="source-health"
+        onClose={vi.fn()}
+        onSelectWatchIncident={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText('Fresh 2 (1 with issues)')).toBeVisible();
+    expect(screen.getAllByTestId('provider-source')[0]).toHaveTextContent('Zulu');
+    expect(screen.getByText('Status: degraded')).toBeVisible();
+    expect(screen.getByText('Evidence freshness: fresh')).toBeVisible();
+
+    const refresh = screen.getByRole('button', { name: 'Refresh source health' });
+    refresh.focus();
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText('Fresh 2')).toBeVisible();
+    expect(screen.getAllByTestId('provider-source')[0]).toHaveTextContent('Alpha');
+    expect(screen.getAllByText('Status: fresh')).toHaveLength(2);
+    expect(refresh).toHaveFocus();
+  });
+
   it('shows an empty state and refreshes the existing provider request', async () => {
     const user = userEvent.setup();
     vi.mocked(fetchProviderFreshness).mockResolvedValue([]);
