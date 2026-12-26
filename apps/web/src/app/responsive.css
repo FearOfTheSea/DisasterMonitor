@@ -238,15 +238,6 @@
     max-width: calc(100% - 24px);
   }
 
-  .conversation-controls {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .conversation-controls button {
-    grid-column: 2;
-    justify-self: start;
-  }
-
   .selected-incident-summary {
     bottom: 80px;
     gap: 12px;
