@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from disaster_monitor.application.agent.investigation_cases import (
     CrossHazardAssessment,
     CrossHazardAssessmentStatus,
@@ -16,10 +18,15 @@ from disaster_monitor.application.assistant_message_payload import (
     assistant_answer_from_payload,
     assistant_message_payload,
 )
-from disaster_monitor.application.disaster import DisasterQuery
+from disaster_monitor.application.disaster import DisasterQuery, SelectedEventSummary
 from disaster_monitor.application.dto import AssistantAnswer
 from disaster_monitor.domain.conversation import AssistantMessagePayload
-from disaster_monitor.domain.disaster import Disaster
+from disaster_monitor.domain.disaster import (
+    Disaster,
+    EventGeographyStatus,
+    EventTimePrecision,
+    SourceReference,
+)
 from disaster_monitor.infrastructure.geography.static_country_catalog import (
     StaticCountryCatalog,
 )
@@ -124,3 +131,57 @@ def test_v1_and_v2_payloads_decode_without_investigation_case_activity() -> None
     assert v2 is not None and v2.operator_actions == ()
     assert v1.investigation_case is None
     assert v2.investigation_case is None
+
+
+def _sourced_answer() -> AssistantAnswer:
+    now = datetime(2026, 8, 5, tzinfo=UTC)
+    source = SourceReference(
+        "news",
+        "Daily",
+        "Roads closed",
+        "https://daily.example/roads",
+        now,
+        None,
+        now,
+        publication_precision="day",
+    )
+    return AssistantAnswer(
+        "Floods reported.",
+        "conversation-2",
+        "fixture",
+        sources=(source,),
+        selected_event=SelectedEventSummary(
+            event_id="river-1",
+            disaster=Disaster.FLOOD,
+            location="Riverton",
+            event_time=now,
+            geometry=None,
+            measurements=(),
+            source=source,
+            geography_status=EventGeographyStatus.WORLDWIDE,
+            event_time_precision=EventTimePrecision.DAY,
+        ),
+    )
+
+
+def test_saved_answer_preserves_date_precision_and_rejects_invalid_literals():
+    answer = _sourced_answer()
+    payload = assistant_message_payload(answer)
+    assert assistant_answer_from_payload(payload) == answer
+    payload.data["sources"][0]["publication_precision"] = "unrecognized"
+    assert assistant_answer_from_payload(payload) is None
+
+
+def test_saved_reports_predating_precision_metadata_keep_their_sources():
+    payload = assistant_message_payload(_sourced_answer())
+    selected = payload.data["selected_event"]
+    selected.pop("event_time_precision")
+    selected.pop("event_time_end")
+    selected["source"].pop("publication_precision")
+    payload.data["sources"][0].pop("publication_precision")
+    answer = assistant_answer_from_payload(payload)
+    assert answer is not None and answer.selected_event is not None
+    assert answer.selected_event.source == answer.sources[0]
+    assert answer.selected_event.event_time_end is None
+    selected.pop("source")
+    assert assistant_answer_from_payload(payload) is None

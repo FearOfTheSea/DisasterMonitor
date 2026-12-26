@@ -7,11 +7,12 @@ import types
 from dataclasses import fields, is_dataclass
 from datetime import datetime
 from enum import Enum, StrEnum
-from typing import Any, Union, cast, get_args, get_origin, get_type_hints
+from typing import Any, Literal, Union, cast, get_args, get_origin, get_type_hints
 
+from disaster_monitor.application.disaster import SelectedEventSummary
 from disaster_monitor.application.dto import AssistantAnswer
 from disaster_monitor.domain.conversation import AssistantMessagePayload, JsonValue
-from disaster_monitor.domain.disaster import Disaster
+from disaster_monitor.domain.disaster import Disaster, SourceReference
 
 ASSISTANT_ANSWER_SCHEMA_VERSION = "assistant-answer.v3"
 OPERATOR_AGENT_ASSISTANT_ANSWER_SCHEMA_VERSION = "assistant-answer.v2"
@@ -84,6 +85,13 @@ def _decode(annotation: object, value: JsonValue) -> object:
             except (KeyError, TypeError, ValueError):
                 continue
         raise TypeError("Assistant payload did not match its union type.")
+    if origin is Literal:
+        if any(
+            type(value) is type(choice) and value == choice
+            for choice in get_args(annotation)
+        ):
+            return value
+        raise ValueError("Assistant payload literal is not recognized.")
     if origin is tuple:
         if not isinstance(value, list):
             raise TypeError("Assistant payload tuple must be an array.")
@@ -129,6 +137,25 @@ def _decode(annotation: object, value: JsonValue) -> object:
     if isinstance(annotation, type) and is_dataclass(annotation):
         if not isinstance(value, dict):
             raise TypeError("Assistant payload dataclass must be an object.")
+        # Older answers predate these precision fields. Keep all other
+        # required fields strict, including the source and its attribution.
+        if annotation is SourceReference and "publication_precision" not in value:
+            value = {
+                **value,
+                "publication_precision": "exact"
+                if value.get("published_at")
+                else "unknown",
+            }
+        if (
+            annotation is SelectedEventSummary
+            and "event_time_precision" not in value
+            and "event_time_end" not in value
+        ):
+            value = {
+                **value,
+                "event_time_precision": "exact" if value.get("event_time") else None,
+                "event_time_end": None,
+            }
         annotations = get_type_hints(annotation)
         decoded_fields = {
             item.name: _decode(annotations[item.name], value[item.name])

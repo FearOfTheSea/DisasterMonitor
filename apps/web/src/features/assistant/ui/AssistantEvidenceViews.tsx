@@ -1,3 +1,8 @@
+import {
+  AssistantSourceBadge,
+  AssistantSourceTimes,
+  TimelineHeading,
+} from './AssistantSourceTiming';
 import { formatSelectedEventTime } from '../model/selectedEventTime';
 import Image from 'next/image';
 
@@ -46,10 +51,8 @@ function ClaimVariantView({
       </div>
       <p>{variant.value}</p>
       <small>{sourceLabel(variant.source)}</small>
-      <DataAgeBadge
-        kind="source"
-        timestamp={variant.published_at ?? variant.observed_at ?? variant.retrieved_at}
-        ageSeconds={variant.source.source_age_seconds}
+      <AssistantSourceBadge
+        source={variant.source}
         state={variant.disposition === 'conflicting' ? 'degraded' : undefined}
       />
       <small>Reconciliation rule: {variant.rule_id}</small>
@@ -78,10 +81,8 @@ function ClaimInspectionView({ claim }: { claim: EvidenceClaim }) {
       {claim.source ? (
         <div className="claim-inspection-source">
           <small>{sourceLabel(claim.source)}</small>
-          <DataAgeBadge
-            kind="source"
-            timestamp={claim.published_at ?? claim.observed_at ?? claim.retrieved_at}
-            ageSeconds={claim.source.source_age_seconds}
+          <AssistantSourceBadge
+            source={claim.source}
             state={claim.disposition === 'conflicting' ? 'degraded' : undefined}
           />
         </div>
@@ -156,10 +157,7 @@ function EvidenceInspectionView({
             {timeline.map((entry) => (
               <article key={entry.entry_id} className="evidence-timeline-entry">
                 <div className="evidence-timeline-entry-heading">
-                  <strong>{entry.title}</strong>
-                  <time dateTime={entry.occurred_at}>
-                    {formatTime(entry.occurred_at)}
-                  </time>
+                  <TimelineHeading entry={entry} />
                 </div>
                 <div className="evidence-badges">
                   <span>{entry.event_type.replaceAll('_', ' ')}</span>
@@ -169,13 +167,16 @@ function EvidenceInspectionView({
                 </div>
                 <p>{entry.detail}</p>
                 {entry.source ? <small>{sourceLabel(entry.source)}</small> : null}
-                <DataAgeBadge
-                  kind="source"
-                  timestamp={
-                    entry.published_at ?? entry.retrieved_at ?? entry.occurred_at
-                  }
-                  ageSeconds={entry.source?.source_age_seconds}
-                />
+                {entry.source ? (
+                  <AssistantSourceBadge source={entry.source} />
+                ) : (
+                  <DataAgeBadge
+                    kind="source"
+                    timestamp={
+                      entry.published_at ?? entry.retrieved_at ?? entry.occurred_at
+                    }
+                  />
+                )}
               </article>
             ))}
           </div>
@@ -456,15 +457,7 @@ export function DisasterReportView({
                   .join(', ')}`
               : ''}
           </span>
-          <DataAgeBadge
-            kind="source"
-            timestamp={
-              report.selectedEvent.source.updated_at ??
-              report.selectedEvent.source.published_at ??
-              report.selectedEvent.source.retrieved_at
-            }
-            ageSeconds={report.selectedEvent.source.source_age_seconds}
-          />
+          <AssistantSourceBadge source={report.selectedEvent.source} />
           {report.selectedEvent.geography_status === 'country_associated_offshore' && (
             <small>Country-associated offshore event</small>
           )}
@@ -500,18 +493,7 @@ export function DisasterReportView({
               <span>
                 {source.publisher}: {source.title}
               </span>
-              <small>
-                Published/updated:{' '}
-                {formatTime(source.updated_at ?? source.published_at)}
-                {' · '}Retrieved: {formatTime(source.retrieved_at)}
-              </small>
-              <DataAgeBadge
-                kind="source"
-                timestamp={
-                  source.updated_at ?? source.published_at ?? source.retrieved_at
-                }
-                ageSeconds={source.source_age_seconds}
-              />
+              <AssistantSourceTimes source={source} />
               {source.snapshot_id && <small>Snapshot: {source.snapshot_id}</small>}
             </a>
           ))}

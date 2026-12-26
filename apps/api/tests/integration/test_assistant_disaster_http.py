@@ -417,6 +417,22 @@ async def test_current_disaster_routes_one_normalized_japan_query_without_model(
             "/api/v1/assistant", json={"question": AUGUST_2026_PROMPT}
         )
 
+        loaded = await client.get(
+            f"/api/v1/conversations/{response.json()['conversation_id']}"
+        )
+
+    assert loaded.status_code == 200
+    saved = loaded.json()["messages"][-1]["assistant_response"]
+    assert saved is not None
+    for key in (
+        "selected_event",
+        "sources",
+        "sections",
+        "warnings",
+        "claims",
+        "timeline",
+    ):
+        assert saved[key] == response.json()[key]
     assert response.status_code == 200
     body = response.json()
     assert body["response_type"] == "current_disaster"
