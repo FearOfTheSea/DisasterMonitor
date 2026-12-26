@@ -1,3 +1,4 @@
+import { formatSelectedEventTime } from '../model/selectedEventTime';
 import type { InvestigationCase } from '@/shared/types/assistant';
 
 type InvestigationCaseViewProps = {
@@ -52,7 +53,7 @@ export function InvestigationCaseView({
             {target.selected_event && (
               <p>
                 Selected event: {target.selected_event.location} ·{' '}
-                {new Date(target.selected_event.event_time).toLocaleString()}
+                {formatSelectedEventTime(target.selected_event)}
               </p>
             )}
             {target.sections.map((section) => (

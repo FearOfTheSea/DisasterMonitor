@@ -1,3 +1,4 @@
+import { formatSelectedEventTime } from '../model/selectedEventTime';
 import Image from 'next/image';
 
 import { timeWithFallback } from '@/shared/model/localTime';
@@ -443,7 +444,7 @@ export function DisasterReportView({
         <div className="report-event">
           <strong>{report.selectedEvent.location}</strong>
           <span>
-            {formatTime(report.selectedEvent.event_time)}
+            {formatSelectedEventTime(report.selectedEvent)}
             {report.selectedEvent.measurements.length > 0
               ? ` · ${report.selectedEvent.measurements
                   .map(

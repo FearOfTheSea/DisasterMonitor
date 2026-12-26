@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 from disaster_monitor.application.agent.canonical_task_validation import (
+    _WORLDWIDE_DATE_DETAIL,
     _catalog_detail,
     _limited_task,
     _safe_response_language,
@@ -249,6 +250,13 @@ def _validate_disaster_task(
 
     worldwide_query = worldwide_disaster_query(question)
     if worldwide_query is not None:
+        if has_explicit_date(question):
+            return _limited_task(
+                question,
+                ValidationStatus.CLARIFICATION_REQUIRED,
+                _WORLDWIDE_DATE_DETAIL,
+                disaster=disasters[0],
+            )
         return ValidatedDisasterTask(
             question=question,
             kind=TaskKind.INVESTIGATION,

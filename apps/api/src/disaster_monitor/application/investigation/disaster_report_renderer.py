@@ -3,17 +3,23 @@
 import re
 import unicodedata
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from disaster_monitor.application.disaster import EvidencePacket, ReportSection
+from disaster_monitor.application.disaster import (
+    EvidencePacket,
+    ReportSection,
+    WorldwideDisasterEvent,
+)
 from disaster_monitor.application.disaster_aliases import recognized_disasters
 from disaster_monitor.application.investigation.report_profiles import (
     ReportProfile,
     report_profile_for,
 )
 from disaster_monitor.domain.disaster import (
+    DisasterEvent,
     EventGeometryKind,
     EventMeasurement,
+    EventTimePrecision,
     FactStatus,
     MeasurementKind,
     ReportedFact,
@@ -27,6 +33,25 @@ def render_sections(sections: Iterable[ReportSection]) -> str:
 
 def utc_text(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def event_time_label(event: DisasterEvent | WorldwideDisasterEvent) -> str:
+    start = event.event_time
+    if event.event_time_precision is EventTimePrecision.DAY:
+        return f"{start.date()} (date only)"
+    if event.event_time_precision in (
+        EventTimePrecision.WEEK,
+        EventTimePrecision.RANGE,
+    ):
+        if event.event_time_end is None:
+            return "period unresolved"
+        last = event.event_time_end.date()
+        if event.event_time_precision is EventTimePrecision.RANGE:
+            last -= timedelta(days=1)
+        return f"{start.date()} to {last} (exact date unresolved)"
+    if event.event_time_end:
+        return f"{utc_text(start)} through {utc_text(event.event_time_end)}"
+    return utc_text(start)
 
 
 def _format_timestamp(value: datetime | None) -> str:
@@ -152,14 +177,18 @@ def _situation_summary(
             title = f"{title}, {country}"
     else:
         title = f"{title} — {location}"
-    event_time = packet.event.event_time.astimezone(UTC)
-    parts = [f"{title}; {event_time.day} {event_time:%b %Y, %H:%M} UTC."]
-    if packet.event.event_time_end:
-        parts.append(
-            "The source-reported event window extends through "
-            f"{_format_timestamp(packet.event.event_time_end)}; this date range "
-            "does not establish flooding at every location."
-        )
+    event = packet.event
+    if (
+        event.event_time_precision is EventTimePrecision.EXACT
+        and not event.event_time_end
+    ):
+        event_time = event.event_time.astimezone(UTC)
+        when = f"{event_time.day} {event_time:%b %Y, %H:%M} UTC"
+    else:
+        when = event_time_label(event)
+    parts = [f"{title}; {when}."]
+    if event.event_time_end and profile.event_window_caveat:
+        parts.append(profile.event_window_caveat)
     measurements_by_kind: dict[MeasurementKind, EventMeasurement] = {}
     for measurement in packet.event.measurements:
         if measurement.kind not in {
@@ -260,7 +289,7 @@ def _event_summary(packet: EvidencePacket, profile: ReportProfile) -> str:
         else ""
     )
     summary = (
-        f"{location}; event time {_format_timestamp(event.event_time)}."
+        f"{location}; event time {event_time_label(event)}."
         f"{location_citation} Event source: {_citation(event.source)}"
     )
     measurements = _measurement_details(packet)

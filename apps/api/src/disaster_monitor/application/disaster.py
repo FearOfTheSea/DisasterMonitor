@@ -282,7 +282,7 @@ class SelectedEventSummary:
     event_id: str
     disaster: Disaster
     location: str
-    event_time: datetime
+    event_time: datetime | None
     geometry: EventGeometry | None
     measurements: tuple[EventMeasurement, ...]
     source: SourceReference
@@ -291,6 +291,8 @@ class SelectedEventSummary:
     lineage_ids: tuple[str, ...] = ()
     supplemental_geometry: tuple[CycloneMapLayer, ...] = ()
     location_source: SourceReference | None = None
+    event_time_end: datetime | None = None
+    event_time_precision: EventTimePrecision | None = EventTimePrecision.EXACT
 
     @classmethod
     def from_event(
@@ -304,6 +306,8 @@ class SelectedEventSummary:
             disaster=event.disaster,
             location=event.location,
             event_time=event.event_time,
+            event_time_end=event.event_time_end,
+            event_time_precision=event.event_time_precision,
             geometry=event.geometry,
             measurements=event.measurements,
             source=event.source,

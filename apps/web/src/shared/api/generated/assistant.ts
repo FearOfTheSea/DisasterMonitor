@@ -6652,8 +6652,36 @@ const apiSchemas = {
         type: 'string',
       },
       event_time: {
-        format: 'date-time',
-        type: 'string',
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      event_time_end: {
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      event_time_precision: {
+        anyOf: [
+          {
+            $ref: '#/components/schemas/EventTimePrecision',
+          },
+          {
+            type: 'null',
+          },
+        ],
       },
       geography_status: {
         type: 'string',
@@ -9907,7 +9935,9 @@ export type SectionEvidenceResponse = {
 export type SelectedEventResponse = {
   disaster: string;
   event_id: string;
-  event_time: string;
+  event_time: string | null;
+  event_time_end?: string | null;
+  event_time_precision?: EventTimePrecision | null;
   geography_status: string;
   geometry?: EventGeometryResponse | null;
   lineage_ids?: Array<string>;

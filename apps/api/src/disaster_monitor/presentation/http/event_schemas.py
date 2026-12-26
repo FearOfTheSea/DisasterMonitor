@@ -95,7 +95,9 @@ class SelectedEventResponse(BaseModel):
     event_id: str
     disaster: str
     location: str
-    event_time: datetime
+    event_time: datetime | None
+    event_time_end: datetime | None = None
+    event_time_precision: EventTimePrecision | None = EventTimePrecision.EXACT
     geometry: EventGeometryResponse | None = None
     measurements: list[EventMeasurementResponse] = Field(default_factory=list)
     source: SourceResponse

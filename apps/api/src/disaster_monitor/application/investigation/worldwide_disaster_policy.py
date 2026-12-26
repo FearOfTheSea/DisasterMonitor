@@ -9,9 +9,12 @@ from disaster_monitor.application.disaster import (
     WorldwideSelectionIntent,
 )
 from disaster_monitor.application.investigation.disaster_report_renderer import (
-    utc_text,
+    event_time_label,
 )
-from disaster_monitor.domain.disaster import Disaster, MeasurementKind
+from disaster_monitor.domain.disaster import (
+    Disaster,
+    MeasurementKind,
+)
 
 
 def _measurement(
@@ -67,7 +70,7 @@ class DefaultWorldwideDisasterPolicy:
             f"{event.source.publisher} reports the latest matching worldwide "
             f"{query.disaster.value} event as "
             f"{event.event_id}: {event.location}; event time "
-            f"{utc_text(event.event_time)}."
+            f"{event_time_label(event)}."
         )
 
     def response_type(self, query: WorldwideDisasterQuery) -> str:
@@ -143,7 +146,7 @@ class EarthquakeWorldwideDisasterPolicy(DefaultWorldwideDisasterPolicy):
             f"{event.source.publisher} identifies the {label} matching worldwide "
             "earthquake as "
             f"{event.event_id}: {event.location}; event time "
-            f"{utc_text(event.event_time)};{magnitude}."
+            f"{event_time_label(event)};{magnitude}."
         )
 
     def response_type(self, query: WorldwideDisasterQuery) -> str:

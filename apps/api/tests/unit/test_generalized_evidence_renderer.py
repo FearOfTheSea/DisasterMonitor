@@ -14,6 +14,7 @@ from disaster_monitor.domain.disaster import (
     Disaster,
     DisasterEvent,
     EventMeasurement,
+    EventTimePrecision,
     FactStatus,
     MeasurementKind,
     ReportedFact,
@@ -247,3 +248,32 @@ def test_summary_prioritizes_magnitude_and_one_depth_for_merged_quake() -> None:
     assert "magnitude 6.2; depth 10.0 km; intensity MMI 6.7" in summary
     assert "depth 12.1" not in summary
     assert "depth 12.1" in sections[1].content
+
+
+def test_report_preserves_calendar_precision_and_limits_flood_caveat() -> None:
+    start = NOW.replace(day=3, hour=0)
+    for hazard in (Disaster.EARTHQUAKE, Disaster.FLOOD):
+        event = replace(
+            _event(hazard),
+            event_time=start,
+            event_time_precision=EventTimePrecision.RANGE,
+            event_time_end=start + timedelta(days=2),
+        )
+        query = DisasterQuery(hazard, VENEZUELA, "recent", ("latest",))
+        packet = EvidencePacket(
+            query, event, (), (), (event.source,), (), (), NOW, False
+        )
+        _, sections = DisasterReportRenderer().render(packet)
+        for section in sections[:2]:
+            assert "2026-08-03 to 2026-08-04" in section.content
+            assert "00:00" not in section.content
+        assert ("flooding at every location" in sections[0].content) == (
+            hazard is Disaster.FLOOD
+        )
+        day = replace(
+            event, event_time_precision=EventTimePrecision.DAY, event_time_end=None
+        )
+        _, sections = DisasterReportRenderer().render(replace(packet, event=day))
+        for section in sections[:2]:
+            assert "2026-08-03 (date only)" in section.content
+            assert "00:00" not in section.content

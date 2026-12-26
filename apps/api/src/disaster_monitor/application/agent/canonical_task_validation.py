@@ -38,6 +38,11 @@ from disaster_monitor.application.investigation.disaster_query_policy import (
 from disaster_monitor.application.ports.geography import CountryCatalog
 from disaster_monitor.domain.disaster import Country, Disaster
 
+_WORLDWIDE_DATE_DETAIL = (
+    "Worldwide reports cover current events. Which country should I check "
+    "for the requested date?"
+)
+
 
 def _validate_canonical_task(
     question: str,
@@ -172,6 +177,8 @@ def _validate_canonical_task(
     if scope is GeographicScope.WORLDWIDE and discriminator_requested:
         return clarify("The model proposed an unsupported event discriminator.")
     explicit_date_requested = has_explicit_date(question)
+    if scope is GeographicScope.WORLDWIDE and explicit_date_requested:
+        return clarify(_WORLDWIDE_DATE_DETAIL)
     recent_window_requested = (
         bool(_CURRENT_EVENT_MARKERS.search(question)) and not explicit_date_requested
     )

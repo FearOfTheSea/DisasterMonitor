@@ -1,6 +1,7 @@
 """Capability-selected orchestration for bounded worldwide disaster lookups."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -294,6 +295,8 @@ def _worldwide_event(incident: ActiveIncident) -> WorldwideDisasterEvent:
         disaster=incident.disaster,
         location=incident.location,
         event_time=incident.event_time,
+        event_time_precision=incident.event_time_precision,
+        event_time_end=incident.event_time_end,
         source=incident.source,
         geometry=incident.geometry,
         measurements=incident.measurements,
@@ -322,7 +325,16 @@ def _projected_report(
         if provisional
         else "This incident is source-backed in the shared monitoring projection."
     )
-    detail = policies.for_disaster(query.disaster).describe_selection(event, query)
+    if incident.occurrence_time is None:
+        summary = replace(
+            summary, event_time=None, event_time_end=None, event_time_precision=None
+        )
+        detail = (
+            f"{event.source.publisher} reports a possible {query.disaster.value} "
+            f"in {event.location}. Event time is unresolved."
+        )
+    else:
+        detail = policies.for_disaster(query.disaster).describe_selection(event, query)
     source_lines = "\n".join(
         f"- {source.publisher} - {source.title} ({source.canonical_url})"
         for source in incident.evidence_sources or (incident.source,)

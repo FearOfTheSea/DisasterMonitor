@@ -3,7 +3,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from disaster_monitor.application.agent.models import AgentStatus
+from disaster_monitor.application.agent.models import (
+    AgentStatus,
+    TaskKind,
+    ValidationStatus,
+)
 from disaster_monitor.application.agent.runtime import DisasterAgentRuntime
 from disaster_monitor.application.agent.task_normalization import (
     deterministic_task_draft,
@@ -48,6 +52,7 @@ from disaster_monitor.domain.disaster import (
     EventGeometry,
     EventGeometryKind,
     EventMeasurement,
+    EventTimePrecision,
     GeographicArea,
     MeasurementKind,
     ProviderTier,
@@ -196,9 +201,43 @@ async def test_worldwide_assistant_reads_provisional_event_from_shared_projectio
 
     assert report.selected_event is not None
     assert report.selected_event.event_id == "news-candidate:antalya"
+    assert report.selected_event.event_time is None
+    assert "Event time is unresolved" in report.message
     assert report.response_type == "current_disaster_worldwide_provisional"
     assert "Provisional" in report.message
     assert report.sources == (source,)
+
+
+@pytest.mark.asyncio
+async def test_projected_flood_keeps_source_period_in_worldwide_answer() -> None:
+    start = NOW.replace(day=12, hour=0)
+    end = NOW.replace(hour=0)
+    event = _tiered_event("river", "flood-12", start)
+    incident = ActiveIncident(
+        event_id=event.event_id,
+        disaster=event.disaster,
+        country=None,
+        location=event.location,
+        event_time=start,
+        event_time_end=end,
+        event_time_precision=EventTimePrecision.RANGE,
+        geometry=None,
+        measurements=(),
+        provider_ids=("river",),
+        provider_tier=ProviderTier.SECONDARY,
+        source_authority=SourceAuthority.SECONDARY,
+        source=event.source,
+    )
+    service = WorldwideDisasterReportService(
+        ProviderRegistry(()),
+        incident_reader=ProjectionReader(incident),
+        clock=lambda: NOW,
+    )
+    report = await service.execute(WorldwideDisasterQuery(Disaster.FLOOD))
+    assert report.selected_event is not None
+    assert report.selected_event.event_time_precision is EventTimePrecision.RANGE
+    assert report.selected_event.event_time_end == end
+    assert "2026-08-12 to 2026-08-17 (exact date unresolved)" in report.message
 
 
 def _tiered_event(
@@ -638,6 +677,32 @@ def test_worldwide_area_geometry_is_accepted_without_a_fabricated_point() -> Non
 
     assert accepted.geometry is geometry
     assert accepted.geometry.coordinates == geometry.coordinates
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+def test_worldwide_date_cannot_fall_back_to_latest(canonical: bool) -> None:
+    question = "Which floods happened worldwide on 2026-11-14?"
+    catalog = StaticCountryCatalog()
+    draft = deterministic_task_draft(question)
+    if canonical:
+        draft = replace(
+            draft,
+            task_kind=TaskKind.INVESTIGATION,
+            disaster=Disaster.FLOOD,
+            geographic_scope=GeographicScope.WORLDWIDE,
+            current_or_event_specific=True,
+            information_needs=(),
+            output_modalities=(),
+        )
+    task = validate_disaster_task(
+        question,
+        draft,
+        country_catalog=catalog,
+        query_parser=DisasterQueryParser(catalog),
+    )
+    assert task.worldwide_query is None
+    assert task.validation_status is ValidationStatus.CLARIFICATION_REQUIRED
+    assert task.detail and "country" in task.detail
 
 
 def test_worldwide_task_scope_is_explicit_before_provider_selection() -> None:

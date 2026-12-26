@@ -16,6 +16,7 @@ class ReportProfile:
     secondary_categories: frozenset[str] = frozenset()
     secondary_missing: str | None = None
     point_location_caveat: str | None = None
+    event_window_caveat: str | None = None
 
 
 _HUMAN = frozenset(
@@ -46,6 +47,7 @@ FLOOD_REPORT_PROFILE = ReportProfile(
     _HUMAN,
     _PHYSICAL,
     _RESPONSE,
+    event_window_caveat="This period does not establish flooding at every location.",
     point_location_caveat=(
         "The event-list point is a locator, not a satellite-observed flood extent "
         "or official boundary"

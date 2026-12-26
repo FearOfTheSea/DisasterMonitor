@@ -47,7 +47,11 @@ from disaster_monitor.application.ports.event_media import EventMediaDiscovery
 from disaster_monitor.application.ports.geography import CountryCatalog
 from disaster_monitor.application.ports.language_model import LanguageModel
 from disaster_monitor.domain.conversation import ConversationMessage
-from disaster_monitor.domain.disaster import Country, EventGeometryKind
+from disaster_monitor.domain.disaster import (
+    Country,
+    EventGeometryKind,
+    EventTimePrecision,
+)
 from disaster_monitor.domain.errors import ModelRuntimeError
 from disaster_monitor.domain.models import MapQuestion, MapView
 
@@ -222,7 +226,12 @@ class RunDisasterAgent:
         country: Country | None,
         physical_event_id: str | None,
     ) -> DisasterMediaGallery | None:
-        if event is None or self._event_media is None:
+        if (
+            event is None
+            or event.event_time is None
+            or event.event_time_precision is not EventTimePrecision.EXACT
+            or self._event_media is None
+        ):
             return None
         context = MediaEventContext(
             event_id=event.event_id,

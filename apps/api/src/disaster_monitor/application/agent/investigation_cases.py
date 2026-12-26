@@ -22,6 +22,7 @@ from disaster_monitor.domain.disaster import (
     Disaster,
     EventGeometry,
     EventGeometryKind,
+    EventTimePrecision,
     SourceReference,
 )
 
@@ -138,7 +139,11 @@ class InvestigationIncident:
         cls, result: InvestigationTargetResult
     ) -> InvestigationIncident | None:
         event = result.selected_event
-        if event is None:
+        if (
+            event is None
+            or event.event_time is None
+            or event.event_time_precision is not EventTimePrecision.EXACT
+        ):
             return None
         return cls(
             event.event_id,
