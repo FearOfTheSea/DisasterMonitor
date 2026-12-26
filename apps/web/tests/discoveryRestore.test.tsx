@@ -80,6 +80,8 @@ it('finds a named event inside a regional report passage', async () => {
 it.each([
   new DOMException('signal timed out', 'TimeoutError'),
   new TypeError('Failed to fetch'),
+  new HttpResponseError('Gateway timeout', 504),
+  new HttpResponseError('Bad gateway', 502),
 ])(
   'reads saved status after a lost Continue response without repeating the mutation (%s)',
   async (error) => {
@@ -101,6 +103,20 @@ it.each([
     expect(clients.start).not.toHaveBeenCalled();
   },
 );
+
+it('keeps the gateway error when a status read cannot confirm continuation', async () => {
+  window.history.replaceState(null, '', `/?scan=${scan.scan_id}`);
+  const retained = { ...scan, status: 'incomplete' };
+  clients.fetch.mockResolvedValue(retained);
+  clients.resume.mockRejectedValue(new HttpResponseError('Gateway timeout', 504));
+  const { result } = renderHook(() => useDiscoveryScan());
+  await waitFor(() => expect(result.current.run?.status).toBe('incomplete'));
+  await act(() => result.current.continueCollection());
+  expect(clients.fetch).toHaveBeenCalledTimes(2);
+  expect(clients.resume).toHaveBeenCalledOnce();
+  expect(result.current.run).toBe(retained);
+  expect(result.current.error).toBe('Gateway timeout');
+});
 
 it('keeps a definite Continue rejection visible without a recovery request', async () => {
   window.history.replaceState(null, '', `/?scan=${scan.scan_id}`);

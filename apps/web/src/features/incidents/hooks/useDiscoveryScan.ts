@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { HttpResponseError } from '@/shared/api/http';
 import {
   fetchDiscoveryScan,
   isDiscoveryScanId,
@@ -183,15 +184,17 @@ export function useDiscoveryScan() {
       setSelection((current) => ({ signal, run: current?.run, submitting: true }));
       try {
         let next: DiscoveryScan;
+        let requestError: string | undefined;
         try {
           next = await request(withRequestTimeout(signal));
         } catch (caught) {
-          if (
-            !continuing ||
-            signal.aborted ||
-            !(caught instanceof Error || caught instanceof DOMException) ||
-            !['TimeoutError', 'AbortError', 'TypeError'].includes(caught.name)
-          )
+          const gatewayFailure =
+            caught instanceof HttpResponseError &&
+            (caught.status === 502 || caught.status === 504);
+          const lostResponse =
+            (caught instanceof Error || caught instanceof DOMException) &&
+            ['TimeoutError', 'AbortError', 'TypeError'].includes(caught.name);
+          if (!continuing || signal.aborted || !(gatewayFailure || lostResponse))
             throw caught;
           // A lost acknowledgement does not mean the server rejected Continue.
           // Read the existing scan with a fresh deadline; never repeat the POST.
@@ -200,9 +203,16 @@ export function useDiscoveryScan() {
             withRequestTimeout(signal),
             continuing,
           );
+          if (
+            gatewayFailure &&
+            next.status === 'incomplete' &&
+            next.finished_at === continuing.finished_at
+          ) {
+            requestError = caught.message;
+          }
         }
         if (signal.aborted) return;
-        setSelection({ signal, run: next, submitting: false });
+        setSelection({ signal, run: next, submitting: false, requestError });
         linkedScan.current = next.scan_id;
         replaceScanInUrl(next.scan_id);
         if (!continuing) {
