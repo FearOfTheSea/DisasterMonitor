@@ -143,6 +143,11 @@ describe('ActiveIncidentsPanel', () => {
       />,
     );
 
+    expect(
+      screen.getByRole('button', { name: /Inspect Antalya/ }),
+    ).toHaveAccessibleDescription(
+      /Provisional news report.*Authoritative confirmation pending/i,
+    );
     expect(screen.getByText('Provisional news report')).toBeVisible();
     expect(screen.getByText('Authoritative confirmation pending')).toBeVisible();
     await user.click(screen.getByText('Source details'));
@@ -913,4 +918,42 @@ it('includes historical retention limits in coverage even without other warnings
   );
   await user.click(screen.getByText(/providers? checked/));
   expect(screen.getByText(limitation)).toBeVisible();
+});
+
+it('distinguishes same-place flood periods and preserves the right description after a reorder', () => {
+  const early: ActiveIncident = {
+    ...INCIDENT,
+    disaster: 'flood',
+    location: 'Fixture river',
+    event_time: '2026-11-11T00:00:00Z',
+    event_time_end: '2026-11-13T00:00:00Z',
+    event_time_precision: 'range',
+  };
+  const late: ActiveIncident = {
+    ...early,
+    event_id: 'flood-13',
+    event_time: early.event_time_end!,
+    event_time_end: '2026-11-17T00:00:00Z',
+  };
+  const panel = (items: ActiveIncident[]) => (
+    <ActiveIncidentsPanel
+      snapshot={snapshot(items)}
+      status="success"
+      onSelectIncident={vi.fn()}
+      onRefresh={vi.fn()}
+    />
+  );
+  const { rerender } = render(panel([early, late]));
+  const cards = () =>
+    screen.getAllByRole('button', { name: /Focus Japan on map, Flood/ });
+  expect(cards()[0]).toHaveAccessibleDescription(
+    /Fixture river.*2026-11-11 to 2026-11-12.*exact date unresolved/,
+  );
+  rerender(panel([late, early]));
+  expect(cards()[0]).toHaveAccessibleDescription(
+    /Fixture river.*2026-11-13 to 2026-11-16.*exact date unresolved/,
+  );
+  expect(cards()[1]).toHaveAccessibleDescription(
+    /Fixture river.*2026-11-11 to 2026-11-12.*exact date unresolved/,
+  );
 });

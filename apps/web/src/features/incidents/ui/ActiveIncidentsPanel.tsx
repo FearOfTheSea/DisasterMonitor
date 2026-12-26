@@ -4,7 +4,7 @@ import { IncidentTime } from './IncidentTime';
 
 import { incidentIdentity } from '@/features/incidents/model/incidentIdentity';
 import { timeWithFallback } from '@/shared/model/localTime';
-import { useRef, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 
 import type { ActiveIncidentsStatus } from '@/features/incidents/hooks/useActiveIncidents';
 import {
@@ -16,6 +16,7 @@ import {
   displayActiveIncidentContext,
   IncidentView,
   isContextOnlyIncident,
+  isRenderableGeometry,
 } from '@/features/incidents/model/activeIncidents';
 import { AccessibleIncidentIndex } from '@/features/incidents/ui/AccessibleIncidentIndex';
 import {
@@ -195,6 +196,7 @@ export function ActiveIncidentsPanel({
   compact = false,
 }: ActiveIncidentsPanelProps) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const cardPrefix = useId();
   const [localSearch, setLocalSearch] = useState('');
   const [contextLimit, setContextLimit] = useState(20);
   const isServerSearch = search !== undefined;
@@ -482,10 +484,11 @@ export function ActiveIncidentsPanel({
                   const timestamp = sourceTimestamp(incident);
                   const title = displayActiveIncidentCountry(incident);
                   const context = displayActiveIncidentContext(incident);
-                  const action =
-                    snapshot.publication_scan && !incident.geometry
-                      ? `Inspect ${title}`
-                      : `Focus ${title} on map`;
+                  const action = isRenderableGeometry(incident.geometry)
+                    ? `Focus ${title} on map`
+                    : `Inspect ${title}`;
+                  const duplicateTitle = (titleCounts.get(title) ?? 0) > 1;
+                  const id = `${cardPrefix}-${index}`;
                   const provisional =
                     incident.verification_status === 'provisional_news_detected';
                   return (
@@ -496,10 +499,19 @@ export function ActiveIncidentsPanel({
                       <button
                         type="button"
                         aria-label={
-                          (titleCounts.get(title) ?? 0) > 1
+                          duplicateTitle
                             ? `${action}, ${disasterLabel(incident.disaster)}, ${incident.source.publisher}, record ${index + 1}`
                             : action
                         }
+                        aria-describedby={[
+                          !duplicateTitle && `${id}-hazard`,
+                          context && `${id}-place`,
+                          provisional && `${id}-status`,
+                          incident.geometry?.estimated && `${id}-estimate`,
+                          `${id}-meta`,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
                         aria-pressed={selectedIncidentId === incident.event_id}
                         onClick={() => onSelectIncident(incident.event_id)}
                       >
@@ -512,7 +524,7 @@ export function ActiveIncidentsPanel({
                               <SelectedIcon />
                             ) : null}
                           </span>
-                          <span className="incident-disaster-label">
+                          <span id={`${id}-hazard`} className="incident-disaster-label">
                             <DisasterIcon disaster={incident.disaster} />
                             {disasterLabel(incident.disaster)}
                           </span>
@@ -525,22 +537,31 @@ export function ActiveIncidentsPanel({
                         </span>
                         <strong className="incident-card-location">{title}</strong>
                         {provisional ? (
-                          <span className="incident-provisional-status">
+                          <span
+                            id={`${id}-status`}
+                            className="incident-provisional-status"
+                          >
                             <strong>Provisional news report</strong>
                             <small>Authoritative confirmation pending</small>
                           </span>
                         ) : null}
                         {context ? (
-                          <small className="incident-card-source-location">
+                          <small
+                            id={`${id}-place`}
+                            className="incident-card-source-location"
+                          >
                             {context}
                           </small>
                         ) : null}
                         {incident.geometry?.estimated && (
-                          <small className="incident-geometry-estimated">
+                          <small
+                            id={`${id}-estimate`}
+                            className="incident-geometry-estimated"
+                          >
                             estimated
                           </small>
                         )}
-                        <span className="incident-card-meta">
+                        <span id={`${id}-meta`} className="incident-card-meta">
                           <small
                             className={`incident-activity-status incident-activity-status-${incident.activity_status ?? 'unknown'}`}
                           >
