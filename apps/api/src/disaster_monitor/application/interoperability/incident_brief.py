@@ -3,14 +3,36 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 
 from disaster_monitor.application.incidents.models import (
     ActiveIncident,
     DisasterIncidentCoverage,
 )
-from disaster_monitor.application.interoperability.exports import utc_timestamp
+from disaster_monitor.application.interoperability.exports import (
+    source_publication,
+    utc_timestamp,
+)
+from disaster_monitor.domain.disaster_types import EventTimePrecision
+
+
+def _occurrence_label(incident: ActiveIncident) -> str:
+    start = incident.occurrence_time
+    if start is None:
+        return "Unknown"
+    precision = incident.event_time_precision
+    end = incident.event_time_end
+    if precision is EventTimePrecision.DAY:
+        return f"{start.date()} (date only)"
+    if end is None:
+        return utc_timestamp(start)
+    if precision in (EventTimePrecision.RANGE, EventTimePrecision.WEEK):
+        last = end.date()
+        if precision is EventTimePrecision.RANGE:
+            last -= timedelta(days=1)
+        return f"{start.date()} to {last} (exact date unresolved)"
+    return f"{utc_timestamp(start)} to {utc_timestamp(end)}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +79,9 @@ class DeterministicIncidentBriefBuilder:
             "line-height:1.5}dt{font-weight:700}footer{margin-top:2rem;color:#555}"
             "@media print{body{margin:0.5in}}</style></head><body>"
             f"<h1>{escape(title)}</h1><dl>"
-            f"<dt>Occurrence</dt><dd>{escape(utc_timestamp(incident.event_time))}</dd>"
+            f"<dt>Occurrence</dt><dd>{escape(_occurrence_label(incident))}</dd>"
+            "<dt>Source publication</dt>"
+            f"<dd>{escape(source_publication(incident) or 'Unknown')}</dd>"
             f"<dt>Activity</dt><dd>{escape(incident.activity_status.value)}</dd>"
             f"<dt>Coverage</dt><dd>{escape(coverage.state.value)} — "
             f"{escape(coverage.detail)}</dd></dl>"

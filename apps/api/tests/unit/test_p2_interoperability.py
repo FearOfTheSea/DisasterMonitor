@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -49,6 +50,7 @@ from disaster_monitor.domain.disaster import (
     SourceAuthority,
     SourceReference,
 )
+from disaster_monitor.domain.disaster_types import EventTimePrecision, ObservationKind
 
 NOW = datetime(2026, 9, 15, 8, tzinfo=UTC)
 
@@ -251,3 +253,81 @@ def _snapshot() -> ActiveIncidentsSnapshot:
         warnings=(),
         snapshot_version="incident-snapshot:test",
     )
+
+
+def test_unknown_occurrence_stays_unresolved_in_exports_and_filtered_queries():
+    base = _snapshot()
+    item = replace(
+        base.incidents[0],
+        event_id="news-candidate:test",
+        provider_ids=(),
+        geometry=None,
+    )
+    snapshot = replace(base, incidents=(item,))
+    projection = OgcFeatureProjection(snapshot)
+    assert projection.query("incidents")["numberMatched"] == 1
+    assert (
+        projection.query("incidents", occurrence_start=item.event_time)["numberMatched"]
+        == 0
+    )
+    assert projection.query("incidents", occurrence_end=NOW)["numberMatched"] == 0
+    feature = export_incidents_geojson(snapshot)["features"][0]["properties"]
+    assert feature["eventTime"] is None
+    row = next(csv.DictReader(io.StringIO(export_incidents_csv(snapshot))))
+    assert row["event_time"] == ""
+    assert (
+        row["source_published_at"]
+        == feature["sourcePublishedAt"]
+        == "2026-09-15T07:00:00Z"
+    )
+    brief = DeterministicIncidentBriefBuilder().build(
+        item, coverage=base.coverage[0], retrieved_at=NOW
+    )
+    assert "<dt>Occurrence</dt><dd>Unknown</dd>" in brief.html
+    assert "Source publication" in brief.html
+
+
+@pytest.mark.parametrize(
+    "precision,days,final",
+    [
+        (EventTimePrecision.RANGE, 4, 3),
+        (EventTimePrecision.WEEK, 6, 6),
+        (EventTimePrecision.DAY, 0, 0),
+    ],
+)
+def test_export_periods_include_the_last_calendar_date_without_fabricating_an_instant(
+    precision, days, final
+):
+    base = _snapshot()
+    start = NOW.replace(hour=0)
+    item = replace(
+        base.incidents[0],
+        event_time=start,
+        event_time_end=start + timedelta(days=days) if days else None,
+        event_time_precision=precision,
+        observation_kind=ObservationKind.PRELIMINARY_EVENT
+        if precision is EventTimePrecision.WEEK
+        else ObservationKind.PHYSICAL_EVENT,
+    )
+    snapshot = replace(base, incidents=(item,))
+    projection = OgcFeatureProjection(snapshot)
+    end = start + timedelta(days=final + 1)
+    last = end - timedelta(microseconds=1)
+    assert (
+        projection.query("incidents", occurrence_start=last, occurrence_end=last)[
+            "numberMatched"
+        ]
+        == 1
+    )
+    assert projection.query("incidents", occurrence_start=end)["numberMatched"] == 0
+    row = next(csv.DictReader(io.StringIO(export_incidents_csv(snapshot))))
+    feature = export_incidents_geojson(snapshot)["features"][0]["properties"]
+    assert (
+        row["event_time_precision"] == feature["eventTimePrecision"] == precision.value
+    )
+    assert row["event_time_end"] == (feature["eventTimeEnd"] or "")
+    brief = DeterministicIncidentBriefBuilder().build(
+        item, coverage=base.coverage[0], retrieved_at=NOW
+    )
+    assert "2026-09-15T00:00:00Z" not in brief.html
+    assert last.date().isoformat() in brief.html

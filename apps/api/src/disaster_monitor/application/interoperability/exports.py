@@ -96,6 +96,27 @@ def export_incidents_geojson(snapshot: ActiveIncidentsSnapshot) -> dict[str, Any
     }
 
 
+def source_publication(incident: ActiveIncident) -> str | None:
+    published = incident.source.known_publication
+    if published is None:
+        return None
+    if incident.source.publication_precision == "day":
+        return published.date().isoformat()
+    return utc_timestamp(published)
+
+
+def _occurrence(incident: ActiveIncident) -> tuple[str | None, str | None, str]:
+    start = incident.occurrence_time
+    if start is None:
+        return None, None, "unknown"
+    end = incident.event_time_end
+    return (
+        utc_timestamp(start),
+        utc_timestamp(end) if end else None,
+        incident.event_time_precision.value,
+    )
+
+
 def export_incidents_csv(snapshot: ActiveIncidentsSnapshot) -> str:
     output = io.StringIO(newline="")
     fields = (
@@ -113,6 +134,9 @@ def export_incidents_csv(snapshot: ActiveIncidentsSnapshot) -> str:
         "source_url",
         "retrieved_at",
         "coverage_state",
+        "event_time_end",
+        "event_time_precision",
+        "source_published_at",
     )
     writer = csv.DictWriter(output, fieldnames=fields, lineterminator="\n")
     writer.writeheader()
@@ -122,13 +146,17 @@ def export_incidents_csv(snapshot: ActiveIncidentsSnapshot) -> str:
         ("observation", snapshot.observations),
     ):
         for incident in records:
+            start, end, precision = _occurrence(incident)
             writer.writerow(
                 {
                     "record_type": record_type,
                     "event_id": incident.event_id,
                     "physical_event_id": incident.physical_event_id or "",
                     "disaster": incident.disaster.value,
-                    "event_time": utc_timestamp(incident.event_time),
+                    "event_time": start,
+                    "event_time_end": end,
+                    "event_time_precision": precision,
+                    "source_published_at": source_publication(incident),
                     "location": incident.location,
                     "country_code": (
                         incident.country.country_code if incident.country else ""
@@ -265,6 +293,7 @@ def export_hxl_csv(rows: tuple[HumanitarianContextRow, ...]) -> str:
 
 
 def incident_feature(incident: ActiveIncident, *, record_type: str) -> dict[str, Any]:
+    start, end, precision = _occurrence(incident)
     return {
         "type": "Feature",
         "id": incident.event_id,
@@ -273,7 +302,10 @@ def incident_feature(incident: ActiveIncident, *, record_type: str) -> dict[str,
             "recordType": record_type,
             "physicalEventId": incident.physical_event_id,
             "disaster": incident.disaster.value,
-            "eventTime": utc_timestamp(incident.event_time),
+            "eventTime": start,
+            "eventTimeEnd": end,
+            "eventTimePrecision": precision,
+            "sourcePublishedAt": source_publication(incident),
             "location": incident.location,
             "countryCode": (
                 incident.country.country_code if incident.country else None
@@ -350,5 +382,6 @@ __all__ = [
     "export_incidents_geojson",
     "export_stac_catalog",
     "incident_feature",
+    "source_publication",
     "utc_timestamp",
 ]

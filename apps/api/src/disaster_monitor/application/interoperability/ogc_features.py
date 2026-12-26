@@ -5,12 +5,16 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from disaster_monitor.application.incidents.models import ActiveIncidentsSnapshot
+from disaster_monitor.application.incidents.models import (
+    ActiveIncident,
+    ActiveIncidentsSnapshot,
+)
 from disaster_monitor.application.interoperability.exports import (
     incident_feature,
     utc_timestamp,
 )
 from disaster_monitor.domain.disaster import EventGeometry
+from disaster_monitor.domain.disaster_types import event_temporality_overlaps
 
 
 class OgcFeatureProjection:
@@ -46,7 +50,7 @@ class OgcFeatureProjection:
         matches = [
             record
             for record in records
-            if _matches_time(record.event_time, occurrence_start, occurrence_end)
+            if _matches_time(record, occurrence_start, occurrence_end)
             and _matches_bbox(record.geometry, bbox)
         ]
         return {
@@ -69,11 +73,19 @@ class OgcFeatureProjection:
 
 
 def _matches_time(
-    event_time: datetime, start: datetime | None, end: datetime | None
+    record: ActiveIncident, start: datetime | None, end: datetime | None
 ) -> bool:
-    value = event_time.astimezone(UTC)
-    return not (
-        (start is not None and value < start) or (end is not None and value > end)
+    if start is None and end is None:
+        return True
+    occurrence = record.occurrence_time
+    if occurrence is None:
+        return False
+    return event_temporality_overlaps(
+        occurrence,
+        record.event_time_end,
+        record.event_time_precision,
+        start or datetime.min.replace(tzinfo=UTC),
+        end or datetime.max.replace(tzinfo=UTC),
     )
 
 

@@ -102,8 +102,12 @@ export function filterIncidentsForDisplay(
       return start >= cutoff;
     const end = Date.parse(incident.event_time_end ?? '');
     if (incident.event_time_precision === 'range') return end > cutoff;
-    if (incident.event_time_precision === 'week') {
-      return end >= Math.floor(cutoff / 86_400_000) * 86_400_000;
+    if (
+      incident.event_time_precision === 'week' ||
+      incident.event_time_precision === 'day'
+    ) {
+      const lastDate = incident.event_time_precision === 'week' ? end : start;
+      return lastDate >= Math.floor(cutoff / 86_400_000) * 86_400_000;
     }
     return (Number.isFinite(end) ? end : start) >= cutoff;
   });

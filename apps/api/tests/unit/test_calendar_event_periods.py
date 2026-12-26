@@ -1,6 +1,6 @@
 """A reported calendar period is bounded uncertainty, not an exact onset."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -42,4 +42,17 @@ def test_invalid_calendar_bounds_are_rejected_explicitly(start, end):
     with pytest.raises(ValueError):
         validate_event_temporality(
             start, end, EventTimePrecision.RANGE, ObservationKind.PHYSICAL_EVENT
+        )
+
+
+def test_day_precision_matches_the_whole_utc_date_across_offset_boundaries():
+    offset = START.astimezone(timezone(timedelta(hours=-5)))
+    for time, expected in (
+        (offset - timedelta(minutes=1), False),
+        (offset + timedelta(hours=23), True),
+        (offset + timedelta(days=1), False),
+    ):
+        assert (
+            event_temporality_overlaps(START, None, EventTimePrecision.DAY, time, time)
+            is expected
         )

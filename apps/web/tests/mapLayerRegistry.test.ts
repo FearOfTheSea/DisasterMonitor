@@ -206,3 +206,19 @@ it('uses first observation when an index-only lead has no publisher date', () =>
   ]);
   expect(filterIncidentsForDisplay([lead], '2026-09-01T13:00:00Z', '1h')).toEqual([]);
 });
+
+it('keeps date-only events in overlapping display windows without widening exact instants or updates', () => {
+  const day: ActiveIncident = {
+    ...incident('flood-daily', '2026-09-01T00:00:00Z'),
+    event_time_precision: 'day',
+  };
+  const instant: ActiveIncident = { ...day, event_time_precision: 'exact' };
+  const displayed = (at: string) => filterIncidentsForDisplay([day, instant], at, '1h');
+  expect(displayed('2026-09-01T12:00:00Z')).toEqual([day]);
+  expect(displayed('2026-09-02T07:59:59+07:00')).toEqual([day]);
+  expect(displayed('2026-09-02T08:00:00+07:00')).toEqual([]);
+  expect(displayed('2026-08-31T23:59:59Z')).toEqual([]);
+  expect(
+    filterIncidentsForDisplay([day], '2026-09-01T12:00:00Z', '1h', 'recently_updated'),
+  ).toEqual([]);
+});

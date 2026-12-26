@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 
@@ -124,12 +124,17 @@ def event_temporality_overlaps(
             and event_time <= interval_end
             and event_time_end > interval_start
         )
-    if event_time_precision is EventTimePrecision.WEEK:
-        if event_time_end is None:
+    if event_time_precision in (EventTimePrecision.WEEK, EventTimePrecision.DAY):
+        last = (
+            event_time
+            if event_time_precision is EventTimePrecision.DAY
+            else event_time_end
+        )
+        if last is None:
             return False
         return (
-            event_time.date() <= interval_end.date()
-            and event_time_end.date() >= interval_start.date()
+            event_time.date() <= interval_end.astimezone(UTC).date()
+            and last.date() >= interval_start.astimezone(UTC).date()
         )
     if event_time_end is not None:
         return event_time <= interval_end and event_time_end >= interval_start
