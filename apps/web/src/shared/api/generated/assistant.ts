@@ -3101,6 +3101,98 @@ const apiSchemas = {
     enum: ['current', 'superseded', 'conflicting', 'duplicate', 'unusable'],
     type: 'string',
   },
+  EvidenceSnapshotResponse: {
+    properties: {
+      content_available: {
+        type: 'boolean',
+      },
+      content_deleted_at: {
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      content_deletion_reason: {
+        anyOf: [
+          {
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      content_type: {
+        type: 'string',
+      },
+      effective_at: {
+        format: 'date-time',
+        type: 'string',
+      },
+      observed_at: {
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      payload_sha256: {
+        type: 'string',
+      },
+      payload_size_bytes: {
+        type: 'integer',
+      },
+      provider_revision: {
+        type: 'string',
+      },
+      published_at: {
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      retrieved_at: {
+        format: 'date-time',
+        type: 'string',
+      },
+      rights_id: {
+        type: 'string',
+      },
+      snapshot_id: {
+        type: 'string',
+      },
+      source_id: {
+        type: 'string',
+      },
+    },
+    required: [
+      'snapshot_id',
+      'source_id',
+      'provider_revision',
+      'retrieved_at',
+      'effective_at',
+      'content_type',
+      'payload_sha256',
+      'payload_size_bytes',
+      'rights_id',
+      'content_available',
+    ],
+    type: 'object',
+  },
   EvidenceTimelineEntryResponse: {
     additionalProperties: false,
     properties: {
@@ -6368,6 +6460,175 @@ const apiSchemas = {
     ],
     type: 'object',
   },
+  ProviderBudgetResponse: {
+    properties: {
+      budget_window: {
+        type: 'string',
+      },
+      limit_units: {
+        type: 'integer',
+      },
+      provider_id: {
+        type: 'string',
+      },
+      released_units: {
+        type: 'integer',
+      },
+      remaining_units: {
+        type: 'integer',
+      },
+      reserved_units: {
+        type: 'integer',
+      },
+      reset_at: {
+        format: 'date-time',
+        type: 'string',
+      },
+      settled_units: {
+        type: 'integer',
+      },
+    },
+    required: [
+      'provider_id',
+      'budget_window',
+      'limit_units',
+      'reserved_units',
+      'settled_units',
+      'released_units',
+      'remaining_units',
+      'reset_at',
+    ],
+    type: 'object',
+  },
+  ProviderFreshnessResponse: {
+    properties: {
+      admission_failures: {
+        type: 'integer',
+      },
+      age_seconds: {
+        anyOf: [
+          {
+            type: 'integer',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      consecutive_failures: {
+        type: 'integer',
+      },
+      effective_at: {
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      expected_freshness_seconds: {
+        type: 'integer',
+      },
+      hazard: {
+        anyOf: [
+          {
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      health_state: {
+        enum: ['healthy', 'stale', 'degraded', 'unavailable', 'misconfigured'],
+        type: 'string',
+      },
+      last_attempt_at: {
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      last_success_at: {
+        anyOf: [
+          {
+            format: 'date-time',
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      latest_error_code: {
+        anyOf: [
+          {
+            type: 'string',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      parse_failures: {
+        type: 'integer',
+      },
+      retrieval_lag_seconds: {
+        anyOf: [
+          {
+            type: 'integer',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      source_id: {
+        type: 'string',
+      },
+      source_publication_age_seconds: {
+        anyOf: [
+          {
+            type: 'integer',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      stale_projection_age_seconds: {
+        anyOf: [
+          {
+            type: 'integer',
+          },
+          {
+            type: 'null',
+          },
+        ],
+      },
+      state: {
+        type: 'string',
+      },
+      truncated: {
+        type: 'boolean',
+      },
+    },
+    required: [
+      'source_id',
+      'state',
+      'expected_freshness_seconds',
+      'consecutive_failures',
+    ],
+    type: 'object',
+  },
   ProviderTier: {
     enum: ['primary', 'secondary'],
     type: 'string',
@@ -8014,6 +8275,7 @@ export type ApiSchemaTypes = {
   EvidenceClaimResponse: EvidenceClaimResponse;
   EvidenceClaimVariantResponse: EvidenceClaimVariantResponse;
   EvidenceDisposition: EvidenceDisposition;
+  EvidenceSnapshotResponse: EvidenceSnapshotResponse;
   EvidenceTimelineEntryResponse: EvidenceTimelineEntryResponse;
   EvidenceTimelineEventType: EvidenceTimelineEventType;
   ExposureAnalysis: ExposureAnalysis;
@@ -8080,6 +8342,8 @@ export type ApiSchemaTypes = {
   PolygonGeometryResponse: PolygonGeometryResponse;
   PopulationDisagreement: PopulationDisagreement;
   PopulationExposureEstimate: PopulationExposureEstimate;
+  ProviderBudgetResponse: ProviderBudgetResponse;
+  ProviderFreshnessResponse: ProviderFreshnessResponse;
   ProviderTier: ProviderTier;
   ReportedFact: ReportedFact;
   ReportedImpact: ReportedImpact;

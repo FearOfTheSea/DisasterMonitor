@@ -4,6 +4,7 @@ import {
   fetchCountryCatalogStatus,
   fetchEvidenceHistory,
   fetchProviderFreshness,
+  fetchProviderBudgets,
   recordOperatorReview,
   requestCountryCatalogUpdate,
 } from '@/features/operations/api/operationsClient';
@@ -119,5 +120,65 @@ describe('operationsClient', () => {
       expect.stringContaining('/operations/country-catalog/update'),
       { method: 'POST' },
     ]);
+  });
+});
+
+describe('operational evidence refresh', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it.each([fetchEvidenceHistory, fetchProviderBudgets, fetchProviderFreshness])(
+    'rejects broken %s responses but accepts an empty list',
+    async (read) => {
+      for (const payload of [null, { message: 'service unavailable' }, [null], [{}]]) {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(payload)));
+        await expect(read()).rejects.toThrow(/invalid/i);
+      }
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json([])));
+      expect(await read()).toEqual([]);
+    },
+  );
+  it('does not turn an invalid availability flag into a retained document', async () => {
+    const row = {
+      snapshot_id: 'one',
+      source_id: 'fixture',
+      provider_revision: 'first',
+      content_type: 'application/json',
+      payload_sha256: 'a'.repeat(64),
+      payload_size_bytes: 1,
+      content_available: false,
+      rights_id: 'fixture',
+      effective_at: '2026-11-14T00:00:00Z',
+      retrieved_at: '2026-11-15T00:00:00Z',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json([
+            row,
+            { ...row, snapshot_id: 'two', content_available: 'false' },
+          ]),
+        )
+        .mockResolvedValueOnce(Response.json([row])),
+    );
+    await expect(fetchEvidenceHistory()).rejects.toThrow(/invalid/i);
+    expect(await fetchEvidenceHistory()).toEqual([
+      expect.objectContaining({
+        ...row,
+        observed_at: null,
+        published_at: null,
+        content_deleted_at: null,
+      }),
+    ]);
+  });
+  it('rejects an unknown freshness state instead of omitting it from all counts', async () => {
+    const row = {
+      source_id: 'fixture',
+      state: 'not available',
+      consecutive_failures: 1,
+      expected_freshness_seconds: 30,
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json([row])));
+    await expect(fetchProviderFreshness()).rejects.toThrow(/invalid/i);
   });
 });

@@ -188,6 +188,9 @@ const runtimeSchemaNames = new Set([
   'IncidentWatchChangeResponse',
   'SectionEvidenceResponse',
   'MonitoringReadinessResponse',
+  'EvidenceSnapshotResponse',
+  'ProviderFreshnessResponse',
+  'ProviderBudgetResponse',
   'SatelliteAvailabilityResponse',
 ]);
 const pendingRuntimeSchemas = [...runtimeSchemaNames];
