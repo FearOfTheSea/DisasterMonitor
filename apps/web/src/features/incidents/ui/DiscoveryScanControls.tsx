@@ -246,7 +246,10 @@ export function DiscoveryScanControls({
         </div>
       ) : null}
       {error ? <p role="alert">{error}</p> : null}
-      {run?.collection?.can_continue && !run.reprocessed_from && onContinue ? (
+      {run?.collection?.can_continue &&
+      restoreStatus !== 'failed' &&
+      !run.reprocessed_from &&
+      onContinue ? (
         <>
           <button type="button" disabled={running} onClick={() => void onContinue()}>
             Continue collection

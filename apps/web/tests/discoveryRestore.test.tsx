@@ -340,3 +340,28 @@ it('retries the retained scan read without starting new acquisition', async () =
   expect(result.current.error).toBeUndefined();
   expect(clients.start).not.toHaveBeenCalled();
 });
+
+it('offers a read-only retry after both Continue and the status read fail', async () => {
+  window.history.replaceState(null, '', `/?scan=${scan.scan_id}`);
+  const retained = { ...scan, status: 'incomplete' };
+  clients.fetch
+    .mockResolvedValueOnce(retained)
+    .mockRejectedValueOnce(new HttpResponseError('Unavailable', 503))
+    .mockRejectedValueOnce(new TypeError('Offline'))
+    .mockResolvedValueOnce(scan);
+  clients.resume.mockRejectedValue(new HttpResponseError('Gateway timeout', 504));
+  const { result } = renderHook(() => useDiscoveryScan());
+  await waitFor(() => expect(result.current.run).toBe(retained));
+  act(() => result.current.setSearch('Cần Thơ'));
+  await act(() => result.current.continueCollection());
+  expect(result.current.restoreStatus).toBe('failed');
+  await act(() => result.current.retryRestore());
+  expect(result.current.run).toBe(retained);
+  expect(result.current.restoreStatus).toBe('failed');
+  await act(() => result.current.retryRestore());
+  expect(result.current.run).toBe(scan);
+  expect(result.current.error).toBeUndefined();
+  expect(result.current.search).toBe('Cần Thơ');
+  expect(clients.fetch.mock.calls[3][2]).toBe(retained);
+  expect(clients.resume).toHaveBeenCalledOnce();
+});

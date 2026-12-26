@@ -133,8 +133,6 @@ export function useDiscoveryScan() {
     };
   }, [restore]);
 
-  const retryRestore = useCallback(() => restore(linkedScan.current), [restore]);
-
   // Read the current evidence window without restarting the poll timer on each result.
   const readStatus = useEffectEvent((scanId: string, signal: AbortSignal) =>
     fetchDiscoveryScan(scanId, signal, run),
@@ -176,11 +174,13 @@ export function useDiscoveryScan() {
     async (
       request: (signal: AbortSignal) => Promise<DiscoveryScan>,
       continuing?: DiscoveryScan,
+      statusOnly = false,
     ) => {
       controller.current?.abort();
       const nextController = new AbortController();
       controller.current = nextController;
       const signal = nextController.signal;
+      let readingStatus = statusOnly;
       setSelection((current) => ({ signal, run: current?.run, submitting: true }));
       try {
         let next: DiscoveryScan;
@@ -188,6 +188,7 @@ export function useDiscoveryScan() {
         try {
           next = await request(withRequestTimeout(signal));
         } catch (caught) {
+          if (statusOnly) throw caught;
           const gatewayFailure =
             caught instanceof HttpResponseError &&
             (caught.status === 502 || caught.status === 504);
@@ -198,6 +199,7 @@ export function useDiscoveryScan() {
             throw caught;
           // A lost acknowledgement does not mean the server rejected Continue.
           // Read the existing scan with a fresh deadline; never repeat the POST.
+          readingStatus = true;
           next = await fetchDiscoveryScan(
             continuing.scan_id,
             withRequestTimeout(signal),
@@ -226,14 +228,26 @@ export function useDiscoveryScan() {
             ? {
                 ...current,
                 submitting: false,
-                requestError:
-                  caught instanceof Error ? caught.message : 'Scan could not start.',
+                restoreStatus: readingStatus ? 'failed' : undefined,
+                requestError: readingStatus
+                  ? 'Scan status unavailable. Retained results are shown. Retry to check the saved scan.'
+                  : caught instanceof Error
+                    ? caught.message
+                    : 'Scan could not start.',
               }
             : current,
         );
       }
     },
     [],
+  );
+
+  const retryRestore = useCallback(
+    () =>
+      run
+        ? update((signal) => fetchDiscoveryScan(run.scan_id, signal, run), run, true)
+        : restore(linkedScan.current),
+    [restore, run, update],
   );
 
   const start = useCallback(
