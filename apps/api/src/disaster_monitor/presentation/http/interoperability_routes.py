@@ -32,6 +32,7 @@ from disaster_monitor.application.interoperability.ogc_features import (
     OgcFeatureProjection,
 )
 from disaster_monitor.domain.disaster import IncidentWatchChange
+from disaster_monitor.presentation.http.error_handlers import lookup_errors
 from disaster_monitor.presentation.http.incident_routes import (
     ActiveIncidentsDep,
     IncidentWatchesDep,
@@ -40,13 +41,20 @@ from disaster_monitor.presentation.http.incident_routes import (
 router = APIRouter(tags=["interoperability"])
 
 
-def _find_incident(snapshot: ActiveIncidentsSnapshot, event_id: str) -> ActiveIncident:
+async def _incident_evidence(
+    service: ActiveIncidentsDep, event_id: str
+) -> tuple[ActiveIncident, ActiveIncidentsSnapshot]:
+    if event_id.startswith("discovery:"):
+        with lookup_errors(invalid_status=409):
+            snapshot = await service.retained_discovery_snapshot(event_id)
+        return snapshot.incidents[0], snapshot
+    snapshot = await service.execute()
     incident = next(
         (item for item in snapshot.incidents if item.event_id == event_id), None
     )
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found.")
-    return incident
+    return incident, snapshot
 
 
 @router.get("/incidents.geojson")
@@ -71,8 +79,7 @@ async def incident_brief(
     event_id: str,
     service: ActiveIncidentsDep,
 ) -> Response:
-    snapshot = await service.execute()
-    incident = _find_incident(snapshot, event_id)
+    incident, snapshot = await _incident_evidence(service, event_id)
     coverage = next(
         item for item in snapshot.coverage if item.disaster is incident.disaster
     )
@@ -130,8 +137,7 @@ async def incident_provenance(
     event_id: str,
     service: ActiveIncidentsDep,
 ) -> dict[str, object]:
-    snapshot = await service.execute()
-    incident = _find_incident(snapshot, event_id)
+    incident, _ = await _incident_evidence(service, event_id)
     return asdict(ProvenanceGraphBuilder().for_incident(incident))
 
 
@@ -140,10 +146,9 @@ async def incident_why(
     event_id: str,
     service: ActiveIncidentsDep,
 ) -> dict[str, object]:
-    snapshot = await service.execute()
-    incident = _find_incident(snapshot, event_id)
+    incident, _ = await _incident_evidence(service, event_id)
     graph = ProvenanceGraphBuilder().for_incident(incident)
-    return asdict(ExplainEvidenceTrace().for_event(event_id, graph))
+    return asdict(ExplainEvidenceTrace().for_event(incident.event_id, graph))
 
 
 async def _watch_changes(

@@ -227,6 +227,13 @@ class ActiveIncidentsService:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def retained_discovery_snapshot(
+        self, identifier: str
+    ) -> ActiveIncidentsSnapshot:
+        if self._discovery_lookup is None or not identifier.startswith("discovery:"):
+            raise LookupError("Retained discovery reporting is unavailable.")
+        return await self._discovery_lookup.retained_snapshot(identifier)
+
     async def lookup(self, identifier: str) -> ActiveIncident:
         if self._discovery_lookup is not None and identifier.startswith("discovery:"):
             return await self._discovery_lookup.execute(identifier)

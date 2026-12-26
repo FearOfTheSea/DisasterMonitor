@@ -4,13 +4,18 @@ from uuid import UUID
 
 from disaster_monitor.application.incidents.discovery_projection import (
     discovery_incident,
+    discovery_snapshot,
 )
 from disaster_monitor.application.incidents.mention_geography import (
     resolve_event_places,
 )
-from disaster_monitor.application.incidents.models import ActiveIncident
+from disaster_monitor.application.incidents.models import (
+    ActiveIncident,
+    ActiveIncidentsSnapshot,
+)
 from disaster_monitor.application.ports.discovery import DiscoveryStore
 from disaster_monitor.application.ports.mention_geography import MentionPlaceResolver
+from disaster_monitor.domain.discovery import DiscoveryEvent, DiscoveryRun
 
 
 class DiscoveryIncidentLookup:
@@ -20,7 +25,7 @@ class DiscoveryIncidentLookup:
         self._store = store
         self._resolver = resolver
 
-    async def execute(self, identifier: str) -> ActiveIncident:
+    async def _resolve(self, identifier: str) -> tuple[DiscoveryRun, DiscoveryEvent]:
         parts = identifier.split(":", 2)
         if len(parts) == 3:
             try:
@@ -52,7 +57,15 @@ class DiscoveryIncidentLookup:
             )
         if not matches:
             raise LookupError("Discovered event is no longer retained. Run a new scan.")
-        run, event = matches[0]
+        return matches[0]
+
+    async def retained_snapshot(self, identifier: str) -> ActiveIncidentsSnapshot:
+        """Exports use the saved assessment without a fresh geography lookup."""
+        run, event = await self._resolve(identifier)
+        return discovery_snapshot(run, selected=event)
+
+    async def execute(self, identifier: str) -> ActiveIncident:
+        run, event = await self._resolve(identifier)
         if event.geometry is None and event.event_time is not None and self._resolver:
             (event,) = await resolve_event_places((event,), self._resolver, maximum=2)
         return discovery_incident(

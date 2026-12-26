@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Protocol
 
@@ -18,6 +19,9 @@ class IncidentProvenanceInput(Protocol):
 
     @property
     def location(self) -> str: ...
+
+    @property
+    def is_news_candidate(self) -> bool: ...
 
     @property
     def disaster(self) -> Disaster: ...
@@ -68,11 +72,19 @@ class ProvenanceGraph:
     edges: tuple[ProvenanceEdge, ...]
 
 
+def _observation_id(source: SourceReference) -> str:
+    # A provider can supply multiple articles, or multiple captures of one URL.
+    material = json.dumps(asdict(source), sort_keys=True, default=str)
+    return hashlib.sha256(material.encode()).hexdigest()[:24]
+
+
 class ProvenanceGraphBuilder:
     def for_incident(self, incident: IncidentProvenanceInput) -> ProvenanceGraph:
         event_node = ProvenanceNode(
             f"event:{incident.event_id}",
-            ProvenanceNodeKind.PHYSICAL_EVENT,
+            ProvenanceNodeKind.REPORT_CLAIM
+            if incident.is_news_candidate
+            else ProvenanceNodeKind.PHYSICAL_EVENT,
             incident.location,
         )
         normalized_node = ProvenanceNode(
@@ -80,16 +92,19 @@ class ProvenanceGraphBuilder:
             ProvenanceNodeKind.NORMALIZED_EVIDENCE,
             f"Normalized {incident.disaster.value.replace('_', ' ')} evidence",
         )
-        sources = incident.evidence_sources or (incident.source,)
+        observations = {
+            _observation_id(source): source
+            for source in (incident.source, *incident.evidence_sources)
+        }
         source_nodes = tuple(
             ProvenanceNode(
-                f"source-observation:{source.source_id}:{incident.event_id}",
+                f"source-observation:{source.source_id}:{incident.event_id}:{key}",
                 ProvenanceNodeKind.SOURCE_OBSERVATION,
                 source.title,
                 source_id=source.source_id,
                 reference=source.canonical_url,
             )
-            for source in sorted(sources, key=lambda value: value.source_id)
+            for key, source in sorted(observations.items())
         )
         edges = [
             _edge(

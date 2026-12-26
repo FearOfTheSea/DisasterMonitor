@@ -11,12 +11,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from disaster_monitor.application.incidents.discovery_projection import (
-    discovery_incident,
+    discovery_snapshot,
 )
 from disaster_monitor.application.incidents.discovery_scan import DiscoveryScanService
-from disaster_monitor.application.ports.collection import ARTICLE_RETRIEVAL_PROVIDER
 from disaster_monitor.application.ports.discovery import DiscoveryCapacityError
-from disaster_monitor.domain.disaster_types import Disaster
 from disaster_monitor.domain.discovery import (
     AcquisitionAudit,
     CollectionProgress,
@@ -74,57 +72,15 @@ def service(request: Request) -> DiscoveryScanService:
     return cast(DiscoveryScanService, value)
 
 
-def _no_search_coverage(run: DiscoveryRun) -> bool:
-    progress = run.collection
-    return (
-        run.status == "incomplete"
-        and progress is not None
-        and progress.state == "partial"
-        and not progress.can_continue
-        and not progress.searches_pending
-        and not progress.articles_pending
-        and not progress.pages_acquired
-        and not progress.leads_acquired
-        and not run.reports
-        and not run.events
-    )
-
-
 def scan_response(
     run: DiscoveryRun, *, reporting_detail: ReportingDetail = "full"
 ) -> DiscoveryScanResponse:
-    retrieved_at = run.finished_at or max(
-        (report.article.source.retrieved_at for report in run.reports),
-        default=run.interval.end,
-    )
-    incidents = tuple(
-        discovery_incident(event, retrieved_at, scan_id=run.scan_id, issues=run.issues)
-        for event in run.events
-    )
+    snapshot = discovery_snapshot(run)
+    incidents = snapshot.incidents
     eligibility: Counter[str] = Counter(r.eligibility for r in run.reports)
     identities = Counter(e.identity_status for e in run.events)
     # Context stays inspectable in the response but outside the incident list.
     occurrences = [e for e in run.events if not e.context_only]
-    counts = Counter(e.disaster for e in occurrences)
-    context = {e.disaster for e in run.events} - counts.keys()
-    providers = _checked_providers(run)
-    # A finished collection can retain alternate coverage after some requests
-    # failed. Failures are scan-wide, with no reliable per-hazard attribution.
-    complete = run.status == "completed" and not run.truncated
-    no_coverage = _no_search_coverage(run)
-    detail = (
-        "No search pages were collected."
-        if no_coverage
-        else "Some acquisition requests failed. Retained reports remain unverified."
-        if run.failed_operations
-        else "Reports remain attributed and unverified."
-    )
-    records: Counter[Disaster] = Counter()
-    for report in run.reports:
-        hazards = {m.disaster for m in report.mentions}
-        if report.disaster is not None:
-            hazards.add(report.disaster)
-        records.update(hazards)
     return DiscoveryScanResponse(
         scan_id=run.scan_id,
         reprocessed_from=run.reprocessed_from,
@@ -173,52 +129,22 @@ def scan_response(
             ),
         },
         snapshot=ActiveIncidentsSnapshotResponse(
-            retrieved_at=retrieved_at,
+            retrieved_at=snapshot.retrieved_at,
             incidents=[
                 active_incident_response(item, reporting_detail=reporting_detail)
                 for item in incidents
             ],
             coverage=[
-                DisasterIncidentCoverageResponse(
-                    disaster=disaster,
-                    state="unavailable"
-                    if run.status == "failed" or no_coverage
-                    else "degraded"
-                    if not complete or run.failed_operations
-                    else "events_found"
-                    if counts[disaster]
-                    else "no_matching_records",
-                    incident_count=counts[disaster],
-                    providers=providers,
-                    detail=(
-                        "Only context records were identified for this hazard. "
-                        "No reported or ongoing occurrence was established."
-                        if disaster in context
-                        else detail
-                    ),
-                    scan_complete=complete,
-                    truncated=run.truncated,
-                    records_seen=records[disaster],
+                DisasterIncidentCoverageResponse.model_validate(
+                    item, from_attributes=True
                 )
-                for disaster in Disaster
+                for item in snapshot.coverage
             ],
             warnings=list(run.issues),
-            total_incident_count=counts.total(),
+            total_incident_count=snapshot.total_incident_count,
             snapshot_version=run.scan_id,
         ),
     )
-
-
-def _checked_providers(run: DiscoveryRun) -> list[str]:
-    if run.collection is not None:
-        return sorted(
-            {
-                provider
-                for provider, requests in run.collection.provider_requests
-                if requests > 0 and provider != ARTICLE_RETRIEVAL_PROVIDER
-            }
-        )
-    return ["open-news"] if run.successful_operations or run.failed_operations else []
 
 
 @contextmanager
