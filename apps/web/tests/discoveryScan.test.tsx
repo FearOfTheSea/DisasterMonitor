@@ -116,7 +116,10 @@ describe('publication scan controls', () => {
         onReprocess={reprocess}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Reprocess retained reports' }));
+    const button = screen.getByRole('button', { name: 'Reprocess retained reports' });
+    button.focus();
+    fireEvent.click(button);
+    expect(screen.getByRole('region', { name: 'Worldwide discovery' })).toHaveFocus();
     expect(reprocess).toHaveBeenCalledOnce();
     expect(start).not.toHaveBeenCalled();
     expect(screen.getByText(/without another news search/i)).toBeVisible();

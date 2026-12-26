@@ -276,7 +276,14 @@ export function DiscoveryScanControls({
       ) : null}
       {run && onReprocess ? (
         <>
-          <button type="button" disabled={running} onClick={() => void onReprocess()}>
+          <button
+            type="button"
+            disabled={running}
+            onClick={() => {
+              focusControls();
+              void onReprocess();
+            }}
+          >
             Reprocess retained reports
           </button>
           <p>
