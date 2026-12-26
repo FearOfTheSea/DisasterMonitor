@@ -161,7 +161,8 @@ class ActiveIncident:
             if self.discovery_event.context_only:
                 return None
             return self.discovery_event.event_time
-        if self.is_news_candidate and self.source.known_publication is None:
+        # Standalone feed leads have reporting clocks but no observed onset.
+        if self.is_news_candidate:
             return None
         return self.event_time
 

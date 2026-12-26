@@ -484,3 +484,14 @@ async def test_matching_follows_corrected_utc_day_without_reusing_the_old_episod
     for report in (first, revised, other, corroboration):
         feed.items = (report,)
         assert (await service.refresh()).candidates_inserted == 0
+
+
+def test_publisher_time_is_not_the_occurrence_time_of_a_standalone_lead():
+    now = datetime(2026, 9, 9, 12, tzinfo=UTC)
+    candidate = wildfire_candidate(now)
+    (lead,) = merge_news_candidates((), (candidate,), visible_at=now)
+    response = active_incident_response(lead)
+    assert response.event_time is None
+    assert response.event_time_basis == "unknown"
+    assert response.source.published_at == candidate.news_break_at
+    assert response.detection.news_break_at == candidate.news_break_at

@@ -12,6 +12,7 @@ import {
   displayActiveIncidentContext,
   displayActiveIncidentCountry,
   isContextOnlyIncident,
+  newsLeadTime,
   type IncidentMapRecord,
 } from '@/features/incidents/model/activeIncidents';
 import { ArticleCollection } from './ArticleCollection';
@@ -88,11 +89,36 @@ export function SelectedEventPane({
     Boolean(incident.discovery_reports?.length) &&
     incident.location === incident.source.title &&
     !incident.discovery_reports?.some((report) => report.location?.trim());
+  const standaloneLead = newsLeadTime(incident);
+  const firstObserved = standaloneLead?.kind === 'observed';
+  const displayTime =
+    incident.event_time ?? standaloneLead?.value ?? incident.source.published_at;
+  const displayPrecision = firstObserved
+    ? 'exact'
+    : incident.event_time
+      ? incident.event_time_precision
+      : incident.source.publication_precision;
+  const timeUnresolved =
+    incident.event_time_basis === 'unknown' || !incident.event_time;
   const hazardLabel = disasterLabel(incident.disaster).toLowerCase();
   const hazardArticle = /^[aeiou]/.test(hazardLabel) ? 'an' : 'a';
   const sources = incident.evidence_sources?.length
     ? incident.evidence_sources
     : [incident.source];
+  const sourceList = (
+    <section>
+      <h3>Sources</h3>
+      <ul className="event-source-list">
+        {sources.map((source) => (
+          <li key={`${source.source_id}:${source.canonical_url}`}>
+            <a href={source.canonical_url} target="_blank" rel="noreferrer">
+              {source.publisher}: {source.title}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
   const timeline: Array<{
     label: string;
     time: string | null | undefined;
@@ -105,7 +131,14 @@ export function SelectedEventPane({
       precision: incident.event_time_precision,
       end: incident.event_time_end,
     },
-    { label: 'News first published', time: incident.detection?.news_break_at },
+    {
+      label: 'News first published',
+      time:
+        standaloneLead &&
+        incident.detection?.news_break_at === incident.source.published_at
+          ? undefined
+          : incident.detection?.news_break_at,
+    },
     {
       label: 'First observed by monitoring',
       time: incident.detection?.first_observed_at,
@@ -118,7 +151,9 @@ export function SelectedEventPane({
     { label: 'Source update', time: incident.source.updated_at },
     { label: 'Visible in monitoring', time: incident.detection?.monitor_visible_at },
     { label: 'Monitor retrieval', time: incident.source.retrieved_at },
-  ].filter((entry) => Boolean(entry.time));
+  ]
+    .filter((entry) => Boolean(entry.time))
+    .sort((a, b) => Date.parse(a.time ?? '') - Date.parse(b.time ?? ''));
 
   return (
     <aside className="selected-event-pane" aria-labelledby="selected-event-heading">
@@ -133,28 +168,26 @@ export function SelectedEventPane({
         </h2>
         {context ? <p className="event-source-location">{context}</p> : null}
         <p className="event-time-line">
-          {incident.event_time_basis === 'unknown' ||
-          (!incident.event_time && incident.source.published_at)
-            ? 'Event time unresolved. Article published: '
-            : incident.event_time_precision === 'range'
-              ? 'Reported event period: '
-              : 'Event: '}
-          <IncidentTime
-            value={incident.event_time ?? incident.source.published_at}
-            precision={
-              incident.event_time
-                ? incident.event_time_precision
-                : incident.source.publication_precision
-            }
-          >
-            {dateTime(
-              incident.event_time ?? incident.source.published_at,
-              incident.event_time
-                ? incident.event_time_precision
-                : incident.source.publication_precision,
-              incident.event_time_end,
-            )}
-          </IncidentTime>
+          {timeUnresolved ? (
+            <>
+              Event time unresolved.{' '}
+              {displayTime ? (
+                <>
+                  <br />
+                  {firstObserved ? 'First observed: ' : 'Article published: '}
+                </>
+              ) : null}
+            </>
+          ) : incident.event_time_precision === 'range' ? (
+            'Reported event period: '
+          ) : (
+            'Event: '
+          )}
+          {displayTime && (
+            <IncidentTime value={displayTime} precision={displayPrecision}>
+              {dateTime(displayTime, displayPrecision, incident.event_time_end)}
+            </IncidentTime>
+          )}
         </p>
         <p className="event-time-line">
           Snapshot retrieved:{' '}
@@ -253,7 +286,9 @@ export function SelectedEventPane({
                   {locationIsHeadline ? null : ` at ${incident.location}`}.{' '}
                   {locationIsHeadline ? 'The reported place is unresolved. ' : null}
                   {incident.event_time_basis === 'unknown'
-                    ? 'The event time is unresolved; the timestamp above is publication time.'
+                    ? firstObserved
+                      ? 'Only the monitoring observation time is known.'
+                      : 'The event time is unresolved. The timestamp above is publication time.'
                     : 'The source records the event time above.'}
                 </p>
               )}
@@ -322,20 +357,7 @@ export function SelectedEventPane({
                 and coverage limits are detailed in the Evidence tab.
               </p>
             </section>
-            {!incident.discovery_reports?.length ? (
-              <section>
-                <h3>Sources</h3>
-                <ul className="event-source-list">
-                  {sources.map((source) => (
-                    <li key={`${source.source_id}:${source.canonical_url}`}>
-                      <a href={source.canonical_url} target="_blank" rel="noreferrer">
-                        {source.publisher}: {source.title}
-                      </a>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
+            {!incident.discovery_reports?.length ? sourceList : null}
             {incident.discovery_reports?.length ? (
               <>
                 <ArticleCollection
@@ -358,11 +380,18 @@ export function SelectedEventPane({
             ) : null}
           </>
         )}
-        {tab === 'evidence' && incident.event_time_basis === 'unknown' ? (
-          <p>
-            Event time is unresolved. Inspect the attributed discovery reports in
-            Overview. Publication time cannot target event evidence or imagery.
-          </p>
+        {tab === 'evidence' && timeUnresolved ? (
+          <>
+            <p>
+              Event time is unresolved. Publication time cannot target event evidence or
+              imagery.
+            </p>
+            {incident.discovery_reports?.length ? (
+              <p>See the attributed reports in Overview.</p>
+            ) : (
+              sourceList
+            )}
+          </>
         ) : (
           tab === 'evidence' && (
             <EventBrief

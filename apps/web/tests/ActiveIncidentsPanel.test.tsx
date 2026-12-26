@@ -957,3 +957,31 @@ it('distinguishes same-place flood periods and preserves the right description a
     /Fixture river.*2026-11-11 to 2026-11-12.*exact date unresolved/,
   );
 });
+
+it('labels an undated news lead by observation in cards and print', async () => {
+  const user = userEvent.setup();
+  const lead: ActiveIncident = {
+    ...INCIDENT,
+    source: { ...INCIDENT.source, published_at: null },
+    event_time: null,
+    event_time_basis: 'unknown',
+    verification_status: 'provisional_news_detected',
+    geometry: null,
+    detection: { first_observed_at: '2026-08-20T05:00:00Z' },
+  };
+  const { container } = render(
+    <ActiveIncidentsPanel
+      snapshot={snapshot([lead])}
+      status="success"
+      onSelectIncident={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  expect(
+    container.querySelector('.incident-card time[datetime="2026-08-20T05:00:00Z"]'),
+  ).toHaveTextContent(/First observed/);
+  await user.click(screen.getByText('Text and print view'));
+  expect(screen.getByRole('table')).toHaveTextContent(
+    /Event time unknown.*first observed/,
+  );
+});

@@ -174,3 +174,35 @@ it('includes a period overlapping the display cutoff and excludes its exclusive 
   ]);
   expect(filterIncidentsForDisplay([period], '2026-09-01T01:00:00Z', '1h')).toEqual([]);
 });
+
+it('keeps news-only leads visible by publication while respecting the display window', () => {
+  const lead: ActiveIncident = {
+    ...incident('flood-news', '2026-09-01T11:30:00Z'),
+    event_time: null,
+    event_time_basis: 'unknown',
+    verification_status: 'provisional_news_detected',
+    geometry: null,
+  };
+  const other: ActiveIncident = { ...lead, verification_status: 'source_backed' };
+  expect(
+    filterIncidentsForDisplay([lead, other], '2026-09-01T12:00:00Z', '1h'),
+  ).toEqual([lead]);
+  expect(filterIncidentsForDisplay([lead], '2026-09-01T13:00:00Z', '1h')).toEqual([]);
+});
+
+it('uses first observation when an index-only lead has no publisher date', () => {
+  const source = incident('flood-index', '2026-09-01T10:00:00Z');
+  const lead: ActiveIncident = {
+    ...source,
+    source: { ...source.source, published_at: null },
+    event_time: null,
+    event_time_basis: 'unknown',
+    verification_status: 'provisional_news_detected',
+    geometry: null,
+    detection: { first_observed_at: '2026-09-01T11:30:00Z' },
+  };
+  expect(filterIncidentsForDisplay([lead], '2026-09-01T12:00:00Z', '1h')).toEqual([
+    lead,
+  ]);
+  expect(filterIncidentsForDisplay([lead], '2026-09-01T13:00:00Z', '1h')).toEqual([]);
+});

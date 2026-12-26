@@ -17,6 +17,7 @@ import {
   IncidentView,
   isContextOnlyIncident,
   isRenderableGeometry,
+  newsLeadTime,
 } from '@/features/incidents/model/activeIncidents';
 import { AccessibleIncidentIndex } from '@/features/incidents/ui/AccessibleIncidentIndex';
 import {
@@ -482,6 +483,11 @@ export function ActiveIncidentsPanel({
               <div className="incident-list">
                 {incidents.map((incident, index) => {
                   const timestamp = sourceTimestamp(incident);
+                  const leadTime = newsLeadTime(incident);
+                  const cardTime =
+                    incident.event_time ??
+                    leadTime?.value ??
+                    incident.source.published_at;
                   const title = displayActiveIncidentCountry(incident);
                   const context = displayActiveIncidentContext(incident);
                   const action = isRenderableGeometry(incident.geometry)
@@ -568,26 +574,25 @@ export function ActiveIncidentsPanel({
                             {activityStatusLabel(incident.activity_status)}
                           </small>
                           <IncidentTime
-                            value={incident.event_time ?? incident.source.published_at}
+                            value={cardTime}
                             precision={
-                              incident.event_time
-                                ? incident.event_time_precision
-                                : incident.source.publication_precision
+                              leadTime?.kind === 'observed'
+                                ? 'exact'
+                                : incident.event_time
+                                  ? incident.event_time_precision
+                                  : incident.source.publication_precision
                             }
                           >
-                            {incident.event_time_basis === 'unknown' ||
-                            (!incident.event_time && incident.source.published_at)
-                              ? 'Reported: '
-                              : ''}
+                            {leadTime?.kind === 'observed'
+                              ? 'First observed '
+                              : incident.event_time_basis === 'unknown' ||
+                                  (!incident.event_time && incident.source.published_at)
+                                ? 'Reported: '
+                                : ''}
                             {incidentDateOnly(incident) ??
                               (snapshot.availability === 'offline-cache'
-                                ? formatTime(
-                                    incident.event_time ?? incident.source.published_at,
-                                  )
-                                : formatRelativeTime(
-                                    incident.event_time ?? incident.source.published_at,
-                                    snapshot.retrieved_at,
-                                  ))}
+                                ? formatTime(cardTime)
+                                : formatRelativeTime(cardTime, snapshot.retrieved_at))}
                           </IncidentTime>
                         </span>
                       </button>

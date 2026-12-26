@@ -389,3 +389,31 @@ async def test_midnight_correction_keeps_followup_reports_with_their_flood_perio
             later.canonical_url,
         },
     }
+
+
+async def test_news_publication_cannot_target_imagery_or_time_specific_evidence():
+    from disaster_monitor.application.incidents.evidence_context import (
+        IncidentEvidenceContextReader,
+    )
+    from disaster_monitor.application.incidents.imagery_context import (
+        ActiveIncidentImageryContextReader,
+    )
+
+    feed = FloodReplay()
+    published = BACKFILL - timedelta(hours=1)
+    await feed.poll(report("article", published, "Floods damage 20 homes"))
+    service = feed.projection()
+    (lead,) = (await service.execute()).incidents
+    assert lead.is_news_candidate
+    assert lead.source.published_at == published
+    assert (
+        await ActiveIncidentImageryContextReader(service).get_imagery_context(
+            lead.event_id
+        )
+        is None
+    )
+    context = await IncidentEvidenceContextReader(service, StaticCountryCatalog()).read(
+        lead.event_id
+    )
+    assert not context.media.event_time_known
+    assert context.event is None

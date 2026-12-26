@@ -3,6 +3,7 @@ import { timeWithFallback } from '@/shared/model/localTime';
 import {
   ActiveIncident,
   displayActiveIncidentCountry,
+  newsLeadTime,
 } from '@/features/incidents/model/activeIncidents';
 import {
   activityStatusLabel,
@@ -56,12 +57,19 @@ export function AccessibleIncidentIndex({
                   {incident.provider_tier === 'primary' ? 'Primary' : 'Secondary'}
                 </td>
                 <td>
-                  {incident.event_time_basis === 'unknown' ||
-                  (!incident.event_time && incident.source.published_at)
-                    ? 'Event time unknown; published '
-                    : ''}
+                  {newsLeadTime(incident)?.kind === 'observed'
+                    ? 'Event time unknown; first observed '
+                    : incident.event_time_basis === 'unknown' ||
+                        (!incident.event_time && incident.source.published_at)
+                      ? 'Event time unknown; published '
+                      : ''}
                   {incidentDateOnly(incident) ??
-                    formatTime(incident.event_time ?? incident.source.published_at)}
+                    formatTime(
+                      incident.event_time ??
+                        incident.source.published_at ??
+                        newsLeadTime(incident)?.value ??
+                        null,
+                    )}
                 </td>
               </tr>
             ))}

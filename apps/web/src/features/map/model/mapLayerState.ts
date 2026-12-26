@@ -1,6 +1,7 @@
-import type {
-  ActiveIncident,
-  CompoundHazardCorrelation,
+import {
+  newsLeadTime,
+  type ActiveIncident,
+  type CompoundHazardCorrelation,
 } from '@/features/incidents/public';
 import {
   MAP_LAYER_REGISTRY,
@@ -93,7 +94,9 @@ export function filterIncidentsForDisplay(
   const cutoff = retrievedAt - WINDOW_MILLISECONDS[timeWindow];
   return incidents.filter((incident) => {
     const changed = basis === 'recently_updated' && incident.last_meaningful_change_at;
-    const start = Date.parse(changed || incident.event_time || '');
+    const start = Date.parse(
+      changed || incident.event_time || newsLeadTime(incident)?.value || '',
+    );
     if (!Number.isFinite(start) || start > retrievedAt) return false;
     if (basis === 'recently_updated' || incident.event_time_precision === 'exact')
       return start >= cutoff;

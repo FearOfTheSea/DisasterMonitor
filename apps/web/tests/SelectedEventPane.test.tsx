@@ -246,3 +246,64 @@ describe('selected event reading pane', () => {
     expect(screen.getByText(/57.78 km/)).toBeInTheDocument();
   });
 });
+
+it('keeps a publication-only lead attributed without inventing event evidence or a discovery scan', async () => {
+  const user = userEvent.setup();
+  render(
+    <SelectedEventPane
+      incident={{
+        ...INCIDENT,
+        event_time: null,
+        event_time_basis: 'unknown',
+        verification_status: 'provisional_news_detected',
+        measurements: [],
+      }}
+      snapshotRetrievedAt="2026-09-23T05:00:00Z"
+      onClose={vi.fn()}
+      onAsk={vi.fn()}
+      onGroundView={vi.fn()}
+    />,
+  );
+  expect(screen.getByText(/Event time unresolved.*Article published/)).toBeVisible();
+  await user.click(screen.getByRole('tab', { name: 'Timeline' }));
+  expect(screen.getByText('Source publication')).toBeVisible();
+  expect(screen.queryByText('Source-reported event time')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('tab', { name: 'Evidence' }));
+  expect(screen.getByRole('tabpanel')).not.toHaveTextContent(/discovery reports/i);
+  expect(screen.getByRole('link', { name: /Fixture publisher/ })).toHaveAttribute(
+    'href',
+    INCIDENT.source.canonical_url,
+  );
+});
+
+it('orders monitoring entries by time and lists a single report publication only once', async () => {
+  const user = userEvent.setup();
+  render(
+    <SelectedEventPane
+      incident={{
+        ...INCIDENT,
+        event_time: null,
+        event_time_basis: 'unknown',
+        verification_status: 'provisional_news_detected',
+        detection: {
+          news_break_at: INCIDENT.source.published_at,
+          first_observed_at: '2026-09-23T04:55:00Z',
+          monitor_visible_at: '2026-09-23T05:15:00Z',
+        },
+      }}
+      snapshotRetrievedAt="2026-09-23T05:15:00Z"
+      onClose={vi.fn()}
+      onAsk={vi.fn()}
+      onGroundView={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByRole('tab', { name: 'Timeline' }));
+  expect(
+    screen.getAllByRole('listitem').map((item) => item.querySelector('time')?.dateTime),
+  ).toEqual([
+    INCIDENT.source.published_at,
+    '2026-09-23T04:55:00Z',
+    INCIDENT.source.retrieved_at,
+    '2026-09-23T05:15:00Z',
+  ]);
+});

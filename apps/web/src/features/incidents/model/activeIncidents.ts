@@ -65,6 +65,20 @@ export type IncidentMapRecord = Omit<ActiveIncident, 'country'> & {
   country?: IncidentCountry | null;
 };
 
+/** Reporting clocks for standalone news leads. Never use these to target event evidence. */
+export function newsLeadTime(incident: IncidentMapRecord) {
+  if (
+    incident.event_time ||
+    incident.verification_status !== 'provisional_news_detected' ||
+    incident.discovery_reports?.length
+  )
+    return;
+  if (incident.source.published_at)
+    return { kind: 'published' as const, value: incident.source.published_at };
+  const observed = incident.detection?.first_observed_at;
+  if (observed) return { kind: 'observed' as const, value: observed };
+}
+
 function sourceRevision(source: SourceResponse) {
   return [
     source.source_id,
