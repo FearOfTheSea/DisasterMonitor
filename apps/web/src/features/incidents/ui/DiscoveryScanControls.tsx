@@ -115,7 +115,14 @@ export function DiscoveryScanControls({
           <option value={30}>Past 30 days</option>
         </select>
       </label>
-      <button type="button" onClick={() => void onScan()} disabled={running}>
+      <button
+        type="button"
+        onClick={() => {
+          focusControls();
+          void onScan();
+        }}
+        disabled={running}
+      >
         {submitting
           ? 'Updating…'
           : reassessing

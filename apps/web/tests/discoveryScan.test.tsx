@@ -6,6 +6,16 @@ import type { DiscoveryScanResponse } from '@/shared/api/generated/assistant';
 afterEach(cleanup);
 
 describe('publication scan controls', () => {
+  it('moves focus off the scan button before it is disabled', () => {
+    const onScan = vi.fn();
+    render(<DiscoveryScanControls days={7} onDaysChange={vi.fn()} onScan={onScan} />);
+    const start = screen.getByRole('button', { name: 'Scan the world' });
+    start.focus();
+    fireEvent.click(start);
+    expect(onScan).toHaveBeenCalledOnce();
+    expect(screen.getByRole('region', { name: 'Worldwide discovery' })).toHaveFocus();
+  });
+
   it('identifies a pending reassessment and keeps the original results accessible', () => {
     const run = {
       status: 'running',
