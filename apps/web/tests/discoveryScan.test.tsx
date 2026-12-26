@@ -75,7 +75,10 @@ describe('publication scan controls', () => {
         onReprocess={reprocess}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Continue collection' }));
+    const resumeButton = screen.getByRole('button', { name: 'Continue collection' });
+    resumeButton.focus();
+    fireEvent.click(resumeButton);
+    expect(screen.getByRole('region', { name: 'Worldwide discovery' })).toHaveFocus();
     expect(resume).toHaveBeenCalledOnce();
     expect(reprocess).not.toHaveBeenCalled();
     expect(screen.getByText(/5 planned searches remain/)).toBeVisible();

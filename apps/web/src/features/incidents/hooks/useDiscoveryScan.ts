@@ -189,16 +189,15 @@ export function useDiscoveryScan() {
           next = await request(withRequestTimeout(signal));
         } catch (caught) {
           if (statusOnly) throw caught;
-          const gatewayFailure =
+          if (!continuing || signal.aborted) throw caught;
+          if (
             caught instanceof HttpResponseError &&
-            (caught.status === 502 || caught.status === 504);
-          const lostResponse =
-            (caught instanceof Error || caught instanceof DOMException) &&
-            ['TimeoutError', 'AbortError', 'TypeError'].includes(caught.name);
-          if (!continuing || signal.aborted || !(gatewayFailure || lostResponse))
+            caught.status !== 502 &&
+            caught.status !== 504
+          )
             throw caught;
-          // A lost acknowledgement does not mean the server rejected Continue.
-          // Read the existing scan with a fresh deadline; never repeat the POST.
+          // A lost or invalid acknowledgement may follow a committed Continue.
+          // Only read the original scan, with its original interval and lineage.
           readingStatus = true;
           next = await fetchDiscoveryScan(
             continuing.scan_id,
@@ -206,15 +205,23 @@ export function useDiscoveryScan() {
             continuing,
           );
           if (
-            gatewayFailure &&
             next.status === 'incomplete' &&
             next.finished_at === continuing.finished_at
           ) {
-            requestError = caught.message;
+            requestError =
+              caught instanceof HttpResponseError
+                ? caught.message
+                : 'Could not confirm that collection resumed. Retry to check the saved scan.';
           }
         }
         if (signal.aborted) return;
-        setSelection({ signal, run: next, submitting: false, requestError });
+        setSelection({
+          signal,
+          run: next,
+          submitting: false,
+          requestError,
+          restoreStatus: requestError !== undefined ? 'failed' : undefined,
+        });
         linkedScan.current = next.scan_id;
         replaceScanInUrl(next.scan_id);
         if (!continuing) {

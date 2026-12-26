@@ -1,3 +1,7 @@
+import {
+  discoveryReference,
+  isDiscoveryScanId,
+} from '@/features/incidents/model/discoveryReference';
 import { readApiResponse } from '@/shared/api/readApiResponse';
 import type { ActiveIncidentsSnapshot } from '@/features/incidents/model/activeIncidents';
 import {
@@ -31,9 +35,7 @@ function sameInterval(response: ScanScope, original: ScanScope) {
   );
 }
 
-export function isDiscoveryScanId(id: string) {
-  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
-}
+export { isDiscoveryScanId };
 
 export async function requestDiscoveryScan(
   days: ReportingDays,
@@ -125,6 +127,11 @@ async function readScan(
     (snapshot.snapshot_version != null && snapshot.snapshot_version !== body.scan_id)
   )
     throw new Error('Discovery returned results for a different scan.');
+  const scanId = body.scan_id.toLowerCase();
+  for (const rows of [snapshot.incidents, snapshot.observations]) {
+    if (rows?.some((row) => discoveryReference(row.event_id)?.scanId !== scanId))
+      throw new Error('Discovery returned records for a different scan.');
+  }
   if (body.reprocessed_from != null) {
     if (
       !isDiscoveryScanId(body.reprocessed_from) ||

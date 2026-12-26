@@ -1,3 +1,4 @@
+import { matchesDiscoveryReference } from '@/features/incidents/model/discoveryReference';
 import { readApiResponse } from '@/shared/api/readApiResponse';
 import type {
   ActiveIncident,
@@ -73,6 +74,11 @@ export async function fetchActiveIncident(
     'ActiveIncidentResponse',
     'Incident lookup returned an invalid response.',
   );
+  if (
+    (identifier.startsWith('discovery:') || body.event_id.startsWith('discovery:')) &&
+    !matchesDiscoveryReference(identifier, body.event_id)
+  )
+    throw new Error('Incident lookup returned evidence for a different event.');
   if (body.reporting_detail === 'on_selection')
     throw new Error('The selected incident’s source details are not available yet.');
   return toActiveIncident(body);

@@ -93,7 +93,12 @@ it('supplies view defaults for retained discovery incidents', async () => {
           ...run,
           snapshot: {
             retrieved_at: run.interval_end,
-            incidents: [SPARSE_INCIDENT_RESPONSE],
+            incidents: [
+              {
+                ...SPARSE_INCIDENT_RESPONSE,
+                event_id: `discovery:${run.scan_id}:discovery:flood`,
+              },
+            ],
           },
         }),
       ),
@@ -245,3 +250,23 @@ it('does not treat a reassessment as a new collection', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(reassessed)));
   await expect(requestDiscoveryScan(7)).rejects.toThrow(/new scan/);
 });
+
+it.each(['incidents', 'observations'])(
+  'rejects a different scan inside %s even if the snapshot ID matches',
+  async (field) => {
+    const incident = {
+      ...SPARSE_INCIDENT_RESPONSE,
+      event_id: `discovery:${reassessed.scan_id}:discovery:flood`,
+    };
+    const snapshot = {
+      ...run.snapshot,
+      snapshot_version: run.scan_id,
+      [field]: [incident],
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(Response.json({ ...run, snapshot })),
+    );
+    await expect(fetchDiscoveryScan(run.scan_id)).rejects.toThrow(/different scan/);
+  },
+);

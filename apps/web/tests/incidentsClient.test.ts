@@ -332,3 +332,37 @@ it('does not present deferred source details as complete incident evidence', asy
     'source details are not available yet',
   );
 });
+
+const scanId = '11111111-1111-4111-8111-111111111111';
+const floodId = `discovery:${scanId}:discovery:flood`;
+it.each([
+  [floodId, `discovery:${scanId}:discovery:drought`],
+  [floodId, 'discovery:22222222-2222-4222-8222-222222222222:discovery:flood'],
+  ['discovery:drought', floodId],
+  [floodId, 'fixture-sparse-flood'],
+])('does not show %s with the evidence from %s', async (requested, returned) => {
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ ...SPARSE_INCIDENT_RESPONSE, event_id: returned }),
+      ),
+  );
+  await expect(fetchActiveIncident(requested)).rejects.toThrow(/different event/);
+});
+
+it.each(['discovery:flood', floodId])(
+  'accepts a matching retained lookup for %s',
+  async (identifier) => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ ...SPARSE_INCIDENT_RESPONSE, event_id: floodId }),
+        ),
+    );
+    expect((await fetchActiveIncident(identifier)).event_id).toBe(floodId);
+  },
+);

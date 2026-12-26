@@ -80,6 +80,8 @@ it('finds a named event inside a regional report passage', async () => {
 it.each([
   new DOMException('signal timed out', 'TimeoutError'),
   new TypeError('Failed to fetch'),
+  new SyntaxError('Unexpected end of JSON input'),
+  new Error('Discovery returned results for a different scan.'),
   new HttpResponseError('Gateway timeout', 504),
   new HttpResponseError('Bad gateway', 502),
 ])(
@@ -103,6 +105,42 @@ it.each([
     expect(clients.start).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  new DOMException('signal timed out', 'TimeoutError'),
+  new TypeError('Failed to fetch'),
+  new SyntaxError('Unexpected end of JSON input'),
+  new Error('Discovery returned results for a different scan.'),
+])('offers a read-only retry when Continue is unconfirmed (%s)', async (failure) => {
+  window.history.replaceState(null, '', `/?scan=${scan.scan_id}`);
+  const retained = {
+    ...scan,
+    status: 'incomplete',
+    finished_at: '2026-08-06T01:00:00Z',
+  };
+  clients.fetch
+    .mockResolvedValueOnce(retained)
+    .mockResolvedValueOnce(retained)
+    .mockResolvedValueOnce(scan);
+  clients.resume.mockRejectedValue(failure);
+  const { result } = renderHook(() => useDiscoveryScan());
+  await waitFor(() => expect(result.current.run).toBe(retained));
+  act(() => {
+    result.current.setSearch('Riverton');
+    result.current.setHazard('flood');
+  });
+  await act(() => result.current.continueCollection());
+  expect(result.current.run).toBe(retained);
+  expect(result.current.error).toMatch(/could not confirm/i);
+  expect(result.current.restoreStatus).toBe('failed');
+  await act(() => result.current.retryRestore());
+  expect(result.current.run).toBe(scan);
+  expect(result.current.error).toBeUndefined();
+  expect(result.current.search).toBe('Riverton');
+  expect(result.current.hazard).toBe('flood');
+  expect(clients.resume).toHaveBeenCalledOnce();
+  expect(clients.fetch).toHaveBeenCalledTimes(3);
+});
 
 it('keeps the gateway error when a status read cannot confirm continuation', async () => {
   window.history.replaceState(null, '', `/?scan=${scan.scan_id}`);

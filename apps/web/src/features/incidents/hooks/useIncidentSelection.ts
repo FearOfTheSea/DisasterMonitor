@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { matchesDiscoveryReference } from '@/features/incidents/model/discoveryReference';
 import { HttpResponseError } from '@/shared/api/http';
 import { fetchActiveIncident } from '@/features/incidents/api/incidentsClient';
 import {
@@ -20,14 +21,7 @@ export function matchesIncidentIdentifier(
   identifier: string,
 ): boolean {
   return (
-    incident.event_id === identifier ||
-    // Old bookmarks retain a local extraction ID and a separate scan URL. Only
-    // records from that loaded scan may translate it to an inspection reference.
-    (identifier.startsWith('discovery:') &&
-      incident.event_id.replace(
-        /^discovery:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:/i,
-        '',
-      ) === identifier) ||
+    matchesDiscoveryReference(identifier, incident.event_id) ||
     incident.physical_event_id === identifier ||
     incident.provider_ids.some(
       (alias) => !alias.startsWith('glide:') && alias === identifier,

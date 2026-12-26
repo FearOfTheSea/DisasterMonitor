@@ -251,7 +251,14 @@ export function DiscoveryScanControls({
       !run.reprocessed_from &&
       onContinue ? (
         <>
-          <button type="button" disabled={running} onClick={() => void onContinue()}>
+          <button
+            type="button"
+            disabled={running}
+            onClick={() => {
+              focusControls();
+              void onContinue();
+            }}
+          >
             Continue collection
           </button>
           <p>
